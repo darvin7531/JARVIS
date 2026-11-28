@@ -100,11 +100,26 @@ fn run_worker(case: &str) {
     if case == "isolation" {
         store.set_task_capacity(2).unwrap();
         for id in ["unknown", "same"] {
-            store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: id.into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
             store.enqueue_task(id, "mock/other").unwrap();
         }
-        let unknown = ToolRequest { resource: "mock/other".into(), ..request("write", "unknown") };
-        store.issue_tool_approval("unknown-approval", "unknown", 1, &unknown, expiry).unwrap();
+        let unknown = ToolRequest {
+            resource: "mock/other".into(),
+            ..request("write", "unknown")
+        };
+        store
+            .issue_tool_approval("unknown-approval", "unknown", 1, &unknown, expiry)
+            .unwrap();
         assert!(store.claim_task("unknown").unwrap());
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -132,7 +147,12 @@ fn run_worker(case: &str) {
         let (mut stream, _) = loop {
             match listener.accept() {
                 Ok(stream) => break stream,
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
                 Err(err) => panic!("worker did not dispatch inference: {err}"),
             }
         };
