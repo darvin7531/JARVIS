@@ -316,6 +316,7 @@ pub fn run_configured(owner_file: &OsStr, config_file: &OsStr) -> Result<(), &'s
 }
 
 /// Runs a queued mock agent with an in-memory claim from trusted scheduler code.
+#[allow(dead_code)]
 pub fn run_owner_with_claim(
     owner_file: &OsStr,
     response_file: &OsStr,
@@ -325,6 +326,7 @@ pub fn run_owner_with_claim(
 }
 
 /// Runs a configured queued agent with an in-memory trusted claim.
+#[allow(dead_code)]
 pub fn run_configured_with_claim(
     owner_file: &OsStr,
     config_file: &OsStr,
@@ -854,8 +856,8 @@ fn observe(
         kind: String,
         value: String,
     }
-    let claim: Claim = serde_json::from_str(&output).map_err(|_| "agent_inference")?;
-    if claim.kind != "claim" || claim.value != value {
+    let observation: Claim = serde_json::from_str(&output).map_err(|_| "agent_inference")?;
+    if observation.kind != "claim" || observation.value != value {
         return Err("agent_verify");
     }
     if cancelled.load(Ordering::Relaxed) {
