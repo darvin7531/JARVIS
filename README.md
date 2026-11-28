@@ -113,3 +113,13 @@ the configured agent. Queue admission, approvals and resource locks still apply.
 The claim stays running after execution or failure; an owner must reconcile and
 close it using the recovery command before capacity is released. Do not automatically
 retry uncertain work. An external supervisor may invoke `--once` periodically.
+
+This is not a persistent or parallel scheduler. Even with spare configured capacity,
+an open agent runtime blocks other claims workspace-wide, and a completed claim
+retains its lock until owner reconciliation. Eligible foreground tasks absent from
+`owners` can also block configured background tasks. Repeated invocations cannot
+resolve these conditions; do not bypass the guards or automatically replay claims.
+Wait, pause, deadline, cancellation and pre-dispatch retry are storage controls,
+not a complete automatic scheduling lifecycle. Parallel execution requires
+per-task inference attribution, safe runtime/claim completion and fencing before
+these conservative workspace-wide guards can be relaxed.

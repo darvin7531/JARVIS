@@ -74,6 +74,20 @@ fn worker_claims_and_runs_approved_agent() {
         .issue_tool_approval("read", "task", 1, &request("read", ""), expiry)
         .unwrap();
     store.enqueue_task("task", "mock/item").unwrap();
+    store.set_task_policy("task", None, true, 1).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "background".into(),
+                version: 1,
+                title: "background".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("background", "mock/other").unwrap();
+    store.set_task_capacity(2).unwrap();
     drop(store);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -137,18 +151,37 @@ fn worker_claims_and_runs_approved_agent() {
         .unwrap();
     });
     let worker_path = root.join("worker.json");
+    let background_path = root.join("background-owner.json");
+    let mut background_owner = owner.clone();
+    background_owner["task"] = json!("background");
+    background_owner["resource"] = json!("mock/other");
+    std::fs::write(&background_path, background_owner.to_string()).unwrap();
     std::fs::write(
         &worker_path,
-        json!({"store": root, "owners": [{"owner": owner_path, "config": config_path}]})
-            .to_string(),
+        json!({"store": root, "owners": [
+            {"owner": background_path, "config": config_path},
+            {"owner": owner_path, "config": config_path}
+        ]})
+        .to_string(),
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["worker", "--once", "--config"])
-        .arg(worker_path)
+        .arg(&worker_path)
         .output()
         .unwrap();
     server.join().unwrap();
+    // A new process must not bypass the unresolved runtime, even with spare capacity.
+    let restarted = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["worker", "--once", "--config"])
+        .arg(&worker_path)
+        .output()
+        .unwrap();
+    assert!(
+        restarted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&restarted.stderr)
+    );
     assert_eq!(
         output.status.success(),
         succeeds,
@@ -184,6 +217,14 @@ fn worker_claims_and_runs_approved_agent() {
         let state: (i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, (0, 0));
     }
+    let states: (String, String, i64) = db
+        .query_row(
+            "SELECT (SELECT state FROM task_queue WHERE task_id='task'), (SELECT state FROM task_queue WHERE task_id='background'), (SELECT count(*) FROM task_resource_locks)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(states, ("running".into(), "queued".into(), 1));
     let count: i64 = db
         .query_row("SELECT count(*) FROM mock_state", [], |r| r.get(0))
         .unwrap();
