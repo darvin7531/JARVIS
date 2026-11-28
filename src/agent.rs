@@ -235,14 +235,21 @@ pub fn run_configured(owner_file: &OsStr, config_file: &OsStr) -> Result<(), &'s
 
 pub fn worker_owner(path: &OsStr, store: &std::path::Path) -> Result<String, &'static str> {
     let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
-    if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")? != std::fs::canonicalize(store).map_err(|_| "agent_storage")? {
+    if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
+        != std::fs::canonicalize(store).map_err(|_| "agent_storage")?
+    {
         return Err("agent_input");
     }
     Ok(owner.task)
 }
 
 // Claim remains in-process; never serialize its bearer token into owner input.
-pub fn run_claimed(owner: &OsStr, input: &OsStr, configured: bool, claim: jarvis::storage::WorkerClaim) -> Result<(), &'static str> {
+pub fn run_claimed(
+    owner: &OsStr,
+    input: &OsStr,
+    configured: bool,
+    claim: jarvis::storage::WorkerClaim,
+) -> Result<(), &'static str> {
     run_owner_inner(owner, input, configured, Some(claim))
 }
 
@@ -426,7 +433,9 @@ fn run_owner_inner(
         owner.task.clone(),
         owner.revision,
     );
-    if let Some(claim) = claim.as_ref() { broker = broker.with_claim(claim.clone()); }
+    if let Some(claim) = claim.as_ref() {
+        broker = broker.with_claim(claim.clone());
+    }
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
@@ -592,7 +601,9 @@ fn run_owner_inner(
         owner.task.clone(),
         owner.revision,
     );
-    if let Some(claim) = claim.as_ref() { broker = broker.with_claim(claim.clone()); }
+    if let Some(claim) = claim.as_ref() {
+        broker = broker.with_claim(claim.clone());
+    }
     #[cfg(test)]
     if FAIL_VERIFICATION.with(|flag| flag.get()) {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
@@ -714,7 +725,9 @@ fn observe(
             owner.task.clone(),
             owner.revision,
         );
-        if let Some(claim) = claim { broker = broker.with_claim(claim.clone()); }
+        if let Some(claim) = claim {
+            broker = broker.with_claim(claim.clone());
+        }
         broker
             .read_cancellable(&request, cancelled)
             .map_err(|error| match error {
