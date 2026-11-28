@@ -16,6 +16,34 @@ use std::{
 };
 
 #[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum RecoveryInput {
+    Tool { store: PathBuf, approval: String, outcome: jarvis::storage::ReconciliationOutcome },
+    Agent { store: PathBuf, task: String, revision: i64, outcome: jarvis::storage::ReconciliationOutcome, evidence: String },
+    Close { store: PathBuf, task: String, outcome: jarvis::storage::RecoveryOutcome, evidence: String },
+}
+
+pub fn recover(path: &OsStr) -> Result<(), &'static str> {
+    use std::io::Write;
+    let raw = bounded_file(path)?;
+    let input: RecoveryInput = serde_json::from_str(&raw).map_err(|_| "agent_input")?;
+    // Render escaped JSON, not terminal controls from the owner-supplied file.
+    let display = serde_json::to_string(&serde_json::from_str::<serde_json::Value>(&raw).map_err(|_| "agent_input")?).map_err(|_| "agent_input")?;
+    let safe: String = display.chars().flat_map(|c| if c.is_ascii() { c.to_string() } else { c.escape_unicode().to_string() }.chars().collect::<Vec<_>>()).collect();
+    writeln!(std::io::stdout(), "{safe}\nStop all clients, preserve a backup, inspect independent evidence. Type reconcile to confirm:").map_err(|_| "agent_output")?;
+    std::io::stdout().flush().map_err(|_| "agent_output")?;
+    let mut answer = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(std::io::stdin().take(32)), &mut answer).map_err(|_| "agent_input")?;
+    if answer != "reconcile\n" { return Err("agent_denied"); }
+    match input {
+        RecoveryInput::Tool { store, approval, outcome } => SqliteStore::open(&store).and_then(|mut db| db.reconcile_tool_execution(&approval, outcome)),
+        RecoveryInput::Agent { store, task, revision, outcome, evidence } => SqliteStore::open(&store).and_then(|mut db| db.reconcile_agent_runtime(&task, revision, outcome, &evidence)),
+        RecoveryInput::Close { store, task, outcome, evidence } => SqliteStore::open(&store).and_then(|mut db| db.close_recovered_task(&task, outcome, &evidence)),
+    }.map_err(|_| "agent_storage")?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ApprovalInput {
     store: PathBuf,

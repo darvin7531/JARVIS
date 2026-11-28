@@ -1,4 +1,4 @@
-use jarvis::storage::{ReconciliationOutcome, SqliteStore, Task};
+use jarvis::storage::{RecoveryOutcome, SqliteStore, Task};
 use rusqlite::Connection;
 
 #[test]
@@ -7,9 +7,9 @@ fn closure_records_factual_outcomes_without_replay() {
     let _ = std::fs::remove_dir_all(&dir);
     let mut store = SqliteStore::create(&dir).unwrap();
     for (id, outcome, expected) in [
-        ("success", ReconciliationOutcome::Succeeded, "succeeded"),
-        ("cancel", ReconciliationOutcome::Failed, "cancelled"),
-        ("uncertain", ReconciliationOutcome::Unknown, "unknown"),
+        ("success", RecoveryOutcome::Succeeded, "succeeded"),
+        ("cancel", RecoveryOutcome::Cancelled, "cancelled"),
+        ("uncertain", RecoveryOutcome::Unknown, "unknown"),
     ] {
         store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
         store.enqueue_task(id, id).unwrap();
