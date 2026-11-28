@@ -113,3 +113,20 @@ the configured agent. Queue admission, approvals and resource locks still apply.
 The claim stays running after execution or failure; an owner must reconcile and
 close it using the recovery command before capacity is released. Do not automatically
 retry uncertain work. An external supervisor may invoke `--once` periodically.
+
+### Local daemon (Linux)
+
+Run `jarvis daemon --config worker.json --socket /private/directory/daemon.sock`;
+use `jarvis client --socket /private/directory/daemon.sock ping` or
+`enqueue TASK RESOURCE`. The daemon serializes socket requests and runs at most
+one configured worker at a time, polling every 500 ms. Only configured owners
+can be executed; enqueue does not grant approval. The socket directory must be
+owned by the effective UID and inaccessible to other users; Linux peer
+credentials restrict clients to that UID. This is not isolation from tools or
+other processes running as the same UID, which can access the store and socket.
+Do not run untrusted same-UID tools. Stop with SIGTERM or SIGINT; the daemon
+cancels its worker and kills it after two seconds. In-flight effects can remain
+uncertain and must be reconciled before recovery, never replayed automatically.
+After a crash, inspect and remove the stale socket only after confirming no
+daemon is running. SQLite access through other existing CLI commands is not
+prevented; exclusive operation depends on the trusted operator.
