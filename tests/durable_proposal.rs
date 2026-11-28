@@ -197,6 +197,20 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
         .unwrap();
     drop(store);
     let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "other".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("other", "mock/item").unwrap();
+    assert!(store.claim_task("other").unwrap());
+    assert!(store.recover_task("other").unwrap());
     let proposal = store.tool_proposal("proposal").unwrap().unwrap();
     assert_eq!(proposal.status, "pending");
     assert!(!store
