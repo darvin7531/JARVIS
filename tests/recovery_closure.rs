@@ -62,3 +62,35 @@ fn closure_records_factual_outcomes_without_replay() {
     let _store = SqliteStore::open(&dir).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn unknown_tool_and_agent_outcomes_keep_the_claim_quarantined() {
+    use jarvis::storage::ReconciliationOutcome;
+    let dir = std::env::temp_dir().join(format!("jarvis-unknown-chain-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "task".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "resource").unwrap();
+    assert!(store.claim_task("task").unwrap());
+    assert!(store.agent_step("task", 1, 3, 2).unwrap());
+    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("INSERT INTO tool_approvals (id, task_id, revision, request, expires, consumed) VALUES ('write', 'task', 1, '{}', 1, 1); INSERT INTO tool_executions VALUES ('write', 1);").unwrap();
+    assert!(store.reconcile_tool_execution("write", ReconciliationOutcome::Unknown).is_err());
+    assert!(store.reconcile_agent_runtime("task", 1, ReconciliationOutcome::Succeeded, "evidence").is_err());
+    assert!(store.close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence").is_err());
+    let pending: i64 = db.query_row("SELECT pending FROM tool_executions WHERE approval_id='write'", [], |r| r.get(0)).unwrap();
+    assert_eq!(pending, 1);
+    store.reconcile_tool_execution("write", ReconciliationOutcome::Succeeded).unwrap();
+    assert!(store.reconcile_agent_runtime("task", 1, ReconciliationOutcome::Unknown, "evidence").is_err());
+    assert!(store.close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence").is_err());
+    let state: (i64, String, i64) = db.query_row("SELECT (SELECT closed FROM agent_runtime WHERE task_id='task'), state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (0, "running".into(), 1));
+    drop(db);
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(store.close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence").is_err());
+    store.reconcile_agent_runtime("task", 1, ReconciliationOutcome::Failed, "evidence").unwrap();
+    store.close_recovered_task("task", RecoveryOutcome::Failed, "evidence").unwrap();
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
