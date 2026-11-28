@@ -102,7 +102,7 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(store.decide_tool_proposal(&expiring, true).is_err());
-    let backup = dir.with_extension("backup");
+    let backup = dir.join("backup");
     let _ = std::fs::remove_dir_all(&backup);
     store.backup(&backup).unwrap();
     let restored = SqliteStore::open(&backup).unwrap();
