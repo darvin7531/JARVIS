@@ -15,3 +15,4 @@ jobs:
       - run: cargo test --locked --test queue_bypass
       - run: cargo test --locked --bin jarvis queued_mock_agent_requires_current_claim
       - run: cargo test --locked --test task_queue
+      - run: cargo test --locked --test scheduler_worker
