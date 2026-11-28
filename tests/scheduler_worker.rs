@@ -32,6 +32,11 @@ fn worker_claims_and_runs_approved_agent() {
 }
 
 #[test]
+fn independent_worker_completes_with_unknown_other_resource() {
+    run_worker("isolation");
+}
+
+#[test]
 fn failed_worker_stays_locked_and_is_not_replayed() {
     run_worker("failure");
 }
@@ -56,7 +61,7 @@ fn run_worker(case: &str) {
         } else {
             "approved"
         },
-        case == "success",
+        case == "success" || case == "isolation",
         "produce a JSON proposal",
         "approved",
     );
@@ -92,6 +97,22 @@ fn run_worker(case: &str) {
         .issue_tool_approval("read", "task", 1, &request("read", ""), expiry)
         .unwrap();
     store.enqueue_task("task", "mock/item").unwrap();
+    if case == "isolation" {
+        store.set_task_capacity(2).unwrap();
+        for id in ["unknown", "same"] {
+            store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+            store.enqueue_task(id, "mock/other").unwrap();
+        }
+        let unknown = ToolRequest { resource: "mock/other".into(), ..request("write", "unknown") };
+        store.issue_tool_approval("unknown-approval", "unknown", 1, &unknown, expiry).unwrap();
+        assert!(store.claim_task("unknown").unwrap());
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("UPDATE tool_approvals SET consumed=1 WHERE id='unknown-approval'; UPDATE tool_budget SET used=used+1; INSERT INTO tool_executions(approval_id,pending) VALUES ('unknown-approval',1)").unwrap();
+        drop(db);
+        store = SqliteStore::open(&root).unwrap();
+        assert!(!store.claim_task("same").unwrap());
+    }
     drop(store);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -218,6 +239,10 @@ fn run_worker(case: &str) {
     if case == "failure" {
         let state: (i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, (0, 0));
+    }
+    if case == "isolation" {
+        let unknown: (i64, i64) = db.query_row("SELECT (SELECT pending FROM tool_executions WHERE approval_id='unknown-approval'), (SELECT count(*) FROM task_resource_locks WHERE task_id='unknown')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(unknown, (1, 1));
     }
     let count: i64 = db
         .query_row("SELECT count(*) FROM mock_state", [], |r| r.get(0))
