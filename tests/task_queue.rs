@@ -2,6 +2,56 @@ use jarvis::storage::{SqliteStore, Task};
 use rusqlite::Connection;
 
 #[test]
+fn queued_revision_is_pinned_and_stale_claim_is_audited() {
+    use jarvis::storage::ReconciliationOutcome;
+    let dir = std::env::temp_dir().join(format!("jarvis-pin-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    let mut task = Task { id: "queued".into(), version: 1, title: "x".into() };
+    store.create_task(&task, "created", &[]).unwrap();
+    store.enqueue_task("queued", "a").unwrap();
+    task.id = "running".into();
+    store.create_task(&task, "created", &[]).unwrap();
+    store.enqueue_task("running", "b").unwrap();
+    assert!(store.claim_task("running").unwrap());
+    task.version = 2;
+    store.update_task(&task, "updated").unwrap();
+    assert!(!store.recover_task("running").unwrap());
+    store.close_recovered_task("running", ReconciliationOutcome::Failed, "checked").unwrap();
+    assert_eq!(store.audit_metadata("running").unwrap().last().unwrap().revision, Some(1));
+    task.id = "queued".into();
+    store.update_task(&task, "updated").unwrap();
+    assert!(!store.claim_task("queued").unwrap());
+    assert!(store.queue_wait("queued", 2, "event", None).is_err());
+    assert!(store.queue_pause("queued", 2, "checkpoint").is_err());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn approval_must_remain_valid_until_claim() {
+    use jarvis::tool_policy::ToolRequest;
+    use std::time::{Duration, SystemTime};
+    let dir = std::env::temp_dir().join(format!("jarvis-claim-approval-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "resource").unwrap();
+    let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"inert","action":"echo","resource":"resource","data_class":"public","arguments":{"text":"hello"}})).unwrap();
+    store.queue_wait("task", 1, "approval", Some(&request)).unwrap();
+    store.issue_tool_approval("approval", "task", 1, &request, SystemTime::now() + Duration::from_secs(60)).unwrap();
+    store.queue_signal("task", 1, "approval").unwrap();
+    drop(store);
+    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute("UPDATE tool_approvals SET expires=0 WHERE id='approval'", []).unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(!store.claim_task("task").unwrap());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn queue_and_resource_claim_survive_restart_and_exclude_conflicts() {
     let dir = std::env::temp_dir().join(format!("jarvis-queue-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
