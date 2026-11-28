@@ -748,7 +748,12 @@ impl SqliteStore {
             [],
             |row| row.get(0),
         )?;
-        if pending && (claim.is_none() || !independent_pending(&tx, task, &request.resource)?) {
+        if pending
+            && (claim.is_none()
+                || !matches!(request.tool.as_str(), "read" | "write")
+                || !crate::tool_policy::valid_action(&request.tool, &request.action)
+                || !independent_pending(&tx, task, &request.resource)?)
+        {
             return Ok(None);
         }
         if !claim_authorized(&tx, task, revision, claim)? {

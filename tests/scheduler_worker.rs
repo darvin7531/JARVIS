@@ -289,6 +289,15 @@ fn run_worker(case: &str) {
     drop(db);
     if succeeds {
         let mut store = SqliteStore::open(&root).unwrap();
+        if case == "isolation" {
+            assert!(store
+                .reconcile_tool_execution(
+                    "unknown-approval",
+                    jarvis::storage::ReconciliationOutcome::Unknown,
+                )
+                .is_err());
+            assert!(!store.claim_task("same").unwrap());
+        }
         store
             .create_task(
                 &Task {
