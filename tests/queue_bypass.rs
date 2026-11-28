@@ -142,13 +142,24 @@ fn claim_generation_authorizes_only_current_worker() {
         expires_at: expires,
     };
     let mut stale = Broker::with_approval(contract(), store, "approval".into(), "task".into(), 1)
-        .with_claim(old);
+        .with_claim(old.clone());
     assert_eq!(stale.call(&request), Err(BrokerError::Denied));
     drop(stale);
     let mut store = SqliteStore::open(&path).unwrap();
     assert!(store
         .agent_step_with_claim("task", 1, 2, 2, Some(&current))
         .unwrap());
+    assert!(store
+        .finish_claimed_agent_result(
+            "task",
+            1,
+            jarvis::storage::AgentResult::Verified,
+            "verified",
+            &std::sync::atomic::AtomicBool::new(false),
+            expires,
+            Some(&old)
+        )
+        .is_err());
     let mut broker = Broker::with_approval(contract(), store, "approval".into(), "task".into(), 1)
         .with_claim(current);
     assert_eq!(broker.call(&request).unwrap(), "changed");

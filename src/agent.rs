@@ -770,8 +770,8 @@ fn observe(
         kind: String,
         value: String,
     }
-    let claim: Claim = serde_json::from_str(&output).map_err(|_| "agent_inference")?;
-    if claim.kind != "claim" || claim.value != value {
+    let model_claim: Claim = serde_json::from_str(&output).map_err(|_| "agent_inference")?;
+    if model_claim.kind != "claim" || model_claim.value != value {
         return Err("agent_verify");
     }
     if cancelled.load(Ordering::Relaxed) {
