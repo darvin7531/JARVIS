@@ -226,17 +226,31 @@ fn bounded_file(path: &OsStr) -> Result<String, &'static str> {
 }
 
 pub fn run_owner(owner_file: &OsStr, response_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false)
+    run_owner_inner(owner_file, response_file, false, None)
 }
 
 pub fn run_configured(owner_file: &OsStr, config_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true)
+    run_owner_inner(owner_file, config_file, true, None)
+}
+
+pub fn worker_owner(path: &OsStr, store: &std::path::Path) -> Result<String, &'static str> {
+    let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")? != std::fs::canonicalize(store).map_err(|_| "agent_storage")? {
+        return Err("agent_input");
+    }
+    Ok(owner.task)
+}
+
+// Claim remains in-process; never serialize its bearer token into owner input.
+pub fn run_claimed(owner: &OsStr, input: &OsStr, configured: bool, claim: jarvis::storage::WorkerClaim) -> Result<(), &'static str> {
+    run_owner_inner(owner, input, configured, Some(claim))
 }
 
 fn run_owner_inner(
     owner_file: &OsStr,
     input_file: &OsStr,
     configured: bool,
+    claim: Option<jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
@@ -261,7 +275,7 @@ fn run_owner_inner(
     };
     if owner.mode == Mode::Observe {
         let config = config.as_ref().ok_or("agent_input")?;
-        return observe(&owner, config, expires, &cancelled);
+        return observe(&owner, config, expires, &cancelled, claim.as_ref());
     }
     let responses = if configured {
         vec![serde_json::Value::Null; owner.max_steps as usize]
@@ -287,11 +301,12 @@ fn run_owner_inner(
         }
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         if !store
-            .agent_step(
+            .agent_step_with_claim(
                 &owner.task,
                 owner.revision,
                 owner.max_steps,
                 owner.max_failures,
+                claim.as_ref(),
             )
             .map_err(|_| "agent_storage")?
         {
@@ -411,6 +426,7 @@ fn run_owner_inner(
         owner.task.clone(),
         owner.revision,
     );
+    if let Some(claim) = claim.as_ref() { broker = broker.with_claim(claim.clone()); }
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
@@ -576,6 +592,7 @@ fn run_owner_inner(
         owner.task.clone(),
         owner.revision,
     );
+    if let Some(claim) = claim.as_ref() { broker = broker.with_claim(claim.clone()); }
     #[cfg(test)]
     if FAIL_VERIFICATION.with(|flag| flag.get()) {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
@@ -652,17 +669,19 @@ fn observe(
     config: &crate::chat::Config,
     expires: SystemTime,
     cancelled: &Arc<AtomicBool>,
+    claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
     if owner.approval == owner.read_approval || cancelled.load(Ordering::Relaxed) {
         return Err("agent_input");
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     if !store
-        .agent_step(
+        .agent_step_with_claim(
             &owner.task,
             owner.revision,
             owner.max_steps,
             owner.max_failures,
+            claim,
         )
         .map_err(|_| "agent_storage")?
     {
@@ -695,6 +714,7 @@ fn observe(
             owner.task.clone(),
             owner.revision,
         );
+        if let Some(claim) = claim { broker = broker.with_claim(claim.clone()); }
         broker
             .read_cancellable(&request, cancelled)
             .map_err(|error| match error {
@@ -1147,7 +1167,7 @@ mod tests {
                 OBSERVE_AFTER_VERIFY.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
             }
             FAIL_OBSERVATION_RESULT.with(|flag| flag.set(fail_result));
-            observe(&owner, &config, observe_expiry, &worker_cancelled)
+            observe(&owner, &config, observe_expiry, &worker_cancelled, None)
         });
         barrier.wait();
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();

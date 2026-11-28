@@ -90,3 +90,14 @@ Owner agent files default to `"mode":"read_only"`; use `"mode":"write"` explicit
 In `observe` mode, a successful result includes `observed` only after the claim and two separately approved, same-class reads agree on a present value. An empty value is distinct from an absent row. The result is JSON with non-ASCII escaped to protect terminal display; decoding it restores untrusted content, including control characters. Treat stdout according to the observation’s classification, protect its destination and do not paste decoded values into a terminal. Values are not added to checkpoint events; existing mock state is plaintext and must not contain secrets. Verification covers two instants, not intervening or later changes.
 
 Queue lifecycle storage APIs are trusted-owner-only, not an authentication boundary. They preserve an exact event key or exact R05 approval ID and request across restart. A signal only changes waiting to queued; it does not dispatch, consume an approval, or replay work. The broker independently enforces approval and task revision at dispatch. Pause preserves the wait and a bounded plaintext checkpoint; resume restores the prior state. Cancellation is durable only before dispatch. Running or resource-locked claims cannot be paused or cancelled by these APIs: stop all workers and reconcile any uncertain work before recovery. These storage APIs do not provide an execution scheduler or interrupt in-flight work. Existing version-15 queues and resource locks are migrated atomically; stop old binaries before upgrade. Recovery requires all workers stopped: claims have no fencing token. Any inference anywhere in the workspace since a claim conservatively prevents automatic recovery, even after settlement; a trusted owner must reconcile and close the claim instead. Closing retains a cancelled queue record to prevent replay. Pre-existing version-15 or version-16 running claims lack a claim baseline and require owner reconciliation.
+
+### Scheduled worker
+
+Run one queue pass with `jarvis worker --once --config worker.json`. The trusted
+configuration is JSON: `{"store":"/path/to/store","owners":[{"owner":"/path/to/owner.json","config":"/path/to/agent-config.json"}]}`.
+Each owner file is the existing `agent --owner` contract; its store must match
+`store`. The worker attempts entries in order and runs at most one claim through
+the configured agent. Queue admission, approvals and resource locks still apply.
+The claim stays running after execution or failure; an owner must reconcile and
+close it using the recovery APIs before capacity is released. Do not automatically
+retry uncertain work. An external supervisor may invoke `--once` periodically.
