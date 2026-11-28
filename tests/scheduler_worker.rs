@@ -96,7 +96,9 @@ fn run_worker(case: &str) {
     store
         .issue_tool_approval("read", "task", 1, &request("read", ""), expiry)
         .unwrap();
-    if case != "daemon" { store.enqueue_task("task", "mock/item").unwrap(); }
+    if case != "daemon" {
+        store.enqueue_task("task", "mock/item").unwrap();
+    }
     drop(store);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -177,26 +179,56 @@ fn run_worker(case: &str) {
     let output = if case == "daemon" {
         let socket = root.join("daemon.sock");
         let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-            .args(["daemon", "--config"]).arg(&worker_path).arg("--socket").arg(&socket)
-            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+            .args(["daemon", "--config"])
+            .arg(&worker_path)
+            .arg("--socket")
+            .arg(&socket)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(10);
-        while !socket.exists() && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        while !socket.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(socket.exists());
-        assert!(Command::new(env!("CARGO_BIN_EXE_jarvis")).arg("client").arg("--socket").arg(&socket).args(["enqueue", "task", "mock/item"]).status().unwrap().success());
+        assert!(Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .arg("client")
+            .arg("--socket")
+            .arg(&socket)
+            .args(["enqueue", "task", "mock/item"])
+            .status()
+            .unwrap()
+            .success());
         let until = std::time::Instant::now() + Duration::from_secs(20);
         loop {
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-            let state: String = db.query_row("SELECT state FROM task_queue WHERE task_id='task'", [], |r| r.get(0)).unwrap();
-            if state == "closed" { break; }
-            assert!(std::time::Instant::now() < until, "daemon did not complete task: {state}");
+            let state: String = db
+                .query_row(
+                    "SELECT state FROM task_queue WHERE task_id='task'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if state == "closed" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "daemon did not complete task: {state}"
+            );
             std::thread::sleep(Duration::from_millis(50));
         }
         assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
         daemon.wait_with_output().unwrap()
     } else {
         let child = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-            .args(["worker", "--once", "--config"]).arg(&worker_path)
-            .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+            .args(["worker", "--once", "--config"])
+            .arg(&worker_path)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
         if cancel {
             ready_rx.recv_timeout(Duration::from_secs(30)).unwrap();
             assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);

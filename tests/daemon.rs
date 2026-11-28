@@ -1,36 +1,88 @@
 use jarvis::storage::{SqliteStore, Task};
-use std::{process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 #[test]
 fn daemon_client_queue_survives_stop_and_restart() {
     let root = std::env::temp_dir().join(format!("jarvis-daemon-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
     for id in ["one", "two"] {
-        store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
     }
     drop(store);
     let socket = root.join("daemon.sock");
     let config = root.join("worker.json");
-    std::fs::write(&config, serde_json::json!({"store":root,"owners":[]}).to_string()).unwrap();
-    let launch = || Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["daemon", "--config"]).arg(&config).arg("--socket").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
-    let client = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_jarvis")).arg("client").arg("--socket").arg(&socket).args(args).output().unwrap();
+    std::fs::write(
+        &config,
+        serde_json::json!({"store":root,"owners":[]}).to_string(),
+    )
+    .unwrap();
+    let launch = || {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["daemon", "--config"])
+            .arg(&config)
+            .arg("--socket")
+            .arg(&socket)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let client = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .arg("client")
+            .arg("--socket")
+            .arg(&socket)
+            .args(args)
+            .output()
+            .unwrap()
+    };
     for pass in 0..2 {
         let mut child = launch();
         let until = Instant::now() + Duration::from_secs(10);
-        while !socket.exists() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
+        while !socket.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         assert!(socket.exists());
         if pass == 0 {
-            for id in ["one", "two"] { assert!(client(&["enqueue", id, "mock/item"]).status.success()); }
+            for id in ["one", "two"] {
+                assert!(client(&["enqueue", id, "mock/item"]).status.success());
+            }
         }
         assert!(client(&["ping"]).status.success());
         assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
         let until = Instant::now() + Duration::from_secs(5);
-        while child.try_wait().unwrap().is_none() && Instant::now() < until { std::thread::sleep(Duration::from_millis(20)); }
-        assert!(child.try_wait().unwrap().expect("daemon did not stop").success());
+        while child.try_wait().unwrap().is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(child
+            .try_wait()
+            .unwrap()
+            .expect("daemon did not stop")
+            .success());
         assert!(!socket.exists());
     }
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    let count: i64 = db.query_row("SELECT count(*) FROM task_queue WHERE state='queued'", [], |r| r.get(0)).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM task_queue WHERE state='queued'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 2);
     drop(db);
     std::fs::remove_dir_all(root).unwrap();

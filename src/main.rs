@@ -1,9 +1,9 @@
 mod agent;
 mod chat;
+mod daemon;
 #[allow(dead_code)]
 mod provider;
 mod worker;
-mod daemon;
 
 use jarvis::{Event, Lifecycle};
 use serde::Deserialize;
@@ -70,7 +70,10 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
-    if args.peek().is_some_and(|arg| arg == "daemon" || arg == "client") {
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "daemon" || arg == "client")
+    {
         return daemon::run(args.collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "worker") {
