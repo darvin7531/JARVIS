@@ -327,9 +327,7 @@ impl SqliteStore {
         outcome: RecoveryOutcome,
         evidence: &str,
     ) -> Result<(), StorageError> {
-        if evidence.trim().is_empty()
-            || evidence.len() > 1024
-        {
+        if evidence.trim().is_empty() || evidence.len() > 1024 {
             return Err(StorageError::OperationFailed);
         }
         let tx = self
