@@ -555,7 +555,9 @@ impl SqliteStore {
         if pending {
             return Ok(None);
         }
-        let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_resource_locks WHERE resource = ?1 AND task_id != ?2) OR EXISTS(SELECT 1 FROM task_queue WHERE task_id = ?2 AND (state != 'running' OR revision IS NOT ?3 OR resource != ?1 OR NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?2 AND resource = ?1)))", params![request.resource, task, revision], |row| row.get(0))?;
+        // A claimed task may proceed even when other tasks await the same key;
+        // an unqueued caller cannot bypass any live queue reservation.
+        let conflict: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_resource_locks WHERE resource = ?1 AND task_id != ?2) OR EXISTS(SELECT 1 FROM task_queue WHERE task_id = ?2 AND (state != 'running' OR revision IS NOT ?3 OR resource != ?1 OR NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?2 AND resource = ?1))) OR (NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id = ?2) AND EXISTS (SELECT 1 FROM task_queue WHERE resource = ?1 AND state != 'cancelled'))", params![request.resource, task, revision], |row| row.get(0))?;
         if conflict {
             return Ok(Some(false));
         }
