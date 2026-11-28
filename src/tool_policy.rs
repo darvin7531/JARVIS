@@ -241,9 +241,14 @@ impl Broker {
             }
             _ => return Err(BrokerError::Denied),
         }
+        #[cfg(test)]
+        tests::pause_after_intent();
         // A consumed approval remains pending on a failed freshness check; the
         // owner must reconcile the durable intent before any further call.
         if !store.tool_approval_is_fresh(id).unwrap_or(false)
+            || !store
+                .dispatch_claim_authorized(task, *revision, self.claim.as_ref())
+                .unwrap_or(false)
             || SystemTime::now() >= contract.expires_at
             || cancelled.load(Ordering::Relaxed)
         {
@@ -279,6 +284,94 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::process::{Command, Stdio};
     use std::time::Duration;
+
+    thread_local! {
+        static AFTER_INTENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn pause_after_intent() {
+        AFTER_INTENT.with(|hook| {
+            if let Some(barrier) = hook.borrow().as_ref() {
+                barrier.wait();
+                barrier.wait();
+            }
+        });
+    }
+
+    #[test]
+    fn cancellation_or_expiry_after_intent_quarantines_without_dispatch() {
+        for cancel in [true, false] {
+            let path = std::env::temp_dir().join(format!(
+                "jarvis-queue-intent-{}-{cancel}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            let mut store = SqliteStore::create(&path).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.initialize_tool_budget(2).unwrap();
+            store.enqueue_task("task", "mock/item").unwrap();
+            store
+                .issue_tool_approval(
+                    "one",
+                    "task",
+                    1,
+                    &request(),
+                    SystemTime::now() + Duration::from_secs(600),
+                )
+                .unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
+            drop(store);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let worker_barrier = barrier.clone();
+            let worker_path = path.clone();
+            let worker = std::thread::spawn(move || {
+                AFTER_INTENT.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+                let store = SqliteStore::open(&worker_path).unwrap();
+                let mut broker =
+                    Broker::with_approval(contract(), store, "one".into(), "task".into(), 1)
+                        .with_claim(claim);
+                let result = broker.call(&request());
+                (result, broker.executions())
+            });
+            barrier.wait();
+            if cancel {
+                SqliteStore::open(&path)
+                    .unwrap()
+                    .queue_cancel("task", 1)
+                    .unwrap();
+            } else {
+                let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+                db.execute("UPDATE task_queue SET deadline=1 WHERE task_id='task'", [])
+                    .unwrap();
+            }
+            barrier.wait();
+            assert_eq!(
+                worker.join().unwrap(),
+                (Err(BrokerError::ReconciliationRequired), 0)
+            );
+            let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM mock_state), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT count(*) FROM task_resource_locks WHERE task_id='task')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            assert_eq!(state, (0, 1, 1, 1));
+            drop(db);
+            let mut store = SqliteStore::open(&path).unwrap();
+            assert!(!store.recover_task("task").unwrap());
+            assert!(store
+                .close_recovered_task("task", ReconciliationOutcome::Failed, "checked")
+                .is_err());
+            drop(store);
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
 
     pub(super) fn pause_after_write(cancelled: &std::sync::atomic::AtomicBool) {
         if std::env::var_os("JARVIS_CRASH_CHILD").is_some()
