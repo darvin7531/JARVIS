@@ -125,3 +125,37 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("jarvis-claim-proposal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    assert!(store.agent_step_with_claim("task", 1, 2, 2, Some(&claim)).unwrap());
+    let expires = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + 120;
+    let mut bad = request();
+    bad.arguments = serde_json::json!({"text":"wrong"});
+    let cancelled = AtomicBool::new(false);
+    assert!(store.park_claimed_proposal("bad", "task", 1, &bad, &contract(), expires, &claim, &cancelled).is_err());
+    let cancelled = AtomicBool::new(true);
+    assert!(store.park_claimed_proposal("cancelled", "task", 1, &request(), &contract(), expires, &claim, &cancelled).is_err());
+    assert!(store.tool_proposal("bad").unwrap().is_none());
+    let cancelled = AtomicBool::new(false);
+    store.park_claimed_proposal("proposal", "task", 1, &request(), &contract(), expires, &claim, &cancelled).unwrap();
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+    assert_eq!(proposal.status, "pending");
+    assert!(!store.worker_claim_matches("task", 1, "mock/item", &claim).unwrap());
+    assert!(store.park_claimed_proposal("again", "task", 1, &request(), &contract(), expires, &claim, &cancelled).is_err());
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks), (SELECT pending FROM agent_runtime WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(state, ("waiting_approval".into(), 0, 0));
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
