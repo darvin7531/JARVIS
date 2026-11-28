@@ -118,6 +118,40 @@ pub(crate) fn valid_action(tool: &str, action: &str) -> bool {
     )
 }
 
+pub fn validate_request(
+    contract: &TaskContract,
+    request: &ToolRequest,
+) -> Result<RegisteredTool, BrokerError> {
+    let tool = validate_tool(&request.tool, &request.arguments)?;
+    if request.resource.is_empty() || request.resource.len() > 128 {
+        return Err(BrokerError::InvalidResource);
+    }
+    if SystemTime::now() >= contract.expires_at
+        || !contract.scopes.contains(&if request.tool == "write" {
+            Scope::Write
+        } else {
+            Scope::Read
+        })
+        || request.tool != contract.tool
+        || !valid_action(&request.tool, &request.action)
+        || request.action != contract.action
+        || request.resource != contract.resource
+        || contract.denied_resources.contains(&request.resource)
+        || request.data_class != contract.data_class
+    {
+        return Err(BrokerError::Denied);
+    }
+    let text = match &tool {
+        RegisteredTool::Inert { text }
+        | RegisteredTool::Read { text }
+        | RegisteredTool::Write { text } => text,
+    };
+    if text != &contract.permitted_text {
+        return Err(BrokerError::Denied);
+    }
+    Ok(tool)
+}
+
 // The owner must keep broker construction outside the untrusted request path.
 // This in-process boundary does not authenticate callers or isolate processes.
 pub struct Broker {
@@ -196,34 +230,8 @@ impl Broker {
         if cancelled.load(Ordering::Relaxed) {
             return Err(BrokerError::Cancelled);
         }
-        let tool = validate_tool(&request.tool, &request.arguments)?;
-        if request.resource.is_empty() || request.resource.len() > 128 {
-            return Err(BrokerError::InvalidResource);
-        }
+        let tool = validate_request(&self.contract, request)?;
         let contract = &self.contract;
-        if SystemTime::now() >= contract.expires_at
-            || !contract.scopes.contains(&if request.tool == "write" {
-                Scope::Write
-            } else {
-                Scope::Read
-            })
-            || request.tool != contract.tool
-            || !valid_action(&request.tool, &request.action)
-            || request.action != contract.action
-            || request.resource != contract.resource
-            || contract.denied_resources.contains(&request.resource)
-            || request.data_class != contract.data_class
-        {
-            return Err(BrokerError::Denied);
-        }
-        let text = match &tool {
-            RegisteredTool::Inert { text }
-            | RegisteredTool::Read { text }
-            | RegisteredTool::Write { text } => text,
-        };
-        if text != &contract.permitted_text {
-            return Err(BrokerError::Denied);
-        }
         let (store, id, task, revision) = self.approval.as_mut().ok_or(BrokerError::Denied)?;
         match store.consume_tool_approval(
             id,

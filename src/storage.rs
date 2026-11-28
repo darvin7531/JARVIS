@@ -632,6 +632,75 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Atomically park a model proposal; this grants no execution authority.
+    #[allow(clippy::too_many_arguments)]
+    pub fn park_claimed_proposal(
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        request: &crate::tool_policy::ToolRequest,
+        contract: &crate::tool_policy::TaskContract,
+        expires: i64,
+        claim: &WorkerClaim,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), StorageError> {
+        use crate::tool_policy::Scope;
+        use std::sync::atomic::Ordering;
+        if id.is_empty() || id.len() > 1024 || task.is_empty() || cancelled.load(Ordering::SeqCst) {
+            return Err(StorageError::OperationFailed);
+        }
+        crate::tool_policy::validate_request(contract, request)
+            .map_err(|_| StorageError::OperationFailed)?;
+        let contract_expires = i64::try_from(
+            contract
+                .expires_at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StorageError::OperationFailed)?
+                .as_secs(),
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        if expires > contract_expires {
+            return Err(StorageError::OperationFailed);
+        }
+        let scopes: Vec<&str> = contract
+            .scopes
+            .iter()
+            .map(|s| match s {
+                Scope::Read => "read",
+                Scope::Write => "write",
+            })
+            .collect();
+        let contract_json = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": contract_expires}).to_string();
+        let request_json =
+            serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
+        if request_json.len() > 65536 || contract_json.len() > 65536 {
+            return Err(StorageError::OperationFailed);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(Ordering::SeqCst)
+            || !claim_authorized(&tx, task, revision, Some(claim))?
+            || crate::tool_policy::validate_request(contract, request).is_err()
+        {
+            return Err(StorageError::OperationFailed);
+        }
+        if tx.execute("INSERT INTO tool_proposals (id, task_id, revision, request, contract, expires, status) SELECT ?1, t.id, t.version, ?4, ?5, ?6, 'pending' FROM tasks t JOIN task_queue q ON q.task_id=t.id WHERE t.id=?2 AND t.version=?3 AND q.revision=?3 AND q.resource=?7 AND ?6 > CAST(strftime('%s','now') AS INTEGER)", params![id, task, revision, request_json, contract_json, expires, request.resource])? != 1 { return Err(StorageError::OperationFailed); }
+        if tx.execute("UPDATE agent_runtime SET pending=0 WHERE task_id=?1 AND revision=?2 AND pending=1 AND terminal=0 AND closed=0", params![task, revision])? != 1 { return Err(StorageError::OperationFailed); }
+        if tx.execute("UPDATE task_queue SET state='waiting_approval', wait_key=?2, wait_request=?3, claim_token=NULL WHERE task_id=?1 AND state='running' AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", params![task,id,request_json])? != 1 { return Err(StorageError::OperationFailed); }
+        if tx.execute(
+            "DELETE FROM task_resource_locks WHERE task_id=?1 AND resource=?2",
+            params![task, request.resource],
+        )? != 1
+            || cancelled.load(Ordering::SeqCst)
+        {
+            return Err(StorageError::OperationFailed);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Returns the exact stored content for owner inspection, including expired proposals.
     pub fn tool_proposal(&self, id: &str) -> Result<Option<ToolProposal>, StorageError> {
         Ok(self.db.query_row("SELECT id, task_id, revision, request, contract, expires, status FROM tool_proposals WHERE id=?1", [id], |row| Ok(ToolProposal {
@@ -650,7 +719,7 @@ impl SqliteStore {
             return Err(StorageError::OperationFailed);
         }
         let status = if approve { "approved" } else { "denied" };
-        let changed = self.db.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4)", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
+        let changed = self.db.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4) AND (NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3) OR EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3 AND revision=?4 AND state='waiting_approval' AND wait_key=?2 AND wait_request=?5 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))))", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -702,7 +771,7 @@ impl SqliteStore {
                 .as_secs(),
         )
         .map_err(|_| StorageError::OperationFailed)?;
-        let changed = tx.execute("UPDATE task_queue SET state='queued', wait_key=CASE WHEN state='waiting_event' THEN NULL ELSE wait_key END, wait_request=CASE WHEN state='waiting_event' THEN NULL ELSE wait_request END WHERE task_id=?1 AND revision=?2 AND wait_key=?3 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND (state='waiting_event' OR (state='waiting_approval' AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=?3 AND a.task_id=?1 AND a.revision=?2 AND a.request=task_queue.wait_request AND a.consumed=0 AND a.expires>?4)))", params![task, revision, key, now])?;
+        let changed = tx.execute("UPDATE task_queue SET state='queued', wait_key=CASE WHEN state='waiting_event' THEN NULL ELSE wait_key END, wait_request=CASE WHEN state='waiting_event' THEN NULL ELSE wait_request END WHERE task_id=?1 AND revision=?2 AND wait_key=?3 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND (state='waiting_event' OR (state='waiting_approval' AND NOT EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=?3 AND a.task_id=?1 AND a.revision=?2 AND a.request=task_queue.wait_request AND a.consumed=0 AND a.expires>?4)))", params![task, revision, key, now])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
