@@ -1177,6 +1177,10 @@ impl SqliteStore {
             |r| r.get(0),
         )?;
         if pending {
+            let already_started: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_runtime WHERE task_id=?1 AND revision=?2 AND (pending=1 OR terminal=1 OR closed=1))", params![task, revision], |r| r.get(0))?;
+            if already_started {
+                return Ok(false);
+            }
             let resource: Option<String> = tx
                 .query_row(
                     "SELECT resource FROM task_queue WHERE task_id=?1",
