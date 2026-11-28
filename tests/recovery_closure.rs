@@ -9,7 +9,6 @@ fn closure_records_factual_outcomes_without_replay() {
     for (id, outcome, expected) in [
         ("success", RecoveryOutcome::Succeeded, "succeeded"),
         ("cancel", RecoveryOutcome::Cancelled, "cancelled"),
-        ("uncertain", RecoveryOutcome::Unknown, "unknown"),
     ] {
         store
             .create_task(
@@ -39,6 +38,26 @@ fn closure_records_factual_outcomes_without_replay() {
             expected
         );
     }
+    store
+        .create_task(
+            &Task {
+                id: "uncertain".into(),
+                version: 1,
+                title: "uncertain".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("uncertain", "uncertain").unwrap();
+    assert!(store.claim_task("uncertain").unwrap());
+    assert!(store
+        .close_recovered_task("uncertain", RecoveryOutcome::Unknown, "owner evidence")
+        .is_err());
+    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let state: (String, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='uncertain') FROM task_queue WHERE task_id='uncertain'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(state, ("running".into(), 1));
+    drop(db);
     drop(store);
     let _store = SqliteStore::open(&dir).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
