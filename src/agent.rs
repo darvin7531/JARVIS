@@ -1,4 +1,4 @@
-use jarvis::storage::SqliteStore;
+use jarvis::storage::{AgentResult, SqliteStore};
 use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -479,13 +479,14 @@ fn run_owner_inner(
     if outcome.is_err() {
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         store
-            .finish_agent_result(
+            .finish_claimed_agent_result(
                 &owner.task,
                 owner.revision,
-                true,
+                AgentResult::Unverified,
                 r#"{"type":"checkpoint","status":"denied_or_failed"}"#,
                 &cancelled,
                 expires,
+                claim.as_ref(),
             )
             .map_err(|e| {
                 if matches!(e, jarvis::storage::StorageError::Cancelled) {
@@ -537,13 +538,18 @@ fn run_owner_inner(
         drop(db);
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         store
-            .finish_agent_result(
+            .finish_claimed_agent_result(
                 &owner.task,
                 owner.revision,
-                !verified,
+                if verified {
+                    AgentResult::Verified
+                } else {
+                    AgentResult::Unverified
+                },
                 &serde_json::json!({"type":"checkpoint", "status":status, "changes":0}).to_string(),
                 &cancelled,
                 expires,
+                claim.as_ref(),
             )
             .map_err(|e| {
                 if matches!(e, jarvis::storage::StorageError::Cancelled) {
@@ -639,13 +645,18 @@ fn run_owner_inner(
     };
     let mut store = SqliteStore::open(&owner.store).map_err(|_| storage_error)?;
     store
-        .finish_agent_result(
+        .finish_claimed_agent_result(
             &owner.task,
             owner.revision,
-            status != "verified",
+            if status == "verified" {
+                AgentResult::Verified
+            } else {
+                AgentResult::Unverified
+            },
             &serde_json::json!({"type":"checkpoint", "status":status}).to_string(),
             &cancelled,
             expires,
+            claim.as_ref(),
         )
         .map_err(|e| {
             if matches!(e, jarvis::storage::StorageError::Cancelled)
@@ -802,13 +813,18 @@ fn observe(
         "verification_failed"
     };
     store
-        .finish_agent_result(
+        .finish_claimed_agent_result(
             &owner.task,
             owner.revision,
-            !verified,
+            if verified {
+                AgentResult::Verified
+            } else {
+                AgentResult::Unverified
+            },
             &serde_json::json!({"type":"checkpoint","status":status,"changes":0}).to_string(),
             cancelled,
             expires,
+            claim,
         )
         .map_err(|e| {
             if matches!(e, jarvis::storage::StorageError::Cancelled) {

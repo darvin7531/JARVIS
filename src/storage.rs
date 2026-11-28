@@ -148,6 +148,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 19 {
         expected.execute_batch("ALTER TABLE task_queue ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0; ALTER TABLE task_queue ADD COLUMN claim_token BLOB;")?;
     }
+    if version >= 21 {
+        expected.execute_batch(QUEUE_V21)?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -179,6 +182,14 @@ pub struct WorkerClaim {
 pub struct SqliteStore {
     db: Connection,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AgentResult {
+    Verified,
+    Unverified,
+}
+
+const QUEUE_V21: &str = "CREATE TEMP TABLE saved_locks AS SELECT resource, task_id FROM task_resource_locks; DROP TABLE task_resource_locks; ALTER TABLE task_queue RENAME TO old_task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'succeeded')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM old_task_queue; DROP TABLE old_task_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT resource, task_id FROM saved_locks; DROP TABLE saved_locks;";
 
 fn claim_authorized(
     db: &Connection,
@@ -380,7 +391,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=20).contains(&version) {
+        if !(0..=21).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -466,6 +477,10 @@ impl SqliteStore {
         if version < 20 {
             // Older queued rows may have lost their approval binding; do not infer it.
             tx.execute_batch("UPDATE task_queue SET state='paused', paused_from=NULL WHERE state IN ('queued','waiting_event','waiting_approval','paused'); PRAGMA user_version = 20;")?;
+        }
+        if version < 21 {
+            tx.execute_batch(QUEUE_V21)?;
+            tx.execute_batch("PRAGMA user_version = 21;")?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -1104,20 +1119,60 @@ impl SqliteStore {
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<(), StorageError> {
+        self.finish_claimed_agent_result(
+            task,
+            revision,
+            if failed {
+                AgentResult::Unverified
+            } else {
+                AgentResult::Verified
+            },
+            event,
+            cancelled,
+            expires,
+            None,
+        )
+    }
+
+    pub fn finish_claimed_agent_result(
+        &mut self,
+        task: &str,
+        revision: i64,
+        outcome: AgentResult,
+        event: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<(), StorageError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !claim_authorized(&tx, task, revision, claim)? {
+            return Err(StorageError::OperationFailed);
+        }
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::Cancelled);
         }
         if std::time::SystemTime::now() >= expires {
             return Err(StorageError::Expired);
         }
+        let failed = outcome != AgentResult::Verified;
         let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = 1 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, failed as i64])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
         tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, event, revision])?;
+        if claim.is_some() && outcome == AgentResult::Verified {
+            let safe: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending=1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending=1)", [], |r| r.get(0))?;
+            if !safe {
+                return Err(StorageError::OperationFailed);
+            }
+            if tx.execute("UPDATE agent_runtime SET closed=1 WHERE task_id=?1 AND revision=?2 AND terminal=1 AND pending=0 AND closed=0", params![task, revision])? != 1 { return Err(StorageError::OperationFailed); }
+            if tx.execute("UPDATE task_queue SET state='succeeded', checkpoint=?2, claim_token=NULL WHERE task_id=?1 AND state='running'", params![task, event])? != 1 { return Err(StorageError::OperationFailed); }
+            if tx.execute("DELETE FROM task_resource_locks WHERE task_id=?1", [task])? != 1 {
+                return Err(StorageError::OperationFailed);
+            }
+        }
         // Cancellation or expiry racing this last check and commit may still commit.
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::Cancelled);
