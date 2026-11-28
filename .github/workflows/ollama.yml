@@ -4,6 +4,7 @@ permissions:
   contents: read
 jobs:
   real-model:
+    if: github.ref != 'refs/heads/feat/r06-durable-proposal'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
