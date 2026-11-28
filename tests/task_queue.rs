@@ -7,7 +7,11 @@ fn queued_revision_is_pinned_and_stale_claim_is_audited() {
     let dir = std::env::temp_dir().join(format!("jarvis-pin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut store = SqliteStore::create(&dir).unwrap();
-    let mut task = Task { id: "queued".into(), version: 1, title: "x".into() };
+    let mut task = Task {
+        id: "queued".into(),
+        version: 1,
+        title: "x".into(),
+    };
     store.create_task(&task, "created", &[]).unwrap();
     store.enqueue_task("queued", "a").unwrap();
     task.id = "running".into();
@@ -17,8 +21,18 @@ fn queued_revision_is_pinned_and_stale_claim_is_audited() {
     task.version = 2;
     store.update_task(&task, "updated").unwrap();
     assert!(!store.recover_task("running").unwrap());
-    store.close_recovered_task("running", ReconciliationOutcome::Failed, "checked").unwrap();
-    assert_eq!(store.audit_metadata("running").unwrap().last().unwrap().revision, Some(1));
+    store
+        .close_recovered_task("running", ReconciliationOutcome::Failed, "checked")
+        .unwrap();
+    assert_eq!(
+        store
+            .audit_metadata("running")
+            .unwrap()
+            .last()
+            .unwrap()
+            .revision,
+        Some(1)
+    );
     task.id = "queued".into();
     store.update_task(&task, "updated").unwrap();
     assert!(!store.claim_task("queued").unwrap());
@@ -35,15 +49,39 @@ fn approval_must_remain_valid_until_claim() {
     let dir = std::env::temp_dir().join(format!("jarvis-claim-approval-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut store = SqliteStore::create(&dir).unwrap();
-    store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     store.enqueue_task("task", "resource").unwrap();
     let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"inert","action":"echo","resource":"resource","data_class":"public","arguments":{"text":"hello"}})).unwrap();
-    store.queue_wait("task", 1, "approval", Some(&request)).unwrap();
-    store.issue_tool_approval("approval", "task", 1, &request, SystemTime::now() + Duration::from_secs(60)).unwrap();
+    store
+        .queue_wait("task", 1, "approval", Some(&request))
+        .unwrap();
+    store
+        .issue_tool_approval(
+            "approval",
+            "task",
+            1,
+            &request,
+            SystemTime::now() + Duration::from_secs(60),
+        )
+        .unwrap();
     store.queue_signal("task", 1, "approval").unwrap();
     drop(store);
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-    db.execute("UPDATE tool_approvals SET expires=0 WHERE id='approval'", []).unwrap();
+    db.execute(
+        "UPDATE tool_approvals SET expires=0 WHERE id='approval'",
+        [],
+    )
+    .unwrap();
     drop(db);
     let mut store = SqliteStore::open(&dir).unwrap();
     assert!(!store.claim_task("task").unwrap());
@@ -161,10 +199,10 @@ fn owner_wait_pause_resume_cancel_survive_restart() {
             )
             .unwrap();
     }
+    for id in ["a", "b", "c", "d"] {
+        store.enqueue_task(id, id).unwrap();
+    }
     drop(store);
-    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("INSERT INTO task_queue (task_id,state,resource) VALUES ('a','queued','a'),('b','queued','b'),('c','queued','c'),('d','queued','d')").unwrap();
-    drop(db);
     let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"inert","action":"echo","resource":"task/item","data_class":"public","arguments":{"text":"hello"}})).unwrap();
     let mut store = SqliteStore::open(&dir).unwrap();
     store
