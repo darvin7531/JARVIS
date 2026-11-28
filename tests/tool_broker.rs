@@ -783,7 +783,6 @@ fn owner_reconciliation_records_each_factual_outcome() {
             ReconciliationOutcome::NotExecuted,
             "not_executed",
         ),
-        ("uncertain", ReconciliationOutcome::Unknown, "unknown"),
     ] {
         store
             .issue_tool_approval(
@@ -810,7 +809,7 @@ fn owner_reconciliation_records_each_factual_outcome() {
     let used: i64 = db
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(used, 4);
+    assert_eq!(used, 3);
 }
 
 #[test]

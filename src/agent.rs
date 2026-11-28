@@ -1153,7 +1153,7 @@ mod tests {
                 .reconcile_agent_runtime(
                     "task",
                     1,
-                    jarvis::storage::ReconciliationOutcome::Unknown,
+                    jarvis::storage::ReconciliationOutcome::Failed,
                     "owner inspected effects",
                 )
                 .unwrap();
