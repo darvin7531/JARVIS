@@ -188,6 +188,8 @@ fn worker_claims_and_runs_approved_agent() {
         .query_row("SELECT count(*) FROM mock_state", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, i64::from(succeeds));
+    let queue: (String, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(queue, ("succeeded".into(), 0));
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
