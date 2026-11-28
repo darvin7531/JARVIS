@@ -1134,6 +1134,7 @@ impl SqliteStore {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn finish_claimed_agent_result(
         &mut self,
         task: &str,
