@@ -1169,6 +1169,26 @@ impl SqliteStore {
         if !claim_authorized(&tx, task, revision, claim)? {
             return Ok(false);
         }
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if pending {
+            let resource: Option<String> = tx
+                .query_row(
+                    "SELECT resource FROM task_queue WHERE task_id=?1",
+                    [task],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if claim.is_none()
+                || resource.is_none()
+                || !independent_pending(&tx, task, resource.as_deref().unwrap_or_default())?
+            {
+                return Ok(false);
+            }
+        }
         let unclaimed: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state != 'running' OR q.revision IS NOT ?2 OR NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))", params![task, revision], |row| row.get(0))?;
         if unclaimed {
             return Ok(false);
