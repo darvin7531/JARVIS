@@ -1,4 +1,4 @@
-use jarvis::storage::SqliteStore;
+use jarvis::storage::{AgentResult, SqliteStore};
 use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -595,7 +595,7 @@ fn run_owner_inner(
             .finish_agent_result_with_claim(
                 &owner.task,
                 owner.revision,
-                true,
+                AgentResult::Unverified,
                 r#"{"type":"checkpoint","status":"denied_or_failed"}"#,
                 &cancelled,
                 expires,
@@ -654,7 +654,11 @@ fn run_owner_inner(
             .finish_agent_result_with_claim(
                 &owner.task,
                 owner.revision,
-                !verified,
+                if verified {
+                    AgentResult::Verified
+                } else {
+                    AgentResult::Unverified
+                },
                 &serde_json::json!({"type":"checkpoint", "status":status, "changes":0}).to_string(),
                 &cancelled,
                 expires,
@@ -757,7 +761,11 @@ fn run_owner_inner(
         .finish_agent_result_with_claim(
             &owner.task,
             owner.revision,
-            status != "verified",
+            if status == "verified" {
+                AgentResult::Verified
+            } else {
+                AgentResult::Unverified
+            },
             &serde_json::json!({"type":"checkpoint", "status":status}).to_string(),
             &cancelled,
             expires,
@@ -921,7 +929,11 @@ fn observe(
         .finish_agent_result_with_claim(
             &owner.task,
             owner.revision,
-            !verified,
+            if verified {
+                AgentResult::Verified
+            } else {
+                AgentResult::Unverified
+            },
             &serde_json::json!({"type":"checkpoint","status":status,"changes":0}).to_string(),
             cancelled,
             expires,

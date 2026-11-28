@@ -191,6 +191,12 @@ pub struct WorkerClaim {
     token: Vec<u8>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum AgentResult {
+    Verified,
+    Unverified,
+}
+
 pub struct SqliteStore {
     db: Connection,
 }
@@ -1162,7 +1168,19 @@ impl SqliteStore {
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<(), StorageError> {
-        self.finish_agent_result_with_claim(task, revision, failed, event, cancelled, expires, None)
+        self.finish_agent_result_with_claim(
+            task,
+            revision,
+            if failed {
+                AgentResult::Unverified
+            } else {
+                AgentResult::Verified
+            },
+            event,
+            cancelled,
+            expires,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1170,7 +1188,7 @@ impl SqliteStore {
         &mut self,
         task: &str,
         revision: i64,
-        failed: bool,
+        outcome: AgentResult,
         event: &str,
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
@@ -1188,11 +1206,22 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= expires {
             return Err(StorageError::Expired);
         }
-        let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = 1 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, failed as i64])?;
+        let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = 1 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, (outcome == AgentResult::Unverified) as i64])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
         tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, event, revision])?;
+        if claim.is_some() && outcome == AgentResult::Verified {
+            let safe: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending=1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending=1)", [], |r| r.get(0))?;
+            if !safe {
+                return Err(StorageError::OperationFailed);
+            }
+            if tx.execute("UPDATE agent_runtime SET closed=1 WHERE task_id=?1 AND revision=?2 AND terminal=1 AND pending=0 AND closed=0", params![task, revision])? != 1 { return Err(StorageError::OperationFailed); }
+            if tx.execute("UPDATE task_queue SET state='closed', checkpoint=?2, claim_token=NULL WHERE task_id=?1 AND state='running'", params![task, event])? != 1 { return Err(StorageError::OperationFailed); }
+            if tx.execute("DELETE FROM task_resource_locks WHERE task_id=?1", [task])? != 1 {
+                return Err(StorageError::OperationFailed);
+            }
+        }
         // Cancellation or expiry racing this last check and commit may still commit.
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::Cancelled);
@@ -1495,6 +1524,53 @@ mod backup_tests {
         let state: (String, i64) = lock.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, ("queued".into(), 0));
         drop(lock);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn claimed_finish_rolls_back_when_lock_delete_fails() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::SystemTime;
+        let root =
+            std::env::temp_dir().join(format!("jarvis-finish-rollback-{}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        assert!(store
+            .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+            .unwrap());
+        store.db.execute_batch("CREATE TRIGGER reject_lock_delete BEFORE DELETE ON task_resource_locks BEGIN SELECT RAISE(ABORT, 'injected'); END;").unwrap();
+        let before = store.events("task").unwrap();
+        assert!(store
+            .finish_agent_result_with_claim(
+                "task",
+                1,
+                AgentResult::Verified,
+                "verified",
+                &AtomicBool::new(false),
+                SystemTime::now() + Duration::from_secs(60),
+                Some(&claim)
+            )
+            .is_err());
+        let state: (i64, i64, i64, String, i64) = store.db.query_row("SELECT pending, terminal, closed, (SELECT state FROM task_queue WHERE task_id='task'), (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+        assert_eq!(state, (1, 0, 0, "running".into(), 1));
+        assert_eq!(store.events("task").unwrap(), before);
+        store
+            .db
+            .execute_batch("DROP TRIGGER reject_lock_delete")
+            .unwrap();
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
 

@@ -28,6 +28,20 @@ fn worker_accepts_explicit_owner_configuration_when_queue_is_empty() {
 
 #[test]
 fn worker_claims_and_runs_approved_agent() {
+    run_worker("success");
+}
+
+#[test]
+fn failed_worker_stays_locked_and_is_not_replayed() {
+    run_worker("failure");
+}
+
+#[test]
+fn cancelled_worker_stays_locked_and_is_not_replayed() {
+    run_worker("cancel");
+}
+
+fn run_worker(case: &str) {
     use jarvis::storage::{SqliteStore, Task};
     use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
     use std::{
@@ -37,13 +51,17 @@ fn worker_claims_and_runs_approved_agent() {
     };
     let (reason, proposed, succeeds, objective, permitted) = (
         "stop",
-        "approved",
-        true,
+        if case == "failure" {
+            "not-approved"
+        } else {
+            "approved"
+        },
+        case == "success",
         "produce a JSON proposal",
         "approved",
     );
     let root = std::env::temp_dir().join(format!(
-        "configured-agent-{}-{reason}-{proposed}",
+        "configured-agent-{}-{reason}-{proposed}-{case}",
         std::process::id()
     ));
     let mut store = SqliteStore::create(&root).unwrap();
@@ -84,6 +102,9 @@ fn worker_claims_and_runs_approved_agent() {
     std::fs::write(&owner_path, owner.to_string()).unwrap();
     std::fs::write(&config_path, config.to_string()).unwrap();
     let proposal = json!({"kind":"tool", "request":request("write", proposed)}).to_string();
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let cancel = case == "cancel";
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         let mut bytes = Vec::new();
@@ -123,6 +144,11 @@ fn worker_claims_and_runs_approved_agent() {
             .unwrap()
             .contains("untrusted"));
         assert!(!prompt_text.contains(permitted));
+        if cancel {
+            ready_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+            return;
+        }
         let body = format!(
             "{}\n{}\n",
             json!({"response":proposal,"done":false}),
@@ -143,11 +169,20 @@ fn worker_claims_and_runs_approved_agent() {
             .to_string(),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+    let child = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["worker", "--once", "--config"])
-        .arg(worker_path)
-        .output()
+        .arg(&worker_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    if cancel {
+        ready_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+        std::thread::sleep(Duration::from_millis(200));
+        release_tx.send(()).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
     server.join().unwrap();
     assert_eq!(
         output.status.success(),
@@ -155,7 +190,7 @@ fn worker_claims_and_runs_approved_agent() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if reason == "stop" && !succeeds {
+    if case == "failure" {
         assert!(String::from_utf8_lossy(&output.stderr).contains("\"error\":\"agent_tool\""));
         let contract = TaskContract {
             scopes: vec![Scope::Write],
@@ -180,7 +215,7 @@ fn worker_claims_and_runs_approved_agent() {
         );
     }
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    if reason == "stop" && !succeeds {
+    if case == "failure" {
         let state: (i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, (0, 0));
     }
@@ -188,6 +223,41 @@ fn worker_claims_and_runs_approved_agent() {
         .query_row("SELECT count(*) FROM mock_state", [], |r| r.get(0))
         .unwrap();
     assert_eq!(count, i64::from(succeeds));
+    let queue: (String, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(
+        queue,
+        (
+            if succeeds { "closed" } else { "running" }.into(),
+            i64::from(!succeeds)
+        )
+    );
     drop(db);
+    if succeeds {
+        let mut store = SqliteStore::open(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "next".into(),
+                    version: 1,
+                    title: "next".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("next", "mock/item").unwrap();
+        assert!(store.claim_task("next").unwrap());
+    }
+    if !succeeds {
+        let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["worker", "--once", "--config"])
+            .arg(&worker_path)
+            .output()
+            .unwrap();
+        assert!(retry.status.success());
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let queue: (String, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(queue, ("running".into(), 1));
+    }
     std::fs::remove_dir_all(root).unwrap();
 }
