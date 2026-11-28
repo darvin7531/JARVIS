@@ -231,6 +231,48 @@ fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
     }
 }
 
+// ponytail: flat mock keys only; add dependency tracking before real resources.
+fn flat_mock(resource: &str) -> bool {
+    resource.strip_prefix("mock/").is_some_and(|key| {
+        !key.is_empty()
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    })
+}
+
+// Only persisted, locked mock operations can be proven independent.
+fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bool, StorageError> {
+    let mut stmt = db.prepare("SELECT a.task_id, a.request, q.resource, l.resource FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id LEFT JOIN task_queue q ON q.task_id=a.task_id AND q.state IN ('running','cancelled') LEFT JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE e.pending=1")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (owner, request, queued, locked) = row?;
+        let parsed =
+            request.and_then(|s| serde_json::from_str::<crate::tool_policy::ToolRequest>(&s).ok());
+        if !flat_mock(resource)
+            || owner.as_deref() == Some(task)
+            || !parsed.as_ref().is_some_and(|r| {
+                matches!(r.tool.as_str(), "read" | "write")
+                    && crate::tool_policy::valid_action(&r.tool, &r.action)
+                    && flat_mock(&r.resource)
+                    && r.resource != resource
+                    && queued.as_deref() == Some(r.resource.as_str())
+                    && locked.as_deref() == Some(r.resource.as_str())
+            })
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 impl SqliteStore {
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
@@ -300,7 +342,19 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = task_queue.wait_key AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=f.wait_key AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE closed = 0 OR task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
+        let resource: Option<String> = tx
+            .query_row(
+                "SELECT resource FROM task_queue WHERE task_id=?1",
+                [task],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(resource) = resource {
+            if !independent_pending(&tx, task, &resource)? {
+                return Ok(None);
+            }
+        }
+        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = task_queue.wait_key AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=f.wait_key AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed = 0 AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
         if changed == 1 {
             tx.execute(
                 "UPDATE task_queue SET state = 'running', claim_generation = claim_generation + 1, claim_token = randomblob(32), claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
@@ -692,7 +746,7 @@ impl SqliteStore {
             [],
             |row| row.get(0),
         )?;
-        if pending {
+        if pending && (claim.is_none() || !independent_pending(&tx, task, &request.resource)?) {
             return Ok(None);
         }
         if !claim_authorized(&tx, task, revision, claim)? {
@@ -731,14 +785,12 @@ impl SqliteStore {
         }
         // A backup marker blocks admission until omitted work is reconciled.
         let reserved = tx.execute(
-            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id = -1 AND pending = 1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending = 1)",
+            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id = -1 AND pending = 1)",
             [],
         )?;
         if reserved != 1 {
             return Ok(Some(false));
         }
-        // ponytail: one in-flight tool call per workspace; use per-resource
-        // reconciliation before allowing concurrent executions.
         tx.execute(
             "INSERT INTO tool_executions (approval_id, pending) VALUES (?1, 1)",
             [id],
@@ -1215,8 +1267,17 @@ impl SqliteStore {
         }
         tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, event, revision])?;
         if claim.is_some() && outcome == AgentResult::Verified {
-            let safe: bool = tx.query_row("SELECT NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending=1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending=1)", [], |r| r.get(0))?;
-            if !safe {
+            let safe: bool = tx.query_row(
+                "SELECT NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending=1)",
+                [],
+                |r| r.get(0),
+            )?;
+            let resource: String = tx.query_row(
+                "SELECT resource FROM task_queue WHERE task_id=?1",
+                [task],
+                |r| r.get(0),
+            )?;
+            if !safe || !independent_pending(&tx, task, &resource)? {
                 return Err(StorageError::OperationFailed);
             }
             if tx.execute("UPDATE agent_runtime SET closed=1 WHERE task_id=?1 AND revision=?2 AND terminal=1 AND pending=0 AND closed=0", params![task, revision])? != 1 { return Err(StorageError::OperationFailed); }
