@@ -236,6 +236,21 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn worker_claim_matches(
+        &self,
+        task: &str,
+        revision: i64,
+        resource: &str,
+        claim: &WorkerClaim,
+    ) -> Result<bool, StorageError> {
+        Ok(claim_authorized(&self.db, task, revision, Some(claim))?
+            && self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_queue q JOIN tasks t ON t.id=q.task_id WHERE q.task_id=?1 AND q.revision=?2 AND t.version=?2 AND q.resource=?3)",
+                params![task, revision, resource],
+                |row| row.get(0),
+            )?)
+    }
+
     /// Owner-controlled admission policy, only while the task is queued.
     pub fn set_task_policy(
         &mut self,

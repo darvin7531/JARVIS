@@ -353,6 +353,15 @@ fn run_owner_inner(
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+    if let Some(claim) = claim {
+        let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+        if !store
+            .worker_claim_matches(&owner.task, owner.revision, &owner.resource, claim)
+            .map_err(|_| "agent_storage")?
+        {
+            return Err("agent_steps");
+        }
+    }
     let expires = UNIX_EPOCH
         .checked_add(Duration::from_secs(owner.expires_unix))
         .filter(|expiry| *expiry > SystemTime::now())
@@ -999,6 +1008,21 @@ mod tests {
         let stale = store.claim_task_identity("task").unwrap().unwrap();
         assert!(store.recover_task("task").unwrap());
         let current = store.claim_task_identity("task").unwrap().unwrap();
+        assert!(store
+            .worker_claim_matches("task", 1, "mock/item", &current)
+            .unwrap());
+        assert!(!store
+            .worker_claim_matches("task", 1, "other", &current)
+            .unwrap());
+        assert!(!store
+            .worker_claim_matches("task", 2, "mock/item", &current)
+            .unwrap());
+        assert!(!store
+            .worker_claim_matches("other", 1, "mock/item", &current)
+            .unwrap());
+        assert!(!store
+            .worker_claim_matches("task", 1, "mock/item", &stale)
+            .unwrap());
         drop(store);
         let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
         db.execute(
