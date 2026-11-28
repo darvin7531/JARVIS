@@ -23,7 +23,7 @@ pub struct AuditEvent {
     pub occurred_at: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReconciliationOutcome {
     Succeeded,
@@ -31,6 +31,18 @@ pub enum ReconciliationOutcome {
     NotExecuted,
     Unknown,
 }
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryOutcome {
+    Succeeded,
+    Failed,
+    Cancelled,
+    NotExecuted,
+    Unknown,
+}
+
+const MIGRATE_QUEUE_CLOSED: &str = "CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'closed')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_locks; DROP TABLE saved_queue; UPDATE task_queue SET state='closed' WHERE state='cancelled' AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=task_queue.task_id AND CASE WHEN json_valid(e.event) THEN json_extract(e.event, '$.type')='task_recovery_closed' ELSE 0 END);";
 
 #[derive(Debug)]
 pub enum StorageError {
@@ -147,6 +159,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     }
     if version >= 19 {
         expected.execute_batch("ALTER TABLE task_queue ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0; ALTER TABLE task_queue ADD COLUMN claim_token BLOB;")?;
+    }
+    if version >= 21 {
+        expected.execute_batch(MIGRATE_QUEUE_CLOSED)?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
@@ -309,11 +324,10 @@ impl SqliteStore {
     pub fn close_recovered_task(
         &mut self,
         task: &str,
-        outcome: ReconciliationOutcome,
+        outcome: RecoveryOutcome,
         evidence: &str,
     ) -> Result<(), StorageError> {
-        if matches!(outcome, ReconciliationOutcome::Unknown)
-            || evidence.trim().is_empty()
+        if evidence.trim().is_empty()
             || evidence.len() > 1024
         {
             return Err(StorageError::OperationFailed);
@@ -329,7 +343,7 @@ impl SqliteStore {
         tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT task_id, ?2, revision, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM task_queue WHERE task_id = ?1", params![task, event])?;
         tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
         tx.execute(
-            "UPDATE task_queue SET state = 'cancelled' WHERE task_id = ?1",
+            "UPDATE task_queue SET state = 'closed', claim_token = NULL WHERE task_id = ?1",
             [task],
         )?;
         tx.commit()?;
@@ -379,7 +393,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=20).contains(&version) {
+        if !(0..=21).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -465,6 +479,10 @@ impl SqliteStore {
         if version < 20 {
             // Older queued rows may have lost their approval binding; do not infer it.
             tx.execute_batch("UPDATE task_queue SET state='paused', paused_from=NULL WHERE state IN ('queued','waiting_event','waiting_approval','paused'); PRAGMA user_version = 20;")?;
+        }
+        if version < 21 {
+            tx.execute_batch(MIGRATE_QUEUE_CLOSED)?;
+            tx.pragma_update(None, "user_version", 21)?;
         }
         tx.commit()?;
         Ok(Self { db })

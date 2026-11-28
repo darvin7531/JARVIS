@@ -3,7 +3,6 @@ use rusqlite::Connection;
 
 #[test]
 fn queued_revision_is_pinned_and_stale_claim_is_audited() {
-    use jarvis::storage::ReconciliationOutcome;
     let dir = std::env::temp_dir().join(format!("jarvis-pin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut store = SqliteStore::create(&dir).unwrap();
@@ -22,7 +21,7 @@ fn queued_revision_is_pinned_and_stale_claim_is_audited() {
     store.update_task(&task, "updated").unwrap();
     assert!(!store.recover_task("running").unwrap());
     store
-        .close_recovered_task("running", ReconciliationOutcome::Failed, "checked")
+        .close_recovered_task("running", jarvis::storage::RecoveryOutcome::Failed, "checked")
         .unwrap();
     assert_eq!(
         store
@@ -412,7 +411,7 @@ fn stale_claim_and_closed_unstarted_task_cannot_execute_or_requeue() {
     store
         .close_recovered_task(
             "task",
-            jarvis::storage::ReconciliationOutcome::Failed,
+            jarvis::storage::RecoveryOutcome::Failed,
             "owner checked",
         )
         .unwrap();
@@ -452,7 +451,7 @@ fn recovery_preserves_unknown_runtime_and_inference() {
     store
         .close_recovered_task(
             "first",
-            jarvis::storage::ReconciliationOutcome::Succeeded,
+            jarvis::storage::RecoveryOutcome::Succeeded,
             "checked",
         )
         .unwrap();
@@ -467,7 +466,7 @@ fn recovery_preserves_unknown_runtime_and_inference() {
     assert!(store
         .close_recovered_task(
             "second",
-            jarvis::storage::ReconciliationOutcome::Succeeded,
+            jarvis::storage::RecoveryOutcome::Succeeded,
             "checked"
         )
         .is_err());
@@ -483,7 +482,7 @@ fn recovery_preserves_unknown_runtime_and_inference() {
     store
         .close_recovered_task(
             "second",
-            jarvis::storage::ReconciliationOutcome::Succeeded,
+            jarvis::storage::RecoveryOutcome::Succeeded,
             "checked",
         )
         .unwrap();
@@ -565,7 +564,7 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
     store
         .close_recovered_task(
             "foreground",
-            jarvis::storage::ReconciliationOutcome::NotExecuted,
+            jarvis::storage::RecoveryOutcome::NotExecuted,
             "owner confirmed",
         )
         .unwrap();
