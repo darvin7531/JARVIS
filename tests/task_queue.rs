@@ -25,7 +25,11 @@ fn queued_revision_is_pinned_and_stale_claim_is_audited() {
     store.update_task(&task, "updated").unwrap();
     assert!(!store.recover_task("running").unwrap());
     store
-        .close_recovered_task("running", jarvis::storage::RecoveryOutcome::Failed, "checked")
+        .close_recovered_task(
+            "running",
+            jarvis::storage::RecoveryOutcome::Failed,
+            "checked",
+        )
         .unwrap();
     assert_eq!(
         store

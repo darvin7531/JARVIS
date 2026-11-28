@@ -11,10 +11,22 @@ fn closure_records_factual_outcomes_without_replay() {
         ("cancel", RecoveryOutcome::Cancelled, "cancelled"),
         ("uncertain", RecoveryOutcome::Unknown, "unknown"),
     ] {
-        store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         store.enqueue_task(id, id).unwrap();
         assert!(store.claim_task(id).unwrap());
-        store.close_recovered_task(id, outcome, "owner evidence").unwrap();
+        store
+            .close_recovered_task(id, outcome, "owner evidence")
+            .unwrap();
         assert!(!store.recover_task(id).unwrap());
         assert!(!store.claim_task(id).unwrap());
         assert!(store.queue_resume(id, 1).is_err());
@@ -22,7 +34,10 @@ fn closure_records_factual_outcomes_without_replay() {
         let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
         let (state, event): (String, String) = db.query_row("SELECT q.state, e.event FROM task_queue q JOIN events e ON e.task_id=q.task_id WHERE q.task_id=?1 AND json_valid(e.event) AND json_extract(e.event, '$.type')='task_recovery_closed'", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, "closed");
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&event).unwrap()["outcome"], expected);
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&event).unwrap()["outcome"],
+            expected
+        );
     }
     drop(store);
     let _store = SqliteStore::open(&dir).unwrap();

@@ -495,7 +495,11 @@ mod tests {
         assert!(!store.recover_task("task").unwrap());
         assert!(!store.claim_task("other").unwrap());
         assert!(store
-            .close_recovered_task("task", crate::storage::RecoveryOutcome::Succeeded, "observed write")
+            .close_recovered_task(
+                "task",
+                crate::storage::RecoveryOutcome::Succeeded,
+                "observed write"
+            )
             .is_err());
         let holder: String = db
             .query_row(
@@ -513,7 +517,11 @@ mod tests {
             .close_recovered_task("task", crate::storage::RecoveryOutcome::Unknown, "")
             .is_err());
         store
-            .close_recovered_task("task", crate::storage::RecoveryOutcome::Succeeded, "observed write")
+            .close_recovered_task(
+                "task",
+                crate::storage::RecoveryOutcome::Succeeded,
+                "observed write",
+            )
             .unwrap();
         assert!(store.enqueue_task("task", "mock/item").is_err());
         assert!(store
