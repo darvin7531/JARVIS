@@ -900,6 +900,9 @@ impl SqliteStore {
         id: &str,
         outcome: ReconciliationOutcome,
     ) -> Result<(), StorageError> {
+        if matches!(outcome, ReconciliationOutcome::Unknown) {
+            return Err(StorageError::OperationFailed);
+        }
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1116,7 +1119,10 @@ impl SqliteStore {
         outcome: ReconciliationOutcome,
         evidence: &str,
     ) -> Result<(), StorageError> {
-        if evidence.trim().is_empty() || evidence.len() > 1024 {
+        if matches!(outcome, ReconciliationOutcome::Unknown)
+            || evidence.trim().is_empty()
+            || evidence.len() > 1024
+        {
             return Err(StorageError::OperationFailed);
         }
         let tx = self
