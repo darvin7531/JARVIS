@@ -315,7 +315,14 @@ impl Ollama {
                 Ok(Err(())) => break Err(Error::Transport),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let status = child.0.wait().map_err(|_| Error::Transport)?;
+                    let status = loop {
+                        check_deadline(r, cancelled)?;
+                        if let Some(status) = child.0.try_wait().map_err(|_| Error::Transport)? {
+                            break status;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    };
+                    check_deadline(r, cancelled)?;
                     break if !status.success() {
                         Err(Error::Transport)
                     } else if !line.is_empty() {
