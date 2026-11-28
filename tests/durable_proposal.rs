@@ -54,6 +54,68 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
     saved = store.tool_proposal("one").unwrap().unwrap();
     store.decide_tool_proposal(&saved, true).unwrap();
     assert!(store.decide_tool_proposal(&saved, true).is_err());
+    store
+        .create_tool_proposal("deny", "task", 1, &request(), &contract(), expires)
+        .unwrap();
+    let denied = store.tool_proposal("deny").unwrap().unwrap();
+    store.decide_tool_proposal(&denied, false).unwrap();
+    assert!(store.decide_tool_proposal(&denied, true).is_err());
+    store
+        .create_tool_proposal("stale", "task", 1, &request(), &contract(), expires)
+        .unwrap();
+    let stale = store.tool_proposal("stale").unwrap().unwrap();
+    assert!(store
+        .create_tool_proposal("one", "task", 1, &request(), &contract(), expires)
+        .is_err());
+    store
+        .update_task(
+            &Task {
+                id: "task".into(),
+                version: 2,
+                title: "new".into(),
+            },
+            "revised",
+        )
+        .unwrap();
+    assert!(store.decide_tool_proposal(&stale, true).is_err());
+    assert!(store
+        .create_tool_proposal("bad", "task", 1, &request(), &contract(), expires)
+        .is_err());
+    assert!(store
+        .create_tool_proposal("expired", "task", 2, &request(), &contract(), 1)
+        .is_err());
+    let soon = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 2;
+    store
+        .create_tool_proposal("soon", "task", 2, &request(), &contract(), soon)
+        .unwrap();
+    let expiring = store.tool_proposal("soon").unwrap().unwrap();
+    while SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        < soon as u64
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(store.decide_tool_proposal(&expiring, true).is_err());
+    let backup = dir.with_extension("backup");
+    let _ = std::fs::remove_dir_all(&backup);
+    store.backup(&backup).unwrap();
+    let restored = SqliteStore::open(&backup).unwrap();
+    assert_eq!(
+        restored.tool_proposal("one").unwrap().unwrap().status,
+        "denied"
+    );
+    assert_eq!(
+        restored.tool_proposal("stale").unwrap().unwrap().status,
+        "denied"
+    );
+    drop(restored);
+    std::fs::remove_dir_all(backup).unwrap();
     drop(store);
     let store = SqliteStore::open(&dir).unwrap();
     assert_eq!(
