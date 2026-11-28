@@ -653,6 +653,20 @@ fn broker_reservation_case(state: &str, resource: &str, denied: bool) {
             .queue_wait("owner", 1, "approval", Some(&request))
             .unwrap(),
         "cancelled" => store.queue_cancel("owner", 1).unwrap(),
+        "cancelled_running" => {
+            assert!(store.claim_task("owner").unwrap());
+            store.queue_cancel("owner", 1).unwrap();
+        }
+        "closed" => {
+            assert!(store.claim_task("owner").unwrap());
+            store
+                .close_recovered_task(
+                    "owner",
+                    jarvis::storage::RecoveryOutcome::NotExecuted,
+                    "owner verified",
+                )
+                .unwrap();
+        }
         _ => {}
     }
     store.initialize_tool_budget(1).unwrap();
@@ -723,6 +737,14 @@ fn direct_broker_can_use_unrelated_exact_key() {
 fn direct_broker_can_use_cancelled_reservation() {
     broker_reservation_case("cancelled", "mock/item", false);
 }
+#[test]
+fn cancelled_running_claim_still_reserves_resource() {
+    broker_reservation_case("cancelled_running", "mock/item", true);
+}
+#[test]
+fn closed_claim_releases_reservation() {
+    broker_reservation_case("closed", "mock/item", false);
+}
 
 #[test]
 fn running_cancellation_and_expiry_fence_claims_after_reopen() {
@@ -746,9 +768,22 @@ fn running_cancellation_and_expiry_fence_claims_after_reopen() {
             )
             .unwrap();
         store.enqueue_task("task", "resource").unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "other".into(),
+                    version: 1,
+                    title: "other".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("other", "other-resource").unwrap();
         let claim = store.claim_task_identity("task").unwrap().unwrap();
         if cancel {
             store.queue_cancel("task", 1).unwrap();
+            assert!(!store.claim_task("other").unwrap());
         }
         drop(store);
         if !cancel {
