@@ -718,25 +718,53 @@ fn direct_broker_can_use_cancelled_reservation() {
 fn running_cancellation_and_expiry_fence_claims_after_reopen() {
     use jarvis::storage::ReconciliationOutcome;
     for cancel in [true, false] {
-        let dir = std::env::temp_dir().join(format!("jarvis-running-stop-{}-{cancel}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-running-stop-{}-{cancel}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         let mut store = SqliteStore::create(&dir).unwrap();
-        store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         store.enqueue_task("task", "resource").unwrap();
         let claim = store.claim_task_identity("task").unwrap().unwrap();
-        if cancel { store.queue_cancel("task", 1).unwrap(); }
+        if cancel {
+            store.queue_cancel("task", 1).unwrap();
+        }
         drop(store);
         if !cancel {
             let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-            db.execute("UPDATE task_queue SET deadline=1 WHERE task_id='task'", []).unwrap();
+            db.execute("UPDATE task_queue SET deadline=1 WHERE task_id='task'", [])
+                .unwrap();
         }
         let mut store = SqliteStore::open(&dir).unwrap();
-        assert!(!store.agent_step_with_claim("task", 1, 2, 2, Some(&claim)).unwrap());
+        assert!(!store
+            .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+            .unwrap());
         assert!(!store.recover_task("task").unwrap());
         let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-        assert_eq!(db.query_row("SELECT count(*) FROM task_resource_locks WHERE task_id='task'", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM task_resource_locks WHERE task_id='task'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
         drop(db);
-        store.close_recovered_task("task", ReconciliationOutcome::Failed, "owner verified").unwrap();
+        store
+            .close_recovered_task("task", ReconciliationOutcome::Failed, "owner verified")
+            .unwrap();
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }

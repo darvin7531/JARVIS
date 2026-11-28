@@ -199,7 +199,7 @@ fn claim_authorized(
     if claim.task != task {
         return Ok(false);
     }
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4)", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
 }
 
 fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
@@ -321,7 +321,7 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id = q.task_id AND l.resource = q.resource WHERE q.task_id = ?1 AND q.state = 'running') AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
+        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id = q.task_id AND l.resource = q.resource WHERE q.task_id = ?1 AND q.state IN ('running', 'cancelled')) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
         if !safe {
             return Err(StorageError::OperationFailed);
         }
@@ -549,9 +549,9 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Durable cancellation before dispatch. Running claims require reconciliation.
+    /// Cancel durably; a running claim retains its lock until owner reconciliation.
     pub fn queue_cancel(&mut self, task: &str, revision: i64) -> Result<(), StorageError> {
-        let changed = self.db.execute("UPDATE task_queue SET state='cancelled' WHERE task_id=?1 AND state IN ('queued','waiting_event','waiting_approval','paused') AND revision=?2 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision])?;
+        let changed = self.db.execute("UPDATE task_queue SET state='cancelled' WHERE task_id=?1 AND state IN ('queued','waiting_event','waiting_approval','paused','running') AND revision=?2 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND (state='running' OR NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1))", params![task, revision])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -713,6 +713,15 @@ impl SqliteStore {
         }
         tx.commit()?;
         Ok(Some(true))
+    }
+
+    pub(crate) fn dispatch_claim_authorized(
+        &self,
+        task: &str,
+        revision: i64,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        claim_authorized(&self.db, task, revision, claim)
     }
 
     pub(crate) fn tool_approval_is_fresh(&self, id: &str) -> Result<bool, StorageError> {
