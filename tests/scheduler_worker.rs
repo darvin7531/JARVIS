@@ -178,7 +178,7 @@ fn run_worker(case: &str) {
     .unwrap();
     let output = if case == "daemon" {
         let socket = root.join("daemon.sock");
-        let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        let daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
             .args(["daemon", "--config"])
             .arg(&worker_path)
             .arg("--socket")
