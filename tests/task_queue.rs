@@ -85,6 +85,41 @@ fn approval_must_remain_valid_until_claim() {
     drop(db);
     let mut store = SqliteStore::open(&dir).unwrap();
     assert!(!store.claim_task("task").unwrap());
+    assert!(store.queue_wait("task", 1, "event", None).is_err());
+    drop(store);
+    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute("UPDATE tool_approvals SET expires=CAST(strftime('%s','now') AS INTEGER)+60 WHERE id='approval'", []).unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(store.claim_task("task").unwrap());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn legacy_queued_rows_are_quarantined_on_upgrade() {
+    let dir = std::env::temp_dir().join(format!("jarvis-legacy-quarantine-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "resource").unwrap();
+    drop(store);
+    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("PRAGMA user_version=17").unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(!store.claim_task("task").unwrap());
+    assert!(store.queue_resume("task", 1).is_err());
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }

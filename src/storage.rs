@@ -371,7 +371,7 @@ impl SqliteStore {
         }
         if version < 18 {
             // Older queued rows may have lost their approval binding; do not infer it.
-            tx.execute_batch("UPDATE task_queue SET state='paused', paused_from=NULL WHERE state='queued'; PRAGMA user_version = 18;")?;
+            tx.execute_batch("UPDATE task_queue SET state='paused', paused_from=NULL WHERE state IN ('queued','waiting_event','waiting_approval','paused'); PRAGMA user_version = 18;")?;
         }
         tx.commit()?;
         Ok(Self { db })
