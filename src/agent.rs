@@ -357,7 +357,13 @@ fn run_owner_inner(
         let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         if !store
             .worker_claim_matches(&owner.task, owner.revision, &owner.resource, claim)
-            .map_err(|_| "agent_storage")?
+            .map_err(|e| {
+                if matches!(e, jarvis::storage::StorageError::ReconciliationRequired) {
+                    "agent_reconciliation_required"
+                } else {
+                    "agent_storage"
+                }
+            })?
         {
             return Err("agent_steps");
         }
@@ -818,7 +824,13 @@ fn observe(
             owner.max_failures,
             claim,
         )
-        .map_err(|_| "agent_storage")?
+        .map_err(|e| {
+            if matches!(e, jarvis::storage::StorageError::ReconciliationRequired) {
+                "agent_reconciliation_required"
+            } else {
+                "agent_storage"
+            }
+        })?
     {
         return Err("agent_steps");
     }
