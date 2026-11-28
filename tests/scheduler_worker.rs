@@ -35,9 +35,13 @@ fn worker_claims_and_runs_approved_agent() {
         net::TcpListener,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
-    for (reason, proposed, succeeds, objective, permitted) in [
-        ("stop", "approved", true, "produce a JSON proposal", "approved"),
-    ] {
+    for (reason, proposed, succeeds, objective, permitted) in [(
+        "stop",
+        "approved",
+        true,
+        "produce a JSON proposal",
+        "approved",
+    )] {
         let root = std::env::temp_dir().join(format!(
             "configured-agent-{}-{reason}-{proposed}",
             std::process::id()
@@ -133,7 +137,12 @@ fn worker_claims_and_runs_approved_agent() {
             .unwrap();
         });
         let worker_path = root.join("worker.json");
-        std::fs::write(&worker_path, json!({"store": root, "owners": [{"owner": owner_path, "config": config_path}]}).to_string()).unwrap();
+        std::fs::write(
+            &worker_path,
+            json!({"store": root, "owners": [{"owner": owner_path, "config": config_path}]})
+                .to_string(),
+        )
+        .unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
             .args(["worker", "--once", "--config"])
             .arg(worker_path)
@@ -183,4 +192,3 @@ fn worker_claims_and_runs_approved_agent() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
-
