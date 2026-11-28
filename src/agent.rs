@@ -335,6 +335,16 @@ pub fn run_configured_with_claim(
     run_owner_inner(owner_file, config_file, true, Some(claim))
 }
 
+pub fn worker_owner(path: &OsStr, store: &std::path::Path) -> Result<String, &'static str> {
+    let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
+        != std::fs::canonicalize(store).map_err(|_| "agent_storage")?
+    {
+        return Err("agent_input");
+    }
+    Ok(owner.task)
+}
+
 fn run_owner_inner(
     owner_file: &OsStr,
     input_file: &OsStr,

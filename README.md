@@ -102,3 +102,14 @@ For each decision, write a private JSON file and run `jarvis agent reconcile --i
 - Task closure: `{"operation":"close","store":"/path/to/workspace","task":"task-id","outcome":"unknown","evidence":"independent evidence reference"}`
 
 Tool and agent outcomes are `succeeded`, `failed`, `not_executed`, or `unknown`; task closure additionally accepts `cancelled`. Choose `unknown` when the outcome cannot be established, and only after explicitly accepting the uncertainty. Evidence is an owner assertion, not independently verified by the program; `succeeded` must never be selected merely because a step succeeded or no failure was observed. Closure requires no unresolved inference, tool execution, or agent runtime and atomically records the outcome, releases the claim and prevents replay. Closing as unknown does not assert success. Access to this command is a trusted-owner boundary, not an authentication mechanism. Reconcile inference separately; this command does not settle usage. Verify remaining pending rows and charges before restarting. Old backups can roll back these records and must be quarantined and independently reconciled.
+
+### Scheduled worker
+
+Run one queue pass with `jarvis worker --once --config worker.json`. The trusted
+configuration is JSON: `{"store":"/path/to/store","owners":[{"owner":"/path/to/owner.json","config":"/path/to/agent-config.json"}]}`.
+Each owner file is the existing `agent --owner` contract; its store must match
+`store`. The worker attempts entries in order and runs at most one claim through
+the configured agent. Queue admission, approvals and resource locks still apply.
+The claim stays running after execution or failure; an owner must reconcile and
+close it using the recovery command before capacity is released. Do not automatically
+retry uncertain work. An external supervisor may invoke `--once` periodically.

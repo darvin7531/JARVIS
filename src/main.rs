@@ -1,4 +1,5 @@
 mod agent;
+mod worker;
 mod chat;
 #[allow(dead_code)]
 mod provider;
@@ -68,6 +69,15 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "worker") {
+        args.next();
+        if args.next().is_none_or(|a| a != "--once") || args.next().is_none_or(|a| a != "--config") {
+            return Err(Error::InvalidArguments);
+        }
+        let path = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_some() { return Err(Error::InvalidArguments); }
+        return worker::run(&path).map_err(Error::Chat);
+    }
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
