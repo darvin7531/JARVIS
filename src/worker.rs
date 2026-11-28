@@ -4,8 +4,8 @@ use std::{ffi::OsStr, io::Read, path::PathBuf};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
-    store: PathBuf,
+pub(crate) struct Config {
+    pub(crate) store: PathBuf,
     owners: Vec<Entry>,
 }
 
@@ -16,7 +16,7 @@ struct Entry {
     config: PathBuf,
 }
 
-pub fn run(path: &OsStr) -> Result<(), &'static str> {
+pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
     let mut data = Vec::new();
     crate::open_config(path)
         .map_err(|_| "invalid_config")?
@@ -26,7 +26,11 @@ pub fn run(path: &OsStr) -> Result<(), &'static str> {
     if data.len() as u64 > crate::MAX_CONFIG_BYTES {
         return Err("invalid_config");
     }
-    let config: Config = serde_json::from_slice(&data).map_err(|_| "invalid_config")?;
+    serde_json::from_slice(&data).map_err(|_| "invalid_config")
+}
+
+pub fn run(path: &OsStr) -> Result<(), &'static str> {
+    let config = config(path)?;
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     for entry in config.owners {
         let task = crate::agent::worker_owner(entry.owner.as_os_str(), &config.store)?;
