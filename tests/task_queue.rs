@@ -591,3 +591,110 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+fn broker_reservation_case(state: &str, resource: &str, denied: bool) {
+    use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
+    use std::time::{Duration, SystemTime};
+
+    let dir =
+        std::env::temp_dir().join(format!("jarvis-reservation-{state}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    for id in ["owner", "direct"] {
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+    }
+    store.enqueue_task("owner", "mock/item").unwrap();
+    let request = ToolRequest {
+        tool: "write".into(),
+        action: "write".into(),
+        resource: resource.into(),
+        data_class: DataClass::Public,
+        arguments: serde_json::json!({"text":"changed"}),
+    };
+    match state {
+        "paused" => store.queue_pause("owner", 1, "checkpoint").unwrap(),
+        "waiting_event" => store.queue_wait("owner", 1, "event", None).unwrap(),
+        "waiting_approval" => store
+            .queue_wait("owner", 1, "approval", Some(&request))
+            .unwrap(),
+        "cancelled" => store.queue_cancel("owner", 1).unwrap(),
+        _ => {}
+    }
+    store.initialize_tool_budget(1).unwrap();
+    store
+        .issue_tool_approval(
+            "direct",
+            "direct",
+            1,
+            &request,
+            SystemTime::now() + Duration::from_secs(120),
+        )
+        .unwrap();
+    let contract = TaskContract {
+        scopes: vec![Scope::Write],
+        tool: "write".into(),
+        action: "write".into(),
+        resource: resource.into(),
+        denied_resources: vec![],
+        data_class: DataClass::Public,
+        permitted_text: "changed".into(),
+        expires_at: SystemTime::now() + Duration::from_secs(120),
+    };
+    let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO mock_state (resource, value, data_class) VALUES (?1, 'original', 'public')",
+        [resource],
+    )
+    .unwrap();
+    let mut broker = Broker::with_approval(contract, store, "direct".into(), "direct".into(), 1);
+    let result = broker.call(&request);
+    if denied {
+        assert_eq!(result, Err(BrokerError::Denied));
+    } else {
+        assert_eq!(result, Ok("changed".into()));
+    }
+    let actual: (String, i64, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource=?1), (SELECT consumed FROM tool_approvals WHERE id='direct'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions)", [resource], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    if denied {
+        assert_eq!(actual, ("original".into(), 0, 0, 0));
+    } else {
+        assert_eq!(actual, ("changed".into(), 1, 1, 1));
+    }
+    drop(broker);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn direct_broker_cannot_bypass_queued_reservation() {
+    broker_reservation_case("queued", "mock/item", true);
+}
+#[test]
+fn direct_broker_cannot_bypass_paused_reservation() {
+    broker_reservation_case("paused", "mock/item", true);
+}
+#[test]
+fn direct_broker_cannot_bypass_event_wait_reservation() {
+    broker_reservation_case("waiting_event", "mock/item", true);
+}
+#[test]
+fn direct_broker_cannot_bypass_approval_wait_reservation() {
+    broker_reservation_case("waiting_approval", "mock/item", true);
+}
+#[test]
+fn direct_broker_can_use_unrelated_exact_key() {
+    broker_reservation_case("unrelated", "mock/item/child", false);
+}
+#[test]
+fn direct_broker_can_use_cancelled_reservation() {
+    broker_reservation_case("cancelled", "mock/item", false);
+}
