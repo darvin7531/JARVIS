@@ -271,6 +271,8 @@ fn run_worker(case: &str) {
     if case == "isolation" {
         let unknown: (i64, i64) = db.query_row("SELECT (SELECT pending FROM tool_executions WHERE approval_id='unknown-approval'), (SELECT count(*) FROM task_resource_locks WHERE task_id='unknown')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(unknown, (1, 1));
+        let completed: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/item'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE pending=0)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(completed, (permitted.into(), 3, 2));
     }
     let count: i64 = db
         .query_row("SELECT count(*) FROM mock_state", [], |r| r.get(0))
