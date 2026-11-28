@@ -71,8 +71,8 @@ fn unknown_tool_and_agent_outcomes_keep_the_claim_quarantined() {
     let mut store = SqliteStore::create(&dir).unwrap();
     store.create_task(&Task { id: "task".into(), version: 1, title: "task".into() }, "created", &[]).unwrap();
     store.enqueue_task("task", "resource").unwrap();
-    assert!(store.claim_task("task").unwrap());
-    assert!(store.agent_step("task", 1, 3, 2).unwrap());
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    assert!(store.agent_step_with_claim("task", 1, 3, 2, Some(&claim)).unwrap());
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
     db.execute_batch("INSERT INTO tool_approvals (id, task_id, revision, request, expires, consumed) VALUES ('write', 'task', 1, '{}', 1, 1); INSERT INTO tool_executions VALUES ('write', 1);").unwrap();
     assert!(store.reconcile_tool_execution("write", ReconciliationOutcome::Unknown).is_err());
