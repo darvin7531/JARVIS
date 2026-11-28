@@ -204,6 +204,17 @@ pub enum AgentResult {
     Unverified,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct ToolProposal {
+    pub id: String,
+    pub task: String,
+    pub revision: i64,
+    pub request: String,
+    pub contract: String,
+    pub expires: i64,
+    pub status: String,
+}
+
 pub struct SqliteStore {
     db: Connection,
 }
@@ -574,6 +585,76 @@ impl SqliteStore {
         }
         tx.commit()?;
         Ok(Self { db })
+    }
+
+    /// Persists a proposal only; this does not grant tool authority or evaluate policy.
+    pub fn create_tool_proposal(
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        request: &crate::tool_policy::ToolRequest,
+        contract: &crate::tool_policy::TaskContract,
+        expires: i64,
+    ) -> Result<(), StorageError> {
+        use crate::tool_policy::Scope;
+        if id.is_empty() || id.len() > 1024 || task.is_empty() {
+            return Err(StorageError::OperationFailed);
+        }
+        let contract_expires = i64::try_from(
+            contract
+                .expires_at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StorageError::OperationFailed)?
+                .as_secs(),
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        if expires > contract_expires {
+            return Err(StorageError::OperationFailed);
+        }
+        let scopes: Vec<&str> = contract
+            .scopes
+            .iter()
+            .map(|scope| match scope {
+                Scope::Read => "read",
+                Scope::Write => "write",
+            })
+            .collect();
+        let contract = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": contract_expires}).to_string();
+        let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
+        if request.len() > 65536 || contract.len() > 65536 {
+            return Err(StorageError::OperationFailed);
+        }
+        let changed = self.db.execute("INSERT INTO tool_proposals (id, task_id, revision, request, contract, expires, status) SELECT ?1, id, version, ?4, ?5, ?6, 'pending' FROM tasks WHERE id=?2 AND version=?3 AND ?6 > CAST(strftime('%s','now') AS INTEGER)", params![id, task, revision, request, contract, expires])?;
+        if changed != 1 {
+            return Err(StorageError::OperationFailed);
+        }
+        Ok(())
+    }
+
+    /// Returns the exact stored content for owner inspection, including expired proposals.
+    pub fn tool_proposal(&self, id: &str) -> Result<Option<ToolProposal>, StorageError> {
+        Ok(self.db.query_row("SELECT id, task_id, revision, request, contract, expires, status FROM tool_proposals WHERE id=?1", [id], |row| Ok(ToolProposal {
+            id: row.get(0)?, task: row.get(1)?, revision: row.get(2)?, request: row.get(3)?, contract: row.get(4)?, expires: row.get(5)?, status: row.get(6)?,
+        })).optional()?)
+    }
+
+    /// Trusted owner only. The decision matches every displayed field and is one-shot.
+    /// A decision is not an approval usable by the broker until integration rechecks policy.
+    pub fn decide_tool_proposal(
+        &mut self,
+        proposal: &ToolProposal,
+        approve: bool,
+    ) -> Result<(), StorageError> {
+        if proposal.status != "pending" {
+            return Err(StorageError::OperationFailed);
+        }
+        let status = if approve { "approved" } else { "denied" };
+        let changed = self.db.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4)", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
+        if changed != 1 {
+            return Err(StorageError::OperationFailed);
+        }
+        Ok(())
     }
 
     /// Trusted owner only. Waiting never dispatches work or grants tool authority.
@@ -1429,7 +1510,7 @@ impl SqliteStore {
                     }
                 }
                 // A snapshot cannot establish how much was spent after it was taken.
-                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; COMMIT;")?;
+                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; COMMIT;")?;
             }
             std::fs::File::open(temporary.join("jarvis.sqlite3"))
                 .and_then(|file| file.sync_all())
