@@ -51,6 +51,7 @@ pub enum StorageError {
     Cancelled,
     Expired,
     UnsupportedSchema,
+    ReconciliationRequired,
 }
 
 impl fmt::Display for StorageError {
@@ -61,6 +62,7 @@ impl fmt::Display for StorageError {
             Self::Cancelled => "cancelled",
             Self::Expired => "expired",
             Self::UnsupportedSchema => "unsupported schema version",
+            Self::ReconciliationRequired => "reconciliation required",
         })
     }
 }
@@ -1186,7 +1188,7 @@ impl SqliteStore {
                 || resource.is_none()
                 || !independent_pending(&tx, task, resource.as_deref().unwrap_or_default())?
             {
-                return Ok(false);
+                return Err(StorageError::ReconciliationRequired);
             }
         }
         let unclaimed: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state != 'running' OR q.revision IS NOT ?2 OR NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))", params![task, revision], |row| row.get(0))?;
