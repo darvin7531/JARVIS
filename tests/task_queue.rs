@@ -111,6 +111,11 @@ fn approval_must_remain_valid_until_claim() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Reconstruct the exact old schema before exercising older-version migrations.
+fn downgrade_queue_schema(db: &Connection) {
+    db.execute_batch("CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT); ALTER TABLE task_queue ADD COLUMN claim_budget_id INTEGER; ALTER TABLE task_queue ADD COLUMN deadline INTEGER; ALTER TABLE task_queue ADD COLUMN foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)); ALTER TABLE task_queue ADD COLUMN retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100); ALTER TABLE task_queue ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0; ALTER TABLE task_queue ADD COLUMN claim_token BLOB; INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_queue; DROP TABLE saved_locks;").unwrap();
+}
+
 #[test]
 fn legacy_queued_rows_are_quarantined_on_upgrade() {
     let dir = std::env::temp_dir().join(format!("jarvis-legacy-quarantine-{}", std::process::id()));
@@ -130,6 +135,7 @@ fn legacy_queued_rows_are_quarantined_on_upgrade() {
     store.enqueue_task("task", "resource").unwrap();
     drop(store);
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    downgrade_queue_schema(&db);
     db.execute_batch("PRAGMA user_version=19").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&dir).unwrap();
@@ -347,10 +353,12 @@ fn migration_preserves_existing_queue_and_locks() {
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
     let row: (String,String) = db.query_row("SELECT q.state,l.resource FROM task_queue q JOIN task_resource_locks l ON q.task_id=l.task_id WHERE q.task_id='old'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
     assert_eq!(row, ("running".into(), "res".into()));
+    downgrade_queue_schema(&db);
     db.execute_batch("ALTER TABLE task_queue DROP COLUMN claim_token; ALTER TABLE task_queue DROP COLUMN claim_generation; PRAGMA user_version=18;").unwrap();
     drop(db);
     drop(SqliteStore::open(&dir).unwrap());
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    downgrade_queue_schema(&db);
     db.execute_batch("DROP TABLE task_capacity; ALTER TABLE task_queue DROP COLUMN claim_token; ALTER TABLE task_queue DROP COLUMN claim_generation; ALTER TABLE task_queue DROP COLUMN retry_limit; ALTER TABLE task_queue DROP COLUMN foreground; ALTER TABLE task_queue DROP COLUMN deadline; ALTER TABLE task_queue DROP COLUMN claim_budget_id; PRAGMA user_version=16;")
         .unwrap();
     drop(db);
