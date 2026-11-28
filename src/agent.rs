@@ -1349,7 +1349,7 @@ mod tests {
                 OBSERVE_AFTER_VERIFY.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
             }
             FAIL_OBSERVATION_RESULT.with(|flag| flag.set(fail_result));
-            observe(&owner, &config, observe_expiry, &worker_cancelled)
+            observe(&owner, &config, observe_expiry, &worker_cancelled, None)
         });
         barrier.wait();
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
