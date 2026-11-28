@@ -1341,6 +1341,86 @@ mod backup_tests {
     use std::{sync::mpsc, time::Duration};
 
     #[test]
+    fn claim_rechecks_approval_after_waiting_for_write_lock() {
+        use crate::tool_policy::ToolRequest;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Instant, SystemTime, UNIX_EPOCH};
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        let root = std::env::temp_dir().join(format!("jarvis-claim-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "resource").unwrap();
+        let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"inert","action":"echo","resource":"resource","data_class":"public","arguments":{"text":"hello"}})).unwrap();
+        store
+            .queue_wait("task", 1, "approval", Some(&request))
+            .unwrap();
+        let expiry = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            + 3;
+        store
+            .issue_tool_approval(
+                "approval",
+                "task",
+                1,
+                &request,
+                UNIX_EPOCH + Duration::from_secs(expiry),
+            )
+            .unwrap();
+        store.queue_signal("task", 1, "approval").unwrap();
+        let lock = Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        store
+            .db
+            .busy_handler(Some(|_| {
+                BLOCKED.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+                true
+            }))
+            .unwrap();
+        let worker = std::thread::spawn(move || store.claim_task("task"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !BLOCKED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(BLOCKED.load(Ordering::SeqCst));
+        assert!(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                < expiry
+        );
+        while SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            < expiry
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        lock.execute_batch("COMMIT").unwrap();
+        assert!(!worker.join().unwrap().unwrap());
+        let state: (String, i64) = lock.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(state, ("queued".into(), 0));
+        drop(lock);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn expiry_while_result_waits_for_lock_rolls_back() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::time::{Instant, SystemTime};
