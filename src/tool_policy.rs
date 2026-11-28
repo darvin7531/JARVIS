@@ -366,7 +366,7 @@ mod tests {
             let mut store = SqliteStore::open(&path).unwrap();
             assert!(!store.recover_task("task").unwrap());
             assert!(store
-                .close_recovered_task("task", ReconciliationOutcome::Failed, "checked")
+                .close_recovered_task("task", crate::storage::RecoveryOutcome::Failed, "checked")
                 .is_err());
             drop(store);
             std::fs::remove_dir_all(path).unwrap();

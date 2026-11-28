@@ -748,7 +748,7 @@ fn closed_claim_releases_reservation() {
 
 #[test]
 fn running_cancellation_and_expiry_fence_claims_after_reopen() {
-    use jarvis::storage::ReconciliationOutcome;
+    use jarvis::storage::RecoveryOutcome;
     for cancel in [true, false] {
         let dir = std::env::temp_dir().join(format!(
             "jarvis-running-stop-{}-{cancel}",
@@ -808,7 +808,7 @@ fn running_cancellation_and_expiry_fence_claims_after_reopen() {
         );
         drop(db);
         store
-            .close_recovered_task("task", ReconciliationOutcome::Failed, "owner verified")
+            .close_recovered_task("task", RecoveryOutcome::Failed, "owner verified")
             .unwrap();
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
