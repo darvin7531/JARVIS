@@ -308,17 +308,36 @@ fn bounded_file(path: &OsStr) -> Result<String, &'static str> {
 }
 
 pub fn run_owner(owner_file: &OsStr, response_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false)
+    run_owner_inner(owner_file, response_file, false, None)
 }
 
 pub fn run_configured(owner_file: &OsStr, config_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true)
+    run_owner_inner(owner_file, config_file, true, None)
+}
+
+/// Runs a queued mock agent with an in-memory claim from trusted scheduler code.
+pub fn run_owner_with_claim(
+    owner_file: &OsStr,
+    response_file: &OsStr,
+    claim: &jarvis::storage::WorkerClaim,
+) -> Result<(), &'static str> {
+    run_owner_inner(owner_file, response_file, false, Some(claim))
+}
+
+/// Runs a configured queued agent with an in-memory trusted claim.
+pub fn run_configured_with_claim(
+    owner_file: &OsStr,
+    config_file: &OsStr,
+    claim: &jarvis::storage::WorkerClaim,
+) -> Result<(), &'static str> {
+    run_owner_inner(owner_file, config_file, true, Some(claim))
 }
 
 fn run_owner_inner(
     owner_file: &OsStr,
     input_file: &OsStr,
     configured: bool,
+    claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
@@ -343,7 +362,7 @@ fn run_owner_inner(
     };
     if owner.mode == Mode::Observe {
         let config = config.as_ref().ok_or("agent_input")?;
-        return observe(&owner, config, expires, &cancelled);
+        return observe(&owner, config, expires, &cancelled, claim);
     }
     let responses = if configured {
         vec![serde_json::Value::Null; owner.max_steps as usize]
@@ -369,11 +388,12 @@ fn run_owner_inner(
         }
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         if !store
-            .agent_step(
+            .agent_step_with_claim(
                 &owner.task,
                 owner.revision,
                 owner.max_steps,
                 owner.max_failures,
+                claim,
             )
             .map_err(|_| "agent_storage")?
         {
@@ -381,7 +401,7 @@ fn run_owner_inner(
         }
         if SystemTime::now() >= expires {
             store
-                .finish_agent_step(&owner.task, owner.revision, true, false)
+                .finish_agent_step_with_claim(&owner.task, owner.revision, true, false, claim)
                 .map_err(|_| "agent_storage")?;
             return Err("agent_expired");
         }
@@ -402,7 +422,13 @@ fn run_owner_inner(
                 Err((error, dispatched)) => {
                     if !dispatched {
                         store
-                            .finish_agent_step(&owner.task, owner.revision, true, false)
+                            .finish_agent_step_with_claim(
+                                &owner.task,
+                                owner.revision,
+                                true,
+                                false,
+                                claim,
+                            )
                             .map_err(|_| "agent_storage")?;
                     }
                     return Err(error);
@@ -448,7 +474,13 @@ fn run_owner_inner(
             });
         if !matches!(&parsed, Ok(Proposal::Tool { .. })) {
             store
-                .finish_agent_step(&owner.task, owner.revision, parsed.is_err(), false)
+                .finish_agent_step_with_claim(
+                    &owner.task,
+                    owner.revision,
+                    parsed.is_err(),
+                    false,
+                    claim,
+                )
                 .map_err(|_| "agent_storage")?;
         }
         match parsed {
@@ -493,6 +525,9 @@ fn run_owner_inner(
         owner.task.clone(),
         owner.revision,
     );
+    if let Some(claim) = claim {
+        broker = broker.with_claim(claim.clone());
+    }
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
@@ -536,13 +571,14 @@ fn run_owner_inner(
     if outcome.is_err() {
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         store
-            .finish_agent_result(
+            .finish_agent_result_with_claim(
                 &owner.task,
                 owner.revision,
                 true,
                 r#"{"type":"checkpoint","status":"denied_or_failed"}"#,
                 &cancelled,
                 expires,
+                claim,
             )
             .map_err(|e| {
                 if matches!(e, jarvis::storage::StorageError::Cancelled) {
@@ -594,13 +630,14 @@ fn run_owner_inner(
         drop(db);
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         store
-            .finish_agent_result(
+            .finish_agent_result_with_claim(
                 &owner.task,
                 owner.revision,
                 !verified,
                 &serde_json::json!({"type":"checkpoint", "status":status, "changes":0}).to_string(),
                 &cancelled,
                 expires,
+                claim,
             )
             .map_err(|e| {
                 if matches!(e, jarvis::storage::StorageError::Cancelled) {
@@ -658,6 +695,9 @@ fn run_owner_inner(
         owner.task.clone(),
         owner.revision,
     );
+    if let Some(claim) = claim {
+        broker = broker.with_claim(claim.clone());
+    }
     #[cfg(test)]
     if FAIL_VERIFICATION.with(|flag| flag.get()) {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
@@ -693,13 +733,14 @@ fn run_owner_inner(
     };
     let mut store = SqliteStore::open(&owner.store).map_err(|_| storage_error)?;
     store
-        .finish_agent_result(
+        .finish_agent_result_with_claim(
             &owner.task,
             owner.revision,
             status != "verified",
             &serde_json::json!({"type":"checkpoint", "status":status}).to_string(),
             &cancelled,
             expires,
+            claim,
         )
         .map_err(|e| {
             if matches!(e, jarvis::storage::StorageError::Cancelled)
@@ -734,17 +775,19 @@ fn observe(
     config: &crate::chat::Config,
     expires: SystemTime,
     cancelled: &Arc<AtomicBool>,
+    claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
     if owner.approval == owner.read_approval || cancelled.load(Ordering::Relaxed) {
         return Err("agent_input");
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     if !store
-        .agent_step(
+        .agent_step_with_claim(
             &owner.task,
             owner.revision,
             owner.max_steps,
             owner.max_failures,
+            claim,
         )
         .map_err(|_| "agent_storage")?
     {
@@ -777,6 +820,9 @@ fn observe(
             owner.task.clone(),
             owner.revision,
         );
+        if let Some(claim) = claim {
+            broker = broker.with_claim(claim.clone());
+        }
         broker
             .read_cancellable(&request, cancelled)
             .map_err(|error| match error {
@@ -851,13 +897,14 @@ fn observe(
         "verification_failed"
     };
     store
-        .finish_agent_result(
+        .finish_agent_result_with_claim(
             &owner.task,
             owner.revision,
             !verified,
             &serde_json::json!({"type":"checkpoint","status":status,"changes":0}).to_string(),
             cancelled,
             expires,
+            claim,
         )
         .map_err(|e| {
             if matches!(e, jarvis::storage::StorageError::Cancelled) {
@@ -904,6 +951,77 @@ mod tests {
     use super::*;
     use jarvis::storage::Task;
     use serde_json::json;
+
+    #[test]
+    fn queued_mock_agent_requires_current_claim() {
+        let path = std::env::temp_dir().join(format!("queued-agent-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut store = SqliteStore::create(&path).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.initialize_tool_budget(2).unwrap();
+        let expires = SystemTime::now() + Duration::from_secs(300);
+        let request = |tool: &str, text: &str| ToolRequest {
+            tool: tool.into(),
+            action: tool.into(),
+            resource: "mock/item".into(),
+            data_class: DataClass::Public,
+            arguments: json!({"text":text}),
+        };
+        store
+            .issue_tool_approval("write", "task", 1, &request("write", "after"), expires)
+            .unwrap();
+        store
+            .issue_tool_approval("read", "task", 1, &request("read", ""), expires)
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let stale = store.claim_task_identity("task").unwrap().unwrap();
+        assert!(store.recover_task("task").unwrap());
+        let current = store.claim_task_identity("task").unwrap().unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+        db.execute(
+            "INSERT INTO mock_state VALUES ('mock/item', 'before', 'public')",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let owner = json!({"store":path, "task":"task", "revision":1, "approval":"write", "read_approval":"read", "resource":"mock/item", "data_class":"public", "permitted_text":"after", "expected":"after", "expires_unix":expires.duration_since(UNIX_EPOCH).unwrap().as_secs(), "mode":"write", "context":"test"});
+        let owner_path = path.join("owner.json");
+        let proposal_path = path.join("proposal.json");
+        std::fs::write(&owner_path, owner.to_string()).unwrap();
+        std::fs::write(
+            &proposal_path,
+            serde_json::to_string(&request("write", "after")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            run_owner_with_claim(owner_path.as_os_str(), proposal_path.as_os_str(), &stale),
+            Err("agent_steps")
+        );
+        let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+        let before: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/item'), (SELECT used FROM tool_budget), (SELECT count(*) FROM agent_runtime)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(before, ("before".into(), 0, 0));
+        drop(db);
+        assert_eq!(
+            run_owner_with_claim(owner_path.as_os_str(), proposal_path.as_os_str(), &current),
+            Ok(())
+        );
+        let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+        let after: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/item'), (SELECT used FROM tool_budget), (SELECT count(*) FROM agent_runtime WHERE terminal=1 AND pending=0)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(after, ("after".into(), 2, 1));
+        drop(db);
+        std::fs::remove_dir_all(path).unwrap();
+    }
 
     #[test]
     fn cancellation_at_owner_verification_preserves_durable_effects() {

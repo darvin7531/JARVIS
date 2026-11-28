@@ -13,4 +13,5 @@ jobs:
           toolchain: 1.89.0
       - run: cargo test --locked --test recovery_closure --test recovery_cli
       - run: cargo test --locked --test queue_bypass
+      - run: cargo test --locked --bin jarvis queued_mock_agent_requires_current_claim
       - run: cargo test --locked --test task_queue
