@@ -184,6 +184,7 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     Ok(())
 }
 
+#[derive(Clone)]
 pub struct WorkerClaim {
     task: String,
     generation: i64,
@@ -1112,10 +1113,28 @@ impl SqliteStore {
         failed: bool,
         terminal: bool,
     ) -> Result<(), StorageError> {
-        let changed = self.db.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = ?4 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, failed as i64, terminal as i64])?;
+        self.finish_agent_step_with_claim(task, revision, failed, terminal, None)
+    }
+
+    pub fn finish_agent_step_with_claim(
+        &mut self,
+        task: &str,
+        revision: i64,
+        failed: bool,
+        terminal: bool,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !claim_authorized(&tx, task, revision, claim)? {
+            return Err(StorageError::OperationFailed);
+        }
+        let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = ?4 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, failed as i64, terminal as i64])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1128,9 +1147,26 @@ impl SqliteStore {
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<(), StorageError> {
+        self.finish_agent_result_with_claim(task, revision, failed, event, cancelled, expires, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_agent_result_with_claim(
+        &mut self,
+        task: &str,
+        revision: i64,
+        failed: bool,
+        event: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<(), StorageError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !claim_authorized(&tx, task, revision, claim)? {
+            return Err(StorageError::OperationFailed);
+        }
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::Cancelled);
         }
