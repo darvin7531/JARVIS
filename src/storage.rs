@@ -178,7 +178,7 @@ impl SqliteStore {
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {
-        let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource) SELECT id, 'queued', ?2 FROM tasks WHERE id = ?1 AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource])?;
+        let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource, revision) SELECT id, 'queued', ?2, version FROM tasks WHERE id = ?1 AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -191,10 +191,10 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND (revision IS NULL OR revision = (SELECT version FROM tasks WHERE id = ?1)) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE closed = 0 OR task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
+        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = task_queue.wait_key AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE closed = 0 OR task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
         if changed == 1 {
             tx.execute(
-                "UPDATE task_queue SET state = 'running', revision = (SELECT version FROM tasks WHERE id = ?1), claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
+                "UPDATE task_queue SET state = 'running', claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
                 [task],
             )?;
         }
@@ -239,7 +239,7 @@ impl SqliteStore {
             return Err(StorageError::OperationFailed);
         }
         let event = serde_json::json!({"type":"task_recovery_closed", "outcome":outcome, "evidence":evidence}).to_string();
-        tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT id, ?2, version, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM tasks WHERE id = ?1", params![task, event])?;
+        tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT task_id, ?2, revision, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM task_queue WHERE task_id = ?1", params![task, event])?;
         tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
         tx.execute(
             "UPDATE task_queue SET state = 'cancelled' WHERE task_id = ?1",
@@ -292,7 +292,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=17).contains(&version) {
+        if !(0..=18).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -369,6 +369,10 @@ impl SqliteStore {
         if version < 17 {
             tx.execute_batch("ALTER TABLE task_queue ADD COLUMN claim_budget_id INTEGER; PRAGMA user_version = 17;")?;
         }
+        if version < 18 {
+            // Older queued rows may have lost their approval binding; do not infer it.
+            tx.execute_batch("UPDATE task_queue SET state='paused', paused_from=NULL WHERE state='queued'; PRAGMA user_version = 18;")?;
+        }
         tx.commit()?;
         Ok(Self { db })
     }
@@ -393,7 +397,7 @@ impl SqliteStore {
         } else {
             "waiting_event"
         };
-        let changed = self.db.execute("UPDATE task_queue SET state=?4, revision=?2, wait_key=?3, wait_request=?5 WHERE task_id=?1 AND state='queued' AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision, event, state, request])?;
+        let changed = self.db.execute("UPDATE task_queue SET state=?4, wait_key=?3, wait_request=?5 WHERE task_id=?1 AND revision=?2 AND wait_key IS NULL AND wait_request IS NULL AND state='queued' AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision, event, state, request])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -418,7 +422,7 @@ impl SqliteStore {
                 .as_secs(),
         )
         .map_err(|_| StorageError::OperationFailed)?;
-        let changed = tx.execute("UPDATE task_queue SET state='queued', wait_key=NULL, wait_request=NULL WHERE task_id=?1 AND revision=?2 AND wait_key=?3 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND (state='waiting_event' OR (state='waiting_approval' AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=?3 AND a.task_id=?1 AND a.revision=?2 AND a.request=task_queue.wait_request AND a.consumed=0 AND a.expires>?4)))", params![task, revision, key, now])?;
+        let changed = tx.execute("UPDATE task_queue SET state='queued', wait_key=CASE WHEN state='waiting_event' THEN NULL ELSE wait_key END, wait_request=CASE WHEN state='waiting_event' THEN NULL ELSE wait_request END WHERE task_id=?1 AND revision=?2 AND wait_key=?3 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND (state='waiting_event' OR (state='waiting_approval' AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=?3 AND a.task_id=?1 AND a.revision=?2 AND a.request=task_queue.wait_request AND a.consumed=0 AND a.expires>?4)))", params![task, revision, key, now])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -436,7 +440,7 @@ impl SqliteStore {
         if checkpoint.is_empty() || checkpoint.len() > 4096 {
             return Err(StorageError::OperationFailed);
         }
-        let changed = self.db.execute("UPDATE task_queue SET paused_from=state, state='paused', revision=?2, checkpoint=?3 WHERE task_id=?1 AND state IN ('queued','waiting_event','waiting_approval') AND (revision IS NULL OR revision=?2) AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision, checkpoint])?;
+        let changed = self.db.execute("UPDATE task_queue SET paused_from=state, state='paused', checkpoint=?3 WHERE task_id=?1 AND state IN ('queued','waiting_event','waiting_approval') AND revision=?2 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision, checkpoint])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -454,7 +458,7 @@ impl SqliteStore {
 
     /// Durable cancellation before dispatch. Running claims require reconciliation.
     pub fn queue_cancel(&mut self, task: &str, revision: i64) -> Result<(), StorageError> {
-        let changed = self.db.execute("UPDATE task_queue SET state='cancelled', revision=?2 WHERE task_id=?1 AND state IN ('queued','waiting_event','waiting_approval','paused') AND (revision IS NULL OR revision=?2) AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision])?;
+        let changed = self.db.execute("UPDATE task_queue SET state='cancelled' WHERE task_id=?1 AND state IN ('queued','waiting_event','waiting_approval','paused') AND revision=?2 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, revision])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
