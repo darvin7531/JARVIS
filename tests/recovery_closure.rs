@@ -115,6 +115,37 @@ fn unknown_tool_and_agent_outcomes_keep_the_claim_quarantined() {
         .is_err());
     let state: (i64, String, i64) = db.query_row("SELECT (SELECT closed FROM agent_runtime WHERE task_id='task'), state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
     assert_eq!(state, (0, "running".into(), 1));
+    let consumed: i64 = db
+        .query_row(
+            "SELECT consumed FROM tool_approvals WHERE id='write'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(consumed, 1);
+    assert!(store
+        .update_task(
+            &Task {
+                id: "task".into(),
+                version: 2,
+                title: "retry".into()
+            },
+            "retry"
+        )
+        .is_err());
+    store
+        .create_task(
+            &Task {
+                id: "other".into(),
+                version: 1,
+                title: "other".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("other", "resource").unwrap();
+    assert!(!store.claim_task("other").unwrap());
     drop(db);
     drop(store);
     let mut store = SqliteStore::open(&dir).unwrap();
@@ -127,6 +158,7 @@ fn unknown_tool_and_agent_outcomes_keep_the_claim_quarantined() {
     store
         .close_recovered_task("task", RecoveryOutcome::Failed, "evidence")
         .unwrap();
+    assert!(store.claim_task("other").unwrap());
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
