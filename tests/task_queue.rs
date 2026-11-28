@@ -61,6 +61,19 @@ fn approval_must_remain_valid_until_claim() {
         )
         .unwrap();
     store.enqueue_task("task", "resource").unwrap();
+    store.set_task_policy("task", None, true, 3).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "background".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("background", "other").unwrap();
     let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"inert","action":"echo","resource":"resource","data_class":"public","arguments":{"text":"hello"}})).unwrap();
     store
         .queue_wait("task", 1, "approval", Some(&request))
@@ -85,6 +98,8 @@ fn approval_must_remain_valid_until_claim() {
     drop(db);
     let mut store = SqliteStore::open(&dir).unwrap();
     assert!(!store.claim_task("task").unwrap());
+    assert!(store.claim_task("background").unwrap());
+    assert!(store.recover_task("background").unwrap());
     assert!(store.queue_wait("task", 1, "event", None).is_err());
     drop(store);
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
