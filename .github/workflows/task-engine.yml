@@ -13,3 +13,4 @@ jobs:
           toolchain: 1.89.0
       - run: cargo test --locked --test queue_bypass
       - run: cargo test --locked --test task_queue
+      - run: cargo test --locked --test scheduler_worker
