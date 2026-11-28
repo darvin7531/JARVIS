@@ -232,6 +232,22 @@ fn run_worker(case: &str) {
         )
     );
     drop(db);
+    if succeeds {
+        let mut store = SqliteStore::open(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "next".into(),
+                    version: 1,
+                    title: "next".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("next", "mock/item").unwrap();
+        assert!(store.claim_task("next").unwrap());
+    }
     if !succeeds {
         let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
             .args(["worker", "--once", "--config"])
