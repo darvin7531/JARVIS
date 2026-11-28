@@ -126,8 +126,16 @@ fn run_worker(case: &str) {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let cancel = case == "cancel";
+    listener.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        let (mut stream, _) = loop {
+            match listener.accept() {
+                Ok(stream) => break stream,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                Err(err) => panic!("worker did not dispatch inference: {err}"),
+            }
+        };
         let mut bytes = Vec::new();
         let mut buf = [0; 4096];
         let body_start = loop {
