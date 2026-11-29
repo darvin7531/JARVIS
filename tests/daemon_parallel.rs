@@ -106,12 +106,10 @@ fn exercise_supervisor(kill_daemon: bool) {
     std::fs::write(&worker, json!({"store":root,"owners":owners}).to_string()).unwrap();
     let (ready_tx, ready_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let (second_tx, second_rx) = mpsc::channel();
-    let (release_second_tx, release_second_rx) = mpsc::channel();
+
     let proposal = json!({"kind":"tool","request":request}).to_string();
     let server = std::thread::spawn(move || {
-        let mut release_rx = Some(release_rx);
-        for index in 0..3 {
+        for index in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(25)))
@@ -142,16 +140,7 @@ fn exercise_supervisor(kill_daemon: bool) {
             }
             if index == 1 {
                 ready_tx.send(()).unwrap();
-                let release_rx = release_rx.take().unwrap();
-                std::thread::spawn(move || {
-                    let _stream = stream;
-                    let _ = release_rx.recv_timeout(Duration::from_secs(30));
-                });
-                continue;
-            }
-            if index == 2 {
-                second_tx.send(()).unwrap();
-                let _ = release_second_rx.recv_timeout(Duration::from_secs(30));
+                let _ = release_rx.recv_timeout(Duration::from_secs(30));
                 return;
             }
             let body = format!(
@@ -246,8 +235,9 @@ fn exercise_supervisor(kill_daemon: bool) {
         [],
     )
     .unwrap();
-    second_rx.recv_timeout(Duration::from_secs(25)).unwrap();
     let mut store = SqliteStore::open(&root).unwrap();
+    // Synthetic second claim: pending inference prevents a second provider call.
+    assert!(store.claim_task_identity("extra").unwrap().is_some());
     store.enqueue_task("third", "mock/third").unwrap();
     drop(store);
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -258,6 +248,11 @@ fn exercise_supervisor(kill_daemon: bool) {
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).unwrap();
         assert_eq!((running, queued), (2, true));
+        assert!(SqliteStore::open(&root)
+            .unwrap()
+            .claim_task_identity("third")
+            .unwrap()
+            .is_none());
         let children = std::fs::read_to_string(format!(
             "/proc/{}/task/{}/children",
             daemon.0.id(),
@@ -311,7 +306,7 @@ fn exercise_supervisor(kill_daemon: bool) {
         );
     }
     let _ = release_tx.send(());
-    let _ = release_second_tx.send(());
+
     server.join().unwrap();
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
