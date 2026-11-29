@@ -16,6 +16,7 @@ jobs:
       - run: cargo test --locked --test proposal_boundary
       - run: cargo test --locked --test daemon
       - run: cargo test --locked --test durable_proposal
+      - run: cargo test --locked --test proposal_closure
       - run: cargo test --locked --test recovery_closure --test recovery_cli
       - run: cargo test --locked --test queue_bypass
       - run: cargo test --locked --bin jarvis queued_mock_agent_requires_current_claim
