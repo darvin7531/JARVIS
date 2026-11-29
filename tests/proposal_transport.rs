@@ -8,7 +8,19 @@ use std::{
 
 #[test]
 fn maximum_escape_heavy_proposal_can_be_decided_through_daemon() {
-    let root = std::env::temp_dir().join(format!("proposal-transport-{}", std::process::id()));
+    check_proposal(false);
+}
+
+#[test]
+fn policy_valid_escape_heavy_proposal_can_be_decided_through_daemon() {
+    check_proposal(true);
+}
+
+fn check_proposal(policy_valid: bool) {
+    let root = std::env::temp_dir().join(format!(
+        "proposal-transport-{}-{policy_valid}",
+        std::process::id()
+    ));
     let mut store = SqliteStore::create(&root).unwrap();
     store
         .create_task(
@@ -34,7 +46,9 @@ fn maximum_escape_heavy_proposal_can_be_decided_through_daemon() {
         arguments: serde_json::json!({"text": ""}),
     };
     let base = serde_json::to_string(&request).unwrap().len();
-    request.arguments = serde_json::json!({"text": "\\".repeat((65536 - base) / 2)});
+    if !policy_valid {
+        request.arguments = serde_json::json!({"text": "\\".repeat((65536 - base) / 2)});
+    }
     let mut contract = TaskContract {
         scopes: vec![Scope::Write],
         tool: "write".into(),
@@ -45,14 +59,24 @@ fn maximum_escape_heavy_proposal_can_be_decided_through_daemon() {
         permitted_text: String::new(),
         expires_at: UNIX_EPOCH + Duration::from_secs(expires as u64),
     };
+    if policy_valid {
+        contract.denied_resources.push(String::new());
+    }
     let base = serde_json::json!({"scopes":["write"], "tool":contract.tool, "action":contract.action, "resource":contract.resource, "denied_resources":contract.denied_resources, "data_class":contract.data_class, "permitted_text":contract.permitted_text, "expires_at":expires}).to_string().len();
-    contract.permitted_text = "\\".repeat((65536 - base) / 2);
+    if policy_valid {
+        contract.denied_resources[0] = "\\".repeat((65536 - base) / 2);
+        assert!(jarvis::tool_policy::validate_request(&contract, &request).is_ok());
+    } else {
+        contract.permitted_text = "\\".repeat((65536 - base) / 2);
+    }
     let id = "\\".repeat(1024);
     store
         .create_tool_proposal(&id, "task", 1, &request, &contract, expires)
         .unwrap();
     let proposal = store.tool_proposal(&id).unwrap().unwrap();
-    assert!((65535..=65536).contains(&proposal.request.len()));
+    if !policy_valid {
+        assert!((65535..=65536).contains(&proposal.request.len()));
+    }
     assert!((65535..=65536).contains(&proposal.contract.len()));
     let snapshot = serde_json::to_string(&proposal).unwrap();
     let wire = serde_json::json!({"command":"proposal_approve", "task":id, "resource":snapshot})
