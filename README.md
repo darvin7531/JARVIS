@@ -164,6 +164,10 @@ that security boundary is deferred to R07. This is not a production boundary.
 Do not run untrusted same-UID tools. Stop with SIGTERM or SIGINT; the daemon
 cancels its worker and kills it after two seconds. In-flight effects can remain
 uncertain and must be reconciled before recovery, never replayed automatically.
+For workers it has reaped, the daemon retries only the exact reported claim when
+the transactional pre-dispatch recovery guard succeeds, within its retry limit.
+A crash before claim reporting, daemon restart, ambiguous effects, or exhausted
+retries leaves the claim locked for offline inspection and reconciliation.
 After a crash, inspect and remove the stale socket only after confirming no
 daemon is running. SQLite access through other existing CLI commands is not
 prevented; exclusive operation depends on the trusted operator.

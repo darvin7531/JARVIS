@@ -14,6 +14,31 @@ impl Drop for Guard {
 }
 
 #[test]
+fn stale_exited_claim_cannot_recover_a_new_worker_claim() {
+    let root = std::env::temp_dir().join(format!("daemon-retry-stale-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let old = store.claim_inference_task("task").unwrap().unwrap();
+    assert!(store.recover_task("task").unwrap());
+    let current = store.claim_inference_task("task").unwrap().unwrap();
+    assert!(!store.recover_exited_worker(&old).unwrap());
+    assert!(store.recover_exited_worker(&current).unwrap());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn daemon_retries_exited_predispatch_worker_only_up_to_limit() {
     let root = std::env::temp_dir().join(format!("daemon-retry-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();

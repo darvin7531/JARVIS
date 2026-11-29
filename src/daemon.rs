@@ -400,9 +400,11 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             }
             Ok(())
         })();
-        for (worker, _, _) in &children {
-            unsafe {
-                libc::kill(worker.id() as i32, libc::SIGTERM);
+        for (worker, _, _) in &mut children {
+            if matches!(worker.try_wait(), Ok(None)) {
+                unsafe {
+                    libc::kill(worker.id() as i32, libc::SIGTERM);
+                }
             }
         }
         let deadline = Instant::now() + Duration::from_secs(2);
