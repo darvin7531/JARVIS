@@ -113,7 +113,11 @@ fn independent_recovery_fences_old_and_expired_claims() {
             .agent_step_with_claim("other", 1, 2, 2, Some(&old))
             .unwrap());
         if !expired {
-            assert!(store.claim_task_identity("other").unwrap().is_none());
+            let current = store.claim_task_identity("other").unwrap().unwrap();
+            assert!(!store.recover_exited_worker(&old).unwrap());
+            assert!(store
+                .worker_claim_matches("other", 1, "mock/b", &current)
+                .unwrap());
         }
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
