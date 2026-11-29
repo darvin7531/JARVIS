@@ -486,7 +486,7 @@ fn run_worker(case: &str) {
                     String::from_utf8_lossy(&result.stderr)
                 );
             }
-            if case == "resume_disjoint" {
+            if matches!(case, "resume" | "resume_disjoint") {
                 let mut store = SqliteStore::open(&root).unwrap();
                 store
                     .create_task(
@@ -503,9 +503,14 @@ fn run_worker(case: &str) {
                 store.enqueue_task("uncertain", "mock/other").unwrap();
                 let claim = store.claim_task_identity("uncertain").unwrap().unwrap();
                 assert!(store
-                    .reserve_tokens_with_claim(4096, 10, Some(("uncertain", 1)), Some(&claim))
-                    .unwrap()
-                    .is_some());
+                    .agent_step_with_claim("uncertain", 1, 2, 2, Some(&claim))
+                    .unwrap());
+                if case == "resume_disjoint" {
+                    assert!(store
+                        .reserve_tokens_with_claim(4096, 10, Some(("uncertain", 1)), Some(&claim))
+                        .unwrap()
+                        .is_some());
+                }
             }
             let socket = root.join("resume.sock");
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -666,9 +671,9 @@ fn run_worker(case: &str) {
                         1
                     )
                 );
-                if case == "resume_disjoint" {
-                    let pending: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM inference_budget WHERE task_id='uncertain' AND pending=1), (SELECT count(*) FROM task_resource_locks WHERE task_id='uncertain')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-                    assert_eq!(pending, (1, 1));
+                if matches!(case, "resume" | "resume_disjoint") {
+                    let pending: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM inference_budget WHERE task_id='uncertain' AND pending=1), (SELECT count(*) FROM task_resource_locks WHERE task_id='uncertain'), (SELECT count(*) FROM agent_runtime WHERE task_id='uncertain' AND closed=0)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+                    assert_eq!(pending, (i64::from(case == "resume_disjoint"), 1, 1));
                 }
             } else {
                 assert_eq!(state, ("waiting_approval".into(), 0, 1, 0));

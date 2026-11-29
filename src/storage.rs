@@ -344,7 +344,11 @@ fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bo
     Ok(true)
 }
 
-fn independent_open_runtimes(db: &Connection, task: &str) -> Result<bool, StorageError> {
+fn independent_open_runtimes(
+    db: &Connection,
+    task: &str,
+    skip_self: bool,
+) -> Result<bool, StorageError> {
     let resource: Option<String> = db
         .query_row(
             "SELECT resource FROM task_queue WHERE task_id=?1",
@@ -367,6 +371,9 @@ fn independent_open_runtimes(db: &Connection, task: &str) -> Result<bool, Storag
     })?;
     for row in rows {
         let (owner, revision, attributed, queued_revision, queued, locked, current, parked) = row?;
+        if owner == task && skip_self {
+            continue;
+        }
         if owner == task
             || Some(revision) != queued_revision
             || Some(revision) != current
@@ -546,6 +553,9 @@ impl SqliteStore {
                 return Ok(None);
             }
         }
+        if !independent_open_runtimes(&tx, task, true)? {
+            return Ok(None);
+        }
         let resource: Option<String> = tx
             .query_row(
                 "SELECT resource FROM task_queue WHERE task_id=?1",
@@ -558,7 +568,7 @@ impl SqliteStore {
                 return Ok(None);
             }
         }
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=f.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=f.wait_key) ELSE f.wait_key END AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
+        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=f.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=f.wait_key) ELSE f.wait_key END AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0)))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
         if changed == 1 {
             tx.execute(
                 "UPDATE task_queue SET state = 'running', claim_generation = claim_generation + 1, claim_token = randomblob(32), claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
@@ -613,7 +623,7 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        if !independent_tool_pending(&tx, task)? || !independent_open_runtimes(&tx, task)? {
+        if !independent_tool_pending(&tx, task)? || !independent_open_runtimes(&tx, task, false)? {
             return Ok(false);
         }
         let changed = tx.execute("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", [task])?;

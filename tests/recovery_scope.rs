@@ -2,6 +2,36 @@ use jarvis::storage::{SqliteStore, Task};
 use rusqlite::Connection;
 
 #[test]
+fn claim_rejects_conflicting_and_legacy_open_runtimes_for_both_callers() {
+    for (index, owner_resource, candidate_resource, legacy) in [
+        (0, "mock/a", "mock/a", false),
+        (1, "mock/a/child", "mock/a", false),
+        (2, "filesystem/a", "filesystem/b", false),
+        (3, "mock/a", "mock/b", true),
+    ] {
+        let dir = std::env::temp_dir().join(format!("jarvis-claim-scope-{}-{index}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SqliteStore::create(&dir).unwrap();
+        for id in ["owner", "candidate"] {
+            store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+        }
+        store.set_task_capacity(2).unwrap();
+        let owner = if legacy {
+            None
+        } else {
+            store.enqueue_task("owner", owner_resource).unwrap();
+            Some(store.claim_task_identity("owner").unwrap().unwrap())
+        };
+        store.enqueue_task("candidate", candidate_resource).unwrap();
+        assert!(store.agent_step_with_claim("owner", 1, 2, 2, owner.as_ref()).unwrap());
+        assert!(store.claim_task_identity("candidate").unwrap().is_none(), "case {index}");
+        assert!(store.claim_inference_task("candidate").unwrap().is_none(), "case {index}");
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn recovery_fails_closed_for_unproven_runtime_attribution() {
     for (index, owner_resource, other_resource, legacy, mutation) in [
         (0, "mock/a", "mock/a/child", false, ""),
