@@ -13,6 +13,7 @@ jobs:
           toolchain: 1.89.0
           components: rustfmt, clippy
       - run: cargo test --locked --bin jarvis chat::claim_inference_regression::cancelled_claim_must_not_dispatch_inference -- --exact
+      - run: cargo test --locked --bin jarvis claim_inference_regression
       - run: cargo test --locked --test provider_wait -- --nocapture
       - run: cargo test --locked --bin jarvis agent::tests::expiry_while_result_waits_for_lock_stays_pending -- --exact
       - run: cargo test --locked --lib storage::backup_tests::expiry_while_result_waits_for_lock_rolls_back -- --exact
