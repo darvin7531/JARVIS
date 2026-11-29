@@ -23,17 +23,20 @@ printf '%s\\n' "$n" > "$COUNT"
     count = Path(tmp) / 'count'
     env = os.environ | {'PATH': tmp + ':' + os.environ['PATH'], 'COUNT': str(count)}
 
-    def run(loop, fail_at):
+    def run(loop, fail_at, errexit=True):
         count.unlink(missing_ok=True)
-        result = subprocess.run(['bash', '-e', '-o', 'pipefail', '-c', loop],
+        shell = ['bash', '-e'] if errexit else ['bash']
+        result = subprocess.run(shell + ['-o', 'pipefail', '-c', loop],
                                 env=env | {'FAIL_AT': str(fail_at)}, check=False)
         return result.returncode, int(count.read_text())
 
-    # Reproduce the original false green: first failure, final success.
-    assert run(command.replace(' || exit', ''), 1) == (0, 3)
-    print('Original loop: first failure masked by final success')
-    for i in (1, 2, 3):
-        status, calls = run(command, i)
-        assert status != 0 and calls == i, (i, status, calls)
-    assert run(command, 0) == (0, 3)
-    print('Fixed loop: each failure fails immediately; three successes pass')
+    original = command.replace(' || exit', '')
+    assert run(original, 1, errexit=False) == (0, 3)
+    assert run(original, 1) == (1, 1)
+    print('Original loop masks failure without errexit; GitHub default errexit stops it')
+    for errexit in (False, True):
+        for i in (1, 2, 3):
+            status, calls = run(command, i, errexit)
+            assert status != 0 and calls == i, (errexit, i, status, calls)
+        assert run(command, 0, errexit) == (0, 3)
+    print('Fixed loop fails on each failure and passes three successes, with or without errexit')
