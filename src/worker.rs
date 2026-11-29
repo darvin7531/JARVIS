@@ -35,7 +35,7 @@ pub fn run(path: &OsStr) -> Result<(), &'static str> {
     for entry in config.owners {
         let task = crate::agent::worker_owner(entry.owner.as_os_str(), &config.store)?;
         if let Some(claim) = store
-            .claim_task_identity(&task)
+            .claim_inference_task(&task)
             .map_err(|_| "agent_storage")?
         {
             drop(store);
