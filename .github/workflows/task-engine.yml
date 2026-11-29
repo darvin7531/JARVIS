@@ -17,7 +17,7 @@ jobs:
       - run: cargo test --locked --test proposal_boundary
       - run: cargo test --locked --test daemon --test daemon_active_crash
       - name: Diagnose daemon resume flake
-        run: for i in $(seq 1 80); do echo "attempt $i"; cargo test --locked --test daemon daemon_client_queue_survives_stop_and_restart || exit 1; done
+        run: for i in $(seq 1 250); do echo "attempt $i"; cargo test --locked --test daemon || exit 1; done
       - run: cargo test --locked --test scheduling_cli
       - run: cargo test --locked --test daemon_retry
       - run: cargo test --locked --test daemon_parallel
