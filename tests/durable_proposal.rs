@@ -26,6 +26,88 @@ fn request() -> ToolRequest {
 }
 
 #[test]
+fn v24_approved_parked_proposal_does_not_reuse_legacy_approval() {
+    use jarvis::tool_policy::Broker;
+    use std::sync::atomic::AtomicBool;
+
+    let dir = std::env::temp_dir().join(format!("jarvis-v24-parked-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.initialize_tool_budget(1).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    assert!(store
+        .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+        .unwrap());
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 120;
+    store
+        .park_claimed_proposal(
+            "proposal",
+            "task",
+            1,
+            &request(),
+            &contract(),
+            &[0; 32],
+            expires,
+            &claim,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+    store.decide_tool_proposal(&proposal, true).unwrap();
+    drop(store);
+
+    // v24 used the proposal ID as the matching approval ID and had no approval_id column.
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("UPDATE tool_approvals SET id='proposal' WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='proposal'); ALTER TABLE tool_proposals DROP COLUMN approval_id; PRAGMA user_version=24;").unwrap();
+    let legacy: (String, String, i64, String, i64, i64) = db.query_row("SELECT id, task_id, revision, request, expires, consumed FROM tool_approvals WHERE id='proposal'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
+    assert_eq!(
+        legacy,
+        (
+            "proposal".into(),
+            "task".into(),
+            1,
+            proposal.request,
+            expires,
+            0
+        )
+    );
+    drop(db);
+
+    for _ in 0..2 {
+        let mut store = SqliteStore::open(&dir).unwrap();
+        assert!(store.claim_task_identity("task").unwrap().is_none());
+        assert!(store.claim_inference_task("task").unwrap().is_none());
+        let saved = store.tool_proposal("proposal").unwrap().unwrap();
+        assert_eq!(saved.status, "approved");
+        assert!(store.decide_tool_proposal(&saved, true).is_err());
+        let mut broker =
+            Broker::with_approval(contract(), store, "proposal".into(), "task".into(), 1);
+        assert!(broker.call(&request()).is_err());
+        drop(broker);
+        let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, String, Option<String>, i64, i64, i64, i64, i64) = db.query_row("SELECT (SELECT user_version FROM pragma_user_version), q.state, p.approval_id, (SELECT consumed FROM tool_approvals WHERE id='proposal'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT count(*) FROM task_resource_locks) FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).unwrap();
+        assert_eq!(state, (25, "queued".into(), None, 0, 0, 0, 0, 0));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
     let dir = std::env::temp_dir().join(format!("jarvis-proposal-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
