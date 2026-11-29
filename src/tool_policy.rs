@@ -262,6 +262,8 @@ impl Broker {
         {
             return Err(BrokerError::ReconciliationRequired);
         }
+        #[cfg(test)]
+        tests::pause_before_dispatch();
         self.executions += 1;
         let result = match tool {
             RegisteredTool::Inert { text } => Some(text),
@@ -295,6 +297,74 @@ mod tests {
 
     thread_local! {
         static AFTER_INTENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+        static BEFORE_DISPATCH: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn pause_before_dispatch() {
+        BEFORE_DISPATCH.with(|hook| {
+            if let Some(barrier) = hook.borrow().as_ref() {
+                barrier.wait();
+                barrier.wait();
+            }
+        });
+    }
+
+    #[test]
+    fn cancellation_after_authority_check_cannot_write() {
+        let path =
+            std::env::temp_dir().join(format!("jarvis-authority-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let mut store = SqliteStore::create(&path).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.initialize_tool_budget(2).unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        store
+            .issue_tool_approval(
+                "one",
+                "task",
+                1,
+                &request(),
+                SystemTime::now() + Duration::from_secs(600),
+            )
+            .unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        drop(store);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let worker_path = path.clone();
+        let worker = std::thread::spawn(move || {
+            BEFORE_DISPATCH.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+            let store = SqliteStore::open(&worker_path).unwrap();
+            let mut broker =
+                Broker::with_approval(contract(), store, "one".into(), "task".into(), 1)
+                    .with_claim(claim);
+            broker.call(&request())
+        });
+        barrier.wait();
+        SqliteStore::open(&path)
+            .unwrap()
+            .queue_cancel("task", 1)
+            .unwrap();
+        barrier.wait();
+        assert_eq!(
+            worker.join().unwrap(),
+            Err(BrokerError::ReconciliationRequired)
+        );
+        let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM mock_state), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(state, (0, 1, 1, 1));
+        drop(db);
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     pub(super) fn pause_after_intent() {
