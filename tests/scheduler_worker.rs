@@ -322,7 +322,10 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
-    if matches!(case, "park" | "resume" | "resume_disjoint" | "changed_owner" | "deny") {
+    if matches!(
+        case,
+        "park" | "resume" | "resume_disjoint" | "changed_owner" | "deny"
+    ) {
         assert!(
             output.status.success(),
             "{}",
@@ -417,11 +420,24 @@ fn run_worker(case: &str) {
             }
             if case == "resume_disjoint" {
                 let mut store = SqliteStore::open(&root).unwrap();
-                store.create_task(&Task { id: "uncertain".into(), version: 1, title: "uncertain".into() }, "created", &[]).unwrap();
+                store
+                    .create_task(
+                        &Task {
+                            id: "uncertain".into(),
+                            version: 1,
+                            title: "uncertain".into(),
+                        },
+                        "created",
+                        &[],
+                    )
+                    .unwrap();
                 store.set_task_capacity(2).unwrap();
                 store.enqueue_task("uncertain", "mock/other").unwrap();
                 assert!(store.claim_task_identity("uncertain").unwrap().is_some());
-                assert!(store.reserve_tokens_for_task(4096, 10, Some(("uncertain", 1))).unwrap().is_some());
+                assert!(store
+                    .reserve_tokens_for_task(4096, 10, Some(("uncertain", 1)))
+                    .unwrap()
+                    .is_some());
             }
             let socket = root.join("resume.sock");
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -452,11 +468,13 @@ fn run_worker(case: &str) {
                 .stdin
                 .take()
                 .unwrap()
-                .write_all(if matches!(case, "resume" | "resume_disjoint" | "changed_owner") {
-                    b"approve\n"
-                } else {
-                    b"deny\n"
-                })
+                .write_all(
+                    if matches!(case, "resume" | "resume_disjoint" | "changed_owner") {
+                        b"approve\n"
+                    } else {
+                        b"deny\n"
+                    },
+                )
                 .unwrap();
             let result = decision.wait_with_output().unwrap();
             assert!(
@@ -537,7 +555,10 @@ fn run_worker(case: &str) {
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
             if matches!(case, "resume" | "resume_disjoint") {
-                assert_eq!(state, ("closed".into(), 2, if case == "resume" { 1 } else { 2 }, 1));
+                assert_eq!(
+                    state,
+                    ("closed".into(), 2, if case == "resume" { 1 } else { 2 }, 1)
+                );
                 if case == "resume_disjoint" {
                     let pending: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM inference_budget WHERE task_id='uncertain' AND pending=1), (SELECT count(*) FROM task_resource_locks WHERE task_id='uncertain')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
                     assert_eq!(pending, (1, 1));
