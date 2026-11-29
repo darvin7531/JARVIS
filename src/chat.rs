@@ -298,6 +298,7 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn agent_inference(
     config: &Config,
     prompt: &str,
@@ -758,7 +759,7 @@ mod claim_inference_regression {
             barrier.wait();
             let result = worker.join().unwrap();
             assert!(
-                result.is_err() && !listener.accept().is_ok(),
+                result.is_err() && listener.accept().is_err(),
                 "{case}: {result:?}"
             );
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
