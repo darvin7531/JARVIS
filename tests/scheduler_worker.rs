@@ -328,7 +328,9 @@ fn run_worker(case: &str) {
         if case != "park" {
             let mut store = SqliteStore::open(&root).unwrap();
             let proposal = store.tool_proposal("write").unwrap().unwrap();
-            store.decide_tool_proposal(&proposal, case == "resume").unwrap();
+            store
+                .decide_tool_proposal(&proposal, case == "resume")
+                .unwrap();
             drop(store);
             for _ in 0..2 {
                 let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -336,7 +338,11 @@ fn run_worker(case: &str) {
                     .arg(&worker_path)
                     .output()
                     .unwrap();
-                assert!(retry.status.success(), "{}", String::from_utf8_lossy(&retry.stderr));
+                assert!(
+                    retry.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&retry.stderr)
+                );
             }
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
