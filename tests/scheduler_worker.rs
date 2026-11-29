@@ -326,12 +326,20 @@ fn run_worker(case: &str) {
         assert_eq!((approvals, writes), (0, 0));
         drop(db);
         if case != "park" {
-            let mut store = SqliteStore::open(&root).unwrap();
-            let proposal = store.tool_proposal("write").unwrap().unwrap();
-            store
-                .decide_tool_proposal(&proposal, case == "resume")
+            let mut decision = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["agent", "proposal", "--store"])
+                .arg(&root)
+                .args(["--id", "write"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
                 .unwrap();
-            drop(store);
+            decision.stdin.take().unwrap().write_all(if case == "resume" { b"approve\n" } else { b"deny\n" }).unwrap();
+            let result = decision.wait_with_output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            let shown = String::from_utf8(result.stdout).unwrap();
+            assert!(shown.contains("mock/item") && shown.contains("approved"));
             for _ in 0..2 {
                 let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["worker", "--once", "--config"])
