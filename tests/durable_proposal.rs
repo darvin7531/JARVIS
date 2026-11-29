@@ -233,5 +233,13 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
     let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks), (SELECT pending FROM agent_runtime WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(state, ("waiting_approval".into(), 0, 0));
     drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+    store.decide_tool_proposal(&proposal, true).unwrap();
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.queue_signal("task", 1, "proposal").unwrap();
+    assert!(store.claim_task_identity("task").unwrap().is_some());
+    drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
