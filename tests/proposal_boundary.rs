@@ -88,7 +88,7 @@ fn submitted_decision_timeout_is_unknown_and_recoverable() {
     assert!(!line.contains('\u{1b}') && !line.contains('\u{202e}'));
     assert!(line.contains("\\u001b") && line.contains("\\u{202e}"));
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGSTOP) }, 0);
     client
         .stdin
         .take()
@@ -96,13 +96,14 @@ fn submitted_decision_timeout_is_unknown_and_recoverable() {
         .write_all(b"approve\n")
         .unwrap();
     let output = client.wait_with_output().unwrap();
+    assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGCONT) }, 0);
     assert!(!output.status.success());
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("decision_unknown"),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    db.execute_batch("COMMIT").unwrap();
+
     let until = Instant::now() + Duration::from_secs(5);
     loop {
         let status: String = db
