@@ -548,19 +548,26 @@ fn run_owner_inner(
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     if let Some(claim) = claim {
         if jarvis::tool_policy::validate_request(&contract, &proposal).is_ok()
-            && !store.tool_approval_exists(&owner.approval).map_err(|_| "agent_storage")?
+            && !store
+                .tool_approval_exists(&owner.approval)
+                .map_err(|_| "agent_storage")?
         {
-            store.park_claimed_proposal(
-                &owner.approval,
-                &owner.task,
-                owner.revision,
-                &proposal,
-                &contract,
-                i64::try_from(owner.expires_unix).map_err(|_| "agent_expired")?,
-                claim,
-                &cancelled,
-            ).map_err(|_| "agent_storage")?;
-            println!("{}", serde_json::json!({"status":"waiting_approval", "proposal":owner.approval}));
+            store
+                .park_claimed_proposal(
+                    &owner.approval,
+                    &owner.task,
+                    owner.revision,
+                    &proposal,
+                    &contract,
+                    i64::try_from(owner.expires_unix).map_err(|_| "agent_expired")?,
+                    claim,
+                    &cancelled,
+                )
+                .map_err(|_| "agent_storage")?;
+            println!(
+                "{}",
+                serde_json::json!({"status":"waiting_approval", "proposal":owner.approval})
+            );
             return Ok(());
         }
     }

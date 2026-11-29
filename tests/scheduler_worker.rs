@@ -300,12 +300,19 @@ fn run_worker(case: &str) {
     };
     server.join().unwrap();
     if case == "park" {
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE status='pending'), (SELECT count(*) FROM tool_executions) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(state, ("waiting_approval".into(), 1, 0));
         let (saved, approvals, writes): (String, i64, i64) = db.query_row("SELECT request, (SELECT count(*) FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM mock_state) FROM tool_proposals WHERE id='write'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-        assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).unwrap(), json!(request("write", proposed)));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
+            json!(request("write", proposed))
+        );
         assert_eq!((approvals, writes), (0, 0));
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
