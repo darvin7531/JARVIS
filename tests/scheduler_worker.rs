@@ -489,9 +489,9 @@ fn run_worker(case: &str) {
                     .unwrap();
                 store.set_task_capacity(2).unwrap();
                 store.enqueue_task("uncertain", "mock/other").unwrap();
-                assert!(store.claim_task_identity("uncertain").unwrap().is_some());
+                let claim = store.claim_task_identity("uncertain").unwrap().unwrap();
                 assert!(store
-                    .reserve_tokens_for_task(4096, 10, Some(("uncertain", 1)))
+                    .reserve_tokens_with_claim(4096, 10, Some(("uncertain", 1)), Some(&claim))
                     .unwrap()
                     .is_some());
             }

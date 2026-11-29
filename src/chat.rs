@@ -465,6 +465,13 @@ fn configured_inference(
             .ok_or("budget_exceeded")?;
         (store, id)
     };
+    #[cfg(test)]
+    INFERENCE_RESERVED.with(|hook| {
+        if let Some(barrier) = hook.borrow().as_ref() {
+            barrier.wait();
+            barrier.wait();
+        }
+    });
     // Admission can block. Never hand a stale timeout or a cancelled request to curl.
     let remaining = timeout
         .checked_sub(started.elapsed())
@@ -610,6 +617,11 @@ fn write_output(
 }
 
 #[cfg(test)]
+thread_local! {
+    static INFERENCE_RESERVED: std::cell::RefCell<Option<Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
 mod claim_inference_regression {
     use super::*;
     use jarvis::storage::{SqliteStore, Task};
@@ -670,5 +682,97 @@ mod claim_inference_regression {
             !accepted,
             "cancelled claim reached the provider: {result:?}"
         );
+    }
+
+    #[test]
+    fn queued_work_without_claim_cannot_reserve() {
+        let root = std::env::temp_dir().join(format!("unclaimed-inference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        assert!(store
+            .reserve_tokens_for_task(100, 10, Some(("task", 1)))
+            .is_err());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalidated_claim_after_reservation_never_dispatches() {
+        for case in ["cancel", "expiry", "generation"] {
+            let root =
+                std::env::temp_dir().join(format!("claim-reserved-{}-{case}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut store = SqliteStore::create(&root).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 1,
+                        title: "x".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.enqueue_task("task", "mock/item").unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":5},"budget":{"workspace":root,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+            let barrier = Arc::new(Barrier::new(2));
+            let worker_barrier = barrier.clone();
+            let worker = std::thread::spawn(move || {
+                INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+                agent_inference(
+                    &config,
+                    "hello",
+                    "hello",
+                    DataClass::Public,
+                    &Arc::new(AtomicBool::new(false)),
+                    SystemTime::now() + Duration::from_secs(60),
+                    ("task", 1),
+                    &config.budget.as_ref().unwrap().workspace,
+                    Some(&claim),
+                )
+            });
+            barrier.wait();
+            if case == "cancel" {
+                store.queue_cancel("task", 1).unwrap();
+            } else {
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                db.execute(if case == "expiry" { "UPDATE task_queue SET deadline=0 WHERE task_id='task'" } else { "UPDATE task_queue SET claim_generation=claim_generation+1 WHERE task_id='task'" }, []).unwrap();
+            }
+            barrier.wait();
+            let result = worker.join().unwrap();
+            assert!(
+                result.is_err() && !listener.accept().is_ok(),
+                "{case}: {result:?}"
+            );
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let pending: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM inference_budget WHERE pending=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pending, 0);
+            drop(db);
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 }
