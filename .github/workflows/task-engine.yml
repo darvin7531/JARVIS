@@ -11,6 +11,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
+      - run: cargo test --locked --test proposal_transport
+      - run: cargo test --locked --test proposal_boundary
       - run: cargo test --locked --test daemon
       - run: cargo test --locked --test durable_proposal
       - run: cargo test --locked --test recovery_closure --test recovery_cli

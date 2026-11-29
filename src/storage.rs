@@ -207,6 +207,11 @@ pub enum AgentResult {
     Unverified,
 }
 
+// The two 64 KiB JSON strings can each quadruple across two escaping layers.
+// Even with 1024-byte IDs escaped at each layer, their envelope fits in 1 MiB.
+pub const PROPOSAL_TASK_MAX_BYTES: usize = 1024;
+pub const PROPOSAL_TRANSPORT_MAX_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolProposal {
     pub id: String,
@@ -658,7 +663,11 @@ impl SqliteStore {
         expires: i64,
     ) -> Result<(), StorageError> {
         use crate::tool_policy::Scope;
-        if id.is_empty() || id.len() > 1024 || task.is_empty() {
+        if id.is_empty()
+            || id.len() > 1024
+            || task.is_empty()
+            || task.len() > PROPOSAL_TASK_MAX_BYTES
+        {
             return Err(StorageError::OperationFailed);
         }
         let contract_expires = i64::try_from(
@@ -717,7 +726,12 @@ impl SqliteStore {
     ) -> Result<(), StorageError> {
         use crate::tool_policy::Scope;
         use std::sync::atomic::Ordering;
-        if id.is_empty() || id.len() > 1024 || task.is_empty() || cancelled.load(Ordering::SeqCst) {
+        if id.is_empty()
+            || id.len() > 1024
+            || task.is_empty()
+            || task.len() > PROPOSAL_TASK_MAX_BYTES
+            || cancelled.load(Ordering::SeqCst)
+        {
             return Err(StorageError::OperationFailed);
         }
         crate::tool_policy::validate_request(contract, request)

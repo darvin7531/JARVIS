@@ -1,4 +1,4 @@
-use jarvis::storage::{SqliteStore, ToolProposal};
+use jarvis::storage::{SqliteStore, ToolProposal, PROPOSAL_TRANSPORT_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
@@ -32,16 +32,20 @@ fn exchange(stream: &mut UnixStream, request: &Request) -> Result<String, &'stat
     stream
         .set_write_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| "socket_io")?;
-    serde_json::to_writer(&mut *stream, request).map_err(|_| "socket_io")?;
+    let encoded = serde_json::to_vec(request).map_err(|_| "socket_io")?;
+    if encoded.len() > PROPOSAL_TRANSPORT_MAX_BYTES {
+        return Err("daemon_request_failed");
+    }
+    stream.write_all(&encoded).map_err(|_| "socket_io")?;
     stream
         .shutdown(std::net::Shutdown::Write)
         .map_err(|_| "socket_io")?;
     let mut response = String::new();
     stream
-        .take(262_145)
+        .take((PROPOSAL_TRANSPORT_MAX_BYTES + 1) as u64)
         .read_to_string(&mut response)
         .map_err(|_| "socket_io")?;
-    if response == "error" || response.len() > 262_144 {
+    if response == "error" || response.len() > PROPOSAL_TRANSPORT_MAX_BYTES {
         Err("daemon_request_failed")
     } else {
         Ok(response)
@@ -89,11 +93,12 @@ pub fn decide_proposal(
         },
         &proposal.id,
         &snapshot,
-    )?;
+    )
+    .map_err(|_| "decision_unknown")?;
     if response == "ok" {
         Ok(())
     } else {
-        Err("daemon_request_failed")
+        Err("decision_unknown")
     }
 }
 
@@ -128,19 +133,19 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
         if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
             break false;
         }
-        let mut buf = [0; 1024];
+        let mut buf = [0; 16 * 1024];
         match stream.read(&mut buf) {
             Ok(0) => break true,
             Ok(n) => {
                 data.extend_from_slice(&buf[..n]);
-                if data.len() > 262_144 {
+                if data.len() > PROPOSAL_TRANSPORT_MAX_BYTES {
                     break false;
                 }
             }
             Err(_) => break false,
         }
     };
-    let response = if read && data.len() <= 262_144 {
+    let response = if read && data.len() <= PROPOSAL_TRANSPORT_MAX_BYTES {
         serde_json::from_slice::<Request>(&data)
             .ok()
             .and_then(|r| match r.command.as_str() {
