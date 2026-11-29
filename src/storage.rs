@@ -658,6 +658,7 @@ impl SqliteStore {
         revision: i64,
         request: &crate::tool_policy::ToolRequest,
         contract: &crate::tool_policy::TaskContract,
+        owner: &serde_json::Value,
         expires: i64,
         claim: &WorkerClaim,
         cancelled: &std::sync::atomic::AtomicBool,
@@ -688,7 +689,7 @@ impl SqliteStore {
                 Scope::Write => "write",
             })
             .collect();
-        let contract_json = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": contract_expires}).to_string();
+        let contract_json = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": contract_expires, "owner": owner}).to_string();
         let request_json =
             serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
         if request_json.len() > 65536 || contract_json.len() > 65536 {
@@ -730,6 +731,7 @@ impl SqliteStore {
         revision: i64,
         id: &str,
         contract: &crate::tool_policy::TaskContract,
+        owner: &serde_json::Value,
         claim: &WorkerClaim,
     ) -> Result<Option<crate::tool_policy::ToolRequest>, StorageError> {
         use crate::tool_policy::Scope;
@@ -749,7 +751,7 @@ impl SqliteStore {
                 Scope::Write => "write",
             })
             .collect();
-        let expected = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": expires}).to_string();
+        let expected = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": expires, "owner": owner}).to_string();
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

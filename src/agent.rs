@@ -252,7 +252,7 @@ fn approval_ready(
 
 // This file is trusted owner input, not model output. The owner must separately
 // provision the task, budget and exact one-shot approvals in the store.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Owner {
     store: PathBuf,
@@ -274,7 +274,7 @@ struct Owner {
     max_failures: u32,
 }
 
-#[derive(Default, Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     Write,
@@ -353,6 +353,7 @@ fn run_owner_inner(
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+    let owner_binding = serde_json::to_value(&owner).map_err(|_| "agent_input")?;
     if let Some(claim) = claim {
         let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         if !store
@@ -400,6 +401,7 @@ fn run_owner_inner(
                 owner.revision,
                 &owner.approval,
                 &contract,
+                &owner_binding,
                 claim,
             )
             .map_err(|_| "agent_storage")?
@@ -575,6 +577,7 @@ fn run_owner_inner(
                     owner.revision,
                     &proposal,
                     &contract,
+                    &owner_binding,
                     i64::try_from(owner.expires_unix).map_err(|_| "agent_expired")?,
                     claim,
                     &cancelled,

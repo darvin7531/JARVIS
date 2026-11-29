@@ -185,6 +185,7 @@ fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
                 1,
                 &request(),
                 &contract(),
+                &serde_json::json!({}),
                 expires,
                 &claim,
                 &AtomicBool::new(false),
@@ -243,6 +244,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &bad,
             &contract(),
+            &serde_json::json!({}),
             expires,
             &claim,
             &cancelled
@@ -256,6 +258,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &request(),
             &contract(),
+            &serde_json::json!({}),
             expires,
             &claim,
             &cancelled
@@ -270,6 +273,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &request(),
             &contract(),
+            &serde_json::json!({}),
             expires,
             &claim,
             &cancelled,
@@ -303,6 +307,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &request(),
             &contract(),
+            &serde_json::json!({}),
             expires,
             &claim,
             &cancelled
