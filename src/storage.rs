@@ -1088,6 +1088,53 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Initialize only a newly created workspace, atomically recording the owner choice.
+    pub fn provision_tool_budget(&mut self, limit: u64) -> Result<(), StorageError> {
+        let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO tool_budget (id, call_limit) VALUES (1, ?1)",
+            [limit],
+        )?;
+        tx.execute("INSERT INTO budget_audit (kind, old_limit, new_limit, accounted, occurred_at) VALUES ('tool_provision', 0, ?1, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", [limit])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn pending_inference(&self) -> Result<Vec<serde_json::Value>, StorageError> {
+        let mut stmt = self.db.prepare("SELECT id, tokens, task_id, revision FROM inference_budget WHERE pending=1 ORDER BY id")?;
+        let rows = stmt.query_map([], |r| Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "tokens": r.get::<_, i64>(1)?, "task_id": r.get::<_, Option<String>>(2)?, "revision": r.get::<_, Option<i64>>(3)?})))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Owner-attested offline settlement; restore markers require separate recovery.
+    pub fn reconcile_inference(
+        &mut self,
+        id: i64,
+        expected: u64,
+        charge: u64,
+        evidence: &str,
+    ) -> Result<(), StorageError> {
+        let expected = i64::try_from(expected).map_err(|_| StorageError::OperationFailed)?;
+        let charge = i64::try_from(charge).map_err(|_| StorageError::OperationFailed)?;
+        if id <= 0 || charge < expected || evidence.trim().is_empty() || evidence.len() > 1024 {
+            return Err(StorageError::OperationFailed);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (task, revision): (Option<String>, Option<i64>) = tx.query_row("SELECT task_id, revision FROM inference_budget WHERE id=?1 AND pending=1 AND tokens=?2", params![id, expected], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let kind = serde_json::json!({"type":"inference_reconciliation", "id":id, "task_id":task, "revision":revision, "evidence":evidence}).to_string();
+        if tx.execute("UPDATE inference_budget SET tokens=?1, pending=0 WHERE id=?2 AND tokens=?3 AND pending=1", params![charge, id, expected])? != 1 {
+            return Err(StorageError::OperationFailed);
+        }
+        tx.execute("INSERT INTO budget_audit (kind, old_limit, new_limit, accounted, occurred_at) VALUES (?1, ?2, ?3, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![kind, expected, charge])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Offline trusted-owner maintenance; caller must stop all workers and clients.
     pub fn update_budget(
         &mut self,

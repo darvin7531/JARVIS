@@ -70,11 +70,98 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
-    if args.peek().is_some_and(|arg| arg == "budget") {
+    if args.peek().is_some_and(|arg| arg == "workspace") {
         args.next();
-        if args.next().is_none_or(|a| a != "update")
+        if args.next().is_none_or(|a| a != "create")
             || args.next().is_none_or(|a| a != "--workspace")
         {
+            return Err(Error::InvalidArguments);
+        }
+        let workspace = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--tool-limit") {
+            return Err(Error::InvalidArguments);
+        }
+        let limit = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<i64>().ok())
+            .filter(|v| *v >= 0)
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_some() {
+            return Err(Error::InvalidArguments);
+        }
+        let mut store = jarvis::storage::SqliteStore::create(std::path::Path::new(&workspace))
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        store
+            .provision_tool_budget(limit as u64)
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        return Ok(());
+    }
+    if args.peek().is_some_and(|arg| arg == "budget") {
+        args.next();
+        let mode = args.next().ok_or(Error::InvalidArguments)?;
+        if mode == "inspect" || mode == "reconcile" {
+            if args.next().is_none_or(|a| a != "--workspace") {
+                return Err(Error::InvalidArguments);
+            }
+            let workspace = args.next().ok_or(Error::InvalidArguments)?;
+            if mode == "inspect" {
+                if args.next().is_some() {
+                    return Err(Error::InvalidArguments);
+                }
+                let store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+                    .map_err(|_| Error::Chat("storage_failed"))?;
+                let pending = store
+                    .pending_inference()
+                    .map_err(|_| Error::Chat("storage_failed"))?;
+                writeln!(
+                    io::stdout(),
+                    "{}",
+                    serde_json::to_string(&pending).map_err(|_| Error::OutputFailed)?
+                )
+                .map_err(|_| Error::OutputFailed)?;
+                return Ok(());
+            }
+            if args.next().is_none_or(|a| a != "--id") {
+                return Err(Error::InvalidArguments);
+            }
+            let id = args
+                .next()
+                .and_then(|a| a.to_str()?.parse::<i64>().ok())
+                .ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--expected") {
+                return Err(Error::InvalidArguments);
+            }
+            let expected = args
+                .next()
+                .and_then(|a| a.to_str()?.parse::<u64>().ok())
+                .ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--charge") {
+                return Err(Error::InvalidArguments);
+            }
+            let charge = args
+                .next()
+                .and_then(|a| a.to_str()?.parse::<u64>().ok())
+                .ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--evidence") {
+                return Err(Error::InvalidArguments);
+            }
+            let evidence = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--workers-stopped") || args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+                .map_err(|_| Error::Chat("storage_failed"))?;
+            store
+                .reconcile_inference(
+                    id,
+                    expected,
+                    charge,
+                    evidence.to_str().ok_or(Error::InvalidArguments)?,
+                )
+                .map_err(|_| Error::Chat("reconciliation_failed"))?;
+            return Ok(());
+        }
+        if mode != "update" || args.next().is_none_or(|a| a != "--workspace") {
             return Err(Error::InvalidArguments);
         }
         let workspace = args.next().ok_or(Error::InvalidArguments)?;
