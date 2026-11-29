@@ -303,7 +303,15 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                 }
                 if Instant::now() >= next {
                     let capacity = store.task_capacity().map_err(|_| "agent_storage")?;
-                    while children.len() < capacity && !stopped.load(Ordering::Relaxed) {
+                    let queued = store
+                        .queue_status()
+                        .map_err(|_| "agent_storage")?
+                        .into_iter()
+                        .find(|(state, _)| state == "queued")
+                        .map_or(0, |(_, count)| count as usize);
+                    // ponytail: at most 16 starts per poll; raise if measured ramp-up is too slow.
+                    let target = capacity.min(children.len() + queued.min(16));
+                    while children.len() < target && !stopped.load(Ordering::Relaxed) {
                         let parent = std::process::id();
                         let mut command =
                             Command::new(std::env::current_exe().map_err(|_| "worker_failed")?);
