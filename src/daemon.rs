@@ -89,11 +89,12 @@ pub fn decide_proposal(
         },
         &proposal.id,
         &snapshot,
-    )?;
+    )
+    .map_err(|_| "decision_unknown")?;
     if response == "ok" {
         Ok(())
     } else {
-        Err("daemon_request_failed")
+        Err("decision_unknown")
     }
 }
 

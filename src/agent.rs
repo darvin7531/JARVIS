@@ -144,7 +144,13 @@ pub fn approve(path: &OsStr) -> Result<(), &'static str> {
 pub fn decide_proposal(path: &OsStr, id: &str) -> Result<(), &'static str> {
     let proposal = crate::daemon::get_proposal(path, id)?;
     if proposal.status != "pending" {
-        return Err("agent_input");
+        return match proposal.status.as_str() {
+            "approved" | "denied" => {
+                println!("{{\"stored_decision\":\"{}\"}}", proposal.status);
+                Ok(())
+            }
+            _ => Err("agent_input"),
+        };
     }
     let expires = UNIX_EPOCH
         .checked_add(Duration::from_secs(
