@@ -426,14 +426,14 @@ fn run_worker(case: &str) {
         if case != "park" {
             {
                 let socket = root.join("resume.sock");
-                let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                let daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["daemon", "--config"])
                     .arg(&worker_path)
                     .arg("--socket")
                     .arg(&socket)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::piped())
                     .spawn()
                     .unwrap();
                 let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -479,7 +479,12 @@ fn run_worker(case: &str) {
                 )
                 .unwrap();
                 assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
-                assert!(daemon.wait().unwrap().success());
+                let result = daemon.wait_with_output().unwrap();
+                assert!(
+                    result.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&result.stderr)
+                );
             }
             if case == "changed_owner" {
                 let mut changed = owner.clone();
