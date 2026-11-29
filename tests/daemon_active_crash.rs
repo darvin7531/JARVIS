@@ -146,12 +146,21 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
         daemon.0.id(), daemon.0.id()
     )).unwrap();
     let workers: Vec<i32> = children.split_whitespace().filter_map(|pid| {
-        let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
-        fds.filter_map(Result::ok).any(|fd| {
-            std::fs::read_link(fd.path()).is_ok_and(|target| target == std::path::Path::new(&connections[0]))
-        }).then(|| pid.parse().unwrap())
+        let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+        let owns_socket = tasks.filter_map(Result::ok).any(|task| {
+            std::fs::read_to_string(task.path().join("children"))
+                .unwrap_or_default()
+                .split_whitespace()
+                .any(|child| {
+                    std::fs::read_dir(format!("/proc/{child}/fd"))
+                        .is_ok_and(|fds| fds.filter_map(Result::ok).any(|fd| {
+                            std::fs::read_link(fd.path()).is_ok_and(|target| target == std::path::Path::new(&connections[0]))
+                        }))
+                })
+        });
+        owns_socket.then(|| pid.parse().unwrap())
     }).collect();
-    assert_eq!(workers.len(), 1, "expected one child holding the provider connection");
+    assert_eq!(workers.len(), 1, "expected one worker with provider subprocess");
     assert_eq!(unsafe { libc::kill(workers[0], libc::SIGKILL) }, 0);
     daemon.0.kill().unwrap();
     assert_eq!(
