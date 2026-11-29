@@ -473,6 +473,7 @@ fn run_owner_inner(
     } else {
         None
     };
+    let resumed = proposal.is_some();
     let config = if configured {
         Some(crate::chat::agent_config(input_file)?)
     } else {
@@ -630,11 +631,7 @@ fn run_owner_inner(
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     if let Some(claim) = claim {
-        if jarvis::tool_policy::validate_request(&contract, &proposal).is_ok()
-            && !store
-                .tool_approval_exists(&owner.approval)
-                .map_err(|_| "agent_storage")?
-        {
+        if !resumed && jarvis::tool_policy::validate_request(&contract, &proposal).is_ok() {
             store
                 .park_claimed_proposal(
                     &owner.approval,

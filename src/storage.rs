@@ -803,11 +803,6 @@ impl SqliteStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if cancelled.load(Ordering::SeqCst)
             || !claim_authorized(&tx, task, revision, Some(claim))?
-            || tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM tool_approvals WHERE id=?1)",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )?
             || crate::tool_policy::validate_request(contract, request).is_err()
         {
             return Err(StorageError::OperationFailed);
