@@ -624,8 +624,20 @@ mod tests {
         assert!(store
             .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
             .is_err());
-        db.execute("UPDATE tool_approvals SET request=?1 WHERE id='one'", [&original])
-            .unwrap();
+        db.execute(
+            "UPDATE tool_approvals SET request=?1, task_id='legacy' WHERE id='one'",
+            [&original],
+        )
+        .unwrap();
+        assert!(!store.recover_task("retry").unwrap());
+        assert!(store
+            .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
+            .is_err());
+        db.execute(
+            "UPDATE tool_approvals SET task_id='task' WHERE id='one'",
+            [],
+        )
+        .unwrap();
         assert!(store.recover_task("retry").unwrap());
         store
             .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
