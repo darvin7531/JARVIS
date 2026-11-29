@@ -43,6 +43,7 @@ pub enum RecoveryOutcome {
 }
 
 const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, request TEXT NOT NULL, contract TEXT NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')));";
+const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
 
 const MIGRATE_QUEUE_CLOSED: &str = "CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'closed')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_locks; DROP TABLE saved_queue; UPDATE task_queue SET state='closed' WHERE state='cancelled' AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=task_queue.task_id AND CASE WHEN json_valid(e.event) THEN json_extract(e.event, '$.type')='task_recovery_closed' ELSE 0 END);";
 
@@ -172,6 +173,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     }
     if version >= 23 {
         expected.execute_batch(PROPOSAL_SCHEMA)?;
+    }
+    if version >= 24 {
+        expected.execute_batch(BUDGET_AUDIT_SCHEMA)?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
@@ -559,7 +563,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=23).contains(&version) {
+        if !(0..=24).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -656,6 +660,10 @@ impl SqliteStore {
         if version < 23 {
             tx.execute_batch(PROPOSAL_SCHEMA)?;
             tx.pragma_update(None, "user_version", 23)?;
+        }
+        if version < 24 {
+            tx.execute_batch(BUDGET_AUDIT_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 24)?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -1060,7 +1068,58 @@ impl SqliteStore {
         Ok(())
     }
 
-    /// Trusted owner establishes a workspace-wide immutable call limit once.
+    /// Offline trusted-owner maintenance; caller must stop all workers and clients.
+    pub fn update_budget(
+        &mut self,
+        kind: &str,
+        expected: u64,
+        new: u64,
+    ) -> Result<(), StorageError> {
+        let expected = i64::try_from(expected).map_err(|_| StorageError::OperationFailed)?;
+        let new = i64::try_from(new).map_err(|_| StorageError::OperationFailed)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let (old, accounted): (i64, i64) = match kind {
+            "inference" => (
+                tx.query_row(
+                    "SELECT tokens FROM inference_budget_limit WHERE id=1",
+                    [],
+                    |r| r.get(0),
+                )?,
+                tx.query_row(
+                    "SELECT coalesce(sum(tokens), 0) FROM inference_budget",
+                    [],
+                    |r| r.get(0),
+                )?,
+            ),
+            "tool" => tx.query_row(
+                "SELECT call_limit, used FROM tool_budget WHERE id=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?,
+            _ => return Err(StorageError::OperationFailed),
+        };
+        if old != expected || new < accounted || new == old {
+            return Err(StorageError::OperationFailed);
+        }
+        match kind {
+            "inference" => tx.execute(
+                "UPDATE inference_budget_limit SET tokens=?1 WHERE id=1 AND tokens=?2",
+                params![new, expected],
+            )?,
+            "tool" => tx.execute(
+                "UPDATE tool_budget SET call_limit=?1 WHERE id=1 AND call_limit=?2",
+                params![new, expected],
+            )?,
+            _ => unreachable!(),
+        };
+        tx.execute("INSERT INTO budget_audit (kind, old_limit, new_limit, accounted, occurred_at) VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![kind, old, new, accounted])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Trusted owner establishes a workspace-wide call limit once.
     pub fn initialize_tool_budget(&mut self, limit: u64) -> Result<(), StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
         self.db.execute(

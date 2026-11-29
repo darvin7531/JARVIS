@@ -70,6 +70,42 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "budget") {
+        args.next();
+        if args.next().is_none_or(|a| a != "update")
+            || args.next().is_none_or(|a| a != "--workspace")
+        {
+            return Err(Error::InvalidArguments);
+        }
+        let workspace = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--kind") {
+            return Err(Error::InvalidArguments);
+        }
+        let kind = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--expected") {
+            return Err(Error::InvalidArguments);
+        }
+        let expected = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<u64>().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--new") {
+            return Err(Error::InvalidArguments);
+        }
+        let new = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<u64>().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--workers-stopped") || args.next().is_some() {
+            return Err(Error::InvalidArguments);
+        }
+        let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        store
+            .update_budget(kind.to_str().ok_or(Error::InvalidArguments)?, expected, new)
+            .map_err(|_| Error::Chat("budget_update_failed"))?;
+        return Ok(());
+    }
     if args
         .peek()
         .is_some_and(|arg| arg == "daemon" || arg == "client")
