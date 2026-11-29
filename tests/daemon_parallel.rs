@@ -22,10 +22,7 @@ impl Drop for Guard {
 fn wait_until(label: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(25);
     while !f() {
-        assert!(
-            Instant::now() < deadline,
-            "timed out waiting for {label}"
-        );
+        assert!(Instant::now() < deadline, "timed out waiting for {label}");
         std::thread::yield_now();
     }
 }
@@ -220,11 +217,8 @@ fn exercise_supervisor(kill_daemon: bool) {
     drop(store);
     // Keep B queued until A has reached the provider barrier.
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute(
-        "UPDATE task_queue SET state='paused' WHERE task_id='b'",
-        [],
-    )
-    .unwrap();
+    db.execute("UPDATE task_queue SET state='paused' WHERE task_id='b'", [])
+        .unwrap();
     let socket = root.join("daemon.sock");
     use std::os::unix::process::CommandExt;
     let mut daemon_command = command();
@@ -279,11 +273,10 @@ fn exercise_supervisor(kill_daemon: bool) {
         0
     );
     wait_until("daemon stopped for capacity setup", || {
-        std::fs::read_to_string(format!("/proc/{}/stat", daemon.0.id()))
-            .is_ok_and(|stat| {
-                stat.rsplit_once(") ")
-                    .is_some_and(|(_, rest)| rest.starts_with('T'))
-            })
+        std::fs::read_to_string(format!("/proc/{}/stat", daemon.0.id())).is_ok_and(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('T'))
+        })
     });
     let mut store = SqliteStore::open(&root).unwrap();
     // Synthetic second claim: pending inference prevents a second provider call.
@@ -356,7 +349,9 @@ fn exercise_supervisor(kill_daemon: bool) {
         },
         0
     );
-    wait_until("daemon exit after signal", || daemon.0.try_wait().unwrap().is_some());
+    wait_until("daemon exit after signal", || {
+        daemon.0.try_wait().unwrap().is_some()
+    });
     assert_eq!(daemon.0.wait().unwrap().success(), !kill_daemon);
     for pid in children {
         wait_until(
@@ -373,15 +368,14 @@ fn exercise_supervisor(kill_daemon: bool) {
         );
     }
     for pid in descendants {
-        wait_until(
-            "provider subprocess exit after daemon shutdown",
-            || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        wait_until("provider subprocess exit after daemon shutdown", || {
+            match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
                 Err(_) => true,
                 Ok(stat) => stat
                     .rsplit_once(") ")
                     .is_some_and(|(_, rest)| rest.starts_with('Z')),
-            },
-        );
+            }
+        });
     }
     let _ = release_tx.send(());
 
