@@ -143,8 +143,8 @@ fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
         "UPDATE agent_runtime SET pending=1",
         "UPDATE agent_runtime SET terminal=1",
         "UPDATE agent_runtime SET closed=1",
-        "INSERT INTO tool_executions VALUES ('proposal', 1)",
-        "INSERT INTO tool_executions VALUES ('proposal', 0)",
+        "INSERT INTO tool_executions SELECT approval_id, 1 FROM tool_proposals WHERE id='proposal'",
+        "INSERT INTO tool_executions SELECT approval_id, 0 FROM tool_proposals WHERE id='proposal'",
         "INSERT INTO inference_budget (tokens,pending) VALUES (1,1)",
         "INSERT INTO inference_budget (tokens,pending) VALUES (1,0)",
         "INSERT INTO agent_runtime SELECT task_id, 2, max_steps, max_failures, steps, failures, 0, 0, 0 FROM agent_runtime WHERE task_id='task'",
@@ -285,6 +285,15 @@ fn parked_claim_isolated_from_unsettled_inference() {
             db.execute("UPDATE inference_budget SET tokens=101 WHERE pending=1", [])
                 .unwrap();
         }
+        let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+        let approval_id: String = db
+            .query_row(
+                "SELECT approval_id FROM tool_proposals WHERE id='proposal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        drop(db);
         let mut store = SqliteStore::open(&dir).unwrap();
         assert!(
             store
@@ -295,7 +304,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
         let claim = store.claim_inference_task("parked").unwrap();
         if case == "different" {
             let mut broker =
-                Broker::with_approval(contract(), store, "proposal".into(), "parked".into(), 1)
+                Broker::with_approval(contract(), store, approval_id, "parked".into(), 1)
                     .with_claim(claim.expect("independent parked claim"));
             assert_eq!(broker.call(&request()).unwrap(), "hello");
             assert!(broker.call(&request()).is_err());
@@ -305,7 +314,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
             drop(store);
         }
         let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-        let (value, consumed, used, executions, pending): (Option<String>, i64, i64, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/item'), (SELECT consumed FROM tool_approvals WHERE id='proposal'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE pending=1)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+        let (value, consumed, used, executions, pending): (Option<String>, i64, i64, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/item'), (SELECT consumed FROM tool_approvals WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='proposal')), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE pending=1)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
         if case == "different" {
             assert_eq!(
                 (value, consumed, used, executions, pending),
@@ -444,21 +453,11 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             UNIX_EPOCH + Duration::from_secs(expires as u64),
         )
         .unwrap();
-    assert!(store.decide_tool_proposal(&proposal, true).is_err());
-    assert_eq!(
-        store.tool_proposal("proposal").unwrap().unwrap().status,
-        "pending"
-    );
-    drop(store);
-    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-    db.execute("DELETE FROM tool_approvals WHERE id='proposal'", [])
-        .unwrap();
-    drop(db);
-    let mut store = SqliteStore::open(&dir).unwrap();
     store.decide_tool_proposal(&proposal, true).unwrap();
+    assert!(store.decide_tool_proposal(&proposal, true).is_err());
     drop(store);
     let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-    let state: (String, String, String, i64) = db.query_row("SELECT q.state, a.request, a.task_id, a.expires FROM task_queue q JOIN tool_approvals a ON a.id=q.wait_key WHERE q.task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    let state: (String, String, String, i64) = db.query_row("SELECT q.state, a.request, a.task_id, a.expires FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key JOIN tool_approvals a ON a.id=p.approval_id WHERE q.task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
     assert_eq!(
         state,
         (

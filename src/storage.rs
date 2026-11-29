@@ -177,6 +177,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 24 {
         expected.execute_batch(BUDGET_AUDIT_SCHEMA)?;
     }
+    if version >= 25 {
+        expected.execute_batch("ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT;")?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -450,7 +453,7 @@ impl SqliteStore {
                 |r| r.get::<_, bool>(0),
             )?
         {
-            let approved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires JOIN agent_runtime r ON r.task_id=q.task_id AND r.revision=q.revision WHERE q.task_id=?1 AND q.state='queued' AND p.status='approved' AND a.consumed=0 AND a.expires>CAST(strftime('%s','now') AS INTEGER) AND r.pending=0 AND r.terminal=0 AND r.closed=0)", [task], |r| r.get(0))?;
+            let approved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires JOIN agent_runtime r ON r.task_id=q.task_id AND r.revision=q.revision WHERE q.task_id=?1 AND q.state='queued' AND p.status='approved' AND a.consumed=0 AND a.expires>CAST(strftime('%s','now') AS INTEGER) AND r.pending=0 AND r.terminal=0 AND r.closed=0)", [task], |r| r.get(0))?;
             if !approved || !budget_within_limit(&tx)? {
                 return Ok(None);
             }
@@ -467,7 +470,7 @@ impl SqliteStore {
                 return Ok(None);
             }
         }
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = task_queue.wait_key AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=f.wait_key AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
+        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=f.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=f.wait_key) ELSE f.wait_key END AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
         if changed == 1 {
             tx.execute(
                 "UPDATE task_queue SET state = 'running', claim_generation = claim_generation + 1, claim_token = randomblob(32), claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
@@ -583,7 +586,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=24).contains(&version) {
+        if !(0..=25).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -684,6 +687,11 @@ impl SqliteStore {
         if version < 24 {
             tx.execute_batch(BUDGET_AUDIT_SCHEMA)?;
             tx.pragma_update(None, "user_version", 24)?;
+        }
+        if version < 25 {
+            tx.execute_batch(
+                "ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT; PRAGMA user_version = 25;",
+            )?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -831,7 +839,7 @@ impl SqliteStore {
         contract: &crate::tool_policy::TaskContract,
         owner_binding: &[u8; 32],
         claim: &WorkerClaim,
-    ) -> Result<Option<crate::tool_policy::ToolRequest>, StorageError> {
+    ) -> Result<Option<(crate::tool_policy::ToolRequest, String)>, StorageError> {
         use crate::tool_policy::Scope;
         let expires = i64::try_from(
             contract
@@ -865,13 +873,10 @@ impl SqliteStore {
         if key.as_deref() != Some(id) {
             return Err(StorageError::OperationFailed);
         }
-        let saved_contract: Option<String> = tx.query_row("SELECT p.contract FROM tool_proposals p JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=?1 AND p.task_id=?2 AND p.revision=?3 AND p.request=?4 AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0", params![id, task, revision, request], |row| row.get(0)).optional()?;
-        let mut saved: serde_json::Value = serde_json::from_str(
-            saved_contract
-                .as_deref()
-                .ok_or(StorageError::OperationFailed)?,
-        )
-        .map_err(|_| StorageError::OperationFailed)?;
+        let saved_contract: Option<(String, String)> = tx.query_row("SELECT p.contract, p.approval_id FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=?1 AND p.task_id=?2 AND p.revision=?3 AND p.request=?4 AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0", params![id, task, revision, request], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let (saved_contract, approval_id) = saved_contract.ok_or(StorageError::OperationFailed)?;
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&saved_contract).map_err(|_| StorageError::OperationFailed)?;
         let digest: [u8; 32] = serde_json::from_value(
             saved
                 .as_object_mut()
@@ -889,7 +894,7 @@ impl SqliteStore {
         }
         if tx.execute("UPDATE agent_runtime SET pending=1 WHERE task_id=?1 AND revision=?2 AND pending=0 AND terminal=0 AND closed=0", params![task, revision])? != 1 { return Err(StorageError::OperationFailed); }
         tx.commit()?;
-        Ok(Some(parsed))
+        Ok(Some((parsed, approval_id)))
     }
 
     /// Returns the exact stored content for owner inspection, including expired proposals.
@@ -924,7 +929,8 @@ impl SqliteStore {
                 [&proposal.task],
                 |r| r.get(0),
             )?;
-            if parked && (tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT id, task_id, revision, request, expires FROM tool_proposals WHERE id=?1 AND status='approved' AND expires > CAST(strftime('%s','now') AS INTEGER)", [&proposal.id])? != 1
+            if parked && (tx.execute("UPDATE tool_proposals SET approval_id=lower(hex(randomblob(32))) WHERE id=?1 AND status='approved' AND approval_id IS NULL", [&proposal.id])? != 1
+                || tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT approval_id, task_id, revision, request, expires FROM tool_proposals WHERE id=?1 AND approval_id != id AND status='approved' AND expires > CAST(strftime('%s','now') AS INTEGER)", [&proposal.id])? != 1
                 || tx.execute("UPDATE task_queue SET state='queued' WHERE task_id=?1 AND revision=?2 AND state='waiting_approval' AND wait_key=?3 AND wait_request=?4 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", params![proposal.task, proposal.revision, proposal.id, proposal.request])? != 1)
             {
                 return Err(StorageError::OperationFailed);
@@ -1271,7 +1277,7 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= contract_expires {
             return Ok(Some(false));
         }
-        let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1)", params![id, task, revision, request, now])?;
+        let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1) AND NOT EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id=?2 AND p.request=?4 AND (p.approval_id IS NOT ?1 OR p.status != 'approved' OR p.task_id != ?2 OR p.revision != ?3 OR p.expires <= ?5))", params![id, task, revision, request, now])?;
         if changed != 1 {
             return Ok(Some(false));
         }
