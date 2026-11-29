@@ -330,7 +330,7 @@ fn version_22_attribution_survives_proposal_migration() {
     store.reserve_tokens(100, 15).unwrap().unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("UPDATE inference_budget SET task_id='task', revision=2; DROP TABLE budget_audit; DROP TABLE tool_proposals; PRAGMA user_version=22;").unwrap();
+    db.execute_batch("ALTER TABLE agent_runtime DROP COLUMN resource; UPDATE inference_budget SET task_id='task', revision=2; DROP TABLE budget_audit; DROP TABLE tool_proposals; PRAGMA user_version=22;").unwrap();
     drop(db);
     drop(SqliteStore::open(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -345,7 +345,7 @@ fn version_22_attribution_survives_proposal_migration() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 25);
+    assert_eq!(version, 26);
     drop(db);
     fs::remove_dir_all(root).unwrap();
 }
@@ -359,7 +359,7 @@ fn alternate_version_22_proposal_schema_is_rejected_without_mutation() {
     store.reserve_tokens(100, 15).unwrap().unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=22;").unwrap();
+    db.execute_batch("ALTER TABLE agent_runtime DROP COLUMN resource; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=22;").unwrap();
     drop(db);
     assert!(matches!(
         SqliteStore::open(&root),
@@ -388,7 +388,7 @@ fn version_21_budget_rows_remain_unattributed_after_migration() {
     store.reserve_tokens(100, 15).unwrap().unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=21;").unwrap();
+    db.execute_batch("ALTER TABLE agent_runtime DROP COLUMN resource; DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=21;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.reserve_tokens(100, 1).unwrap().is_none());

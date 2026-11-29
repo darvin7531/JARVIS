@@ -2,7 +2,7 @@ use jarvis::storage::{SqliteStore, Task};
 use rusqlite::Connection;
 
 fn restore_v19_schema(db: &Connection) {
-    db.execute_batch("DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id;").unwrap();
+    db.execute_batch("ALTER TABLE agent_runtime DROP COLUMN resource; DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id;").unwrap();
     db.execute_batch("CREATE TEMP TABLE sq AS SELECT * FROM task_queue; CREATE TEMP TABLE sl AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT); ALTER TABLE task_queue ADD COLUMN claim_budget_id INTEGER; ALTER TABLE task_queue ADD COLUMN deadline INTEGER; ALTER TABLE task_queue ADD COLUMN foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)); ALTER TABLE task_queue ADD COLUMN retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100); ALTER TABLE task_queue ADD COLUMN claim_generation INTEGER NOT NULL DEFAULT 0; ALTER TABLE task_queue ADD COLUMN claim_token BLOB; INSERT INTO task_queue SELECT * FROM sq; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM sl; DROP TABLE sq; DROP TABLE sl;").unwrap();
 }
 
@@ -349,7 +349,7 @@ fn migration_preserves_existing_queue_and_locks() {
         .unwrap();
     drop(store);
     let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; DROP TABLE task_capacity; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running')), resource TEXT NOT NULL CHECK(length(resource) > 0)); CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_queue VALUES ('old','running','res'); INSERT INTO task_resource_locks VALUES ('res','old'); PRAGMA user_version=15;").unwrap();
+    db.execute_batch("ALTER TABLE agent_runtime DROP COLUMN resource; DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; DROP TABLE task_capacity; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running')), resource TEXT NOT NULL CHECK(length(resource) > 0)); CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_queue VALUES ('old','running','res'); INSERT INTO task_resource_locks VALUES ('res','old'); PRAGMA user_version=15;").unwrap();
     drop(db);
     drop(SqliteStore::open(&dir).unwrap());
     drop(SqliteStore::open(&dir).unwrap());
@@ -371,6 +371,65 @@ fn migration_preserves_existing_queue_and_locks() {
     assert_eq!(row, ("running".into(), "res".into()));
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn runtime_attribution_migration_and_overlap_fail_closed_after_restart() {
+    for (index, mutation) in [
+        "ALTER TABLE agent_runtime DROP COLUMN resource; PRAGMA user_version=25;",
+        "UPDATE agent_runtime SET resource='mock/b' WHERE task_id='uncertain';",
+        "UPDATE task_queue SET resource='mock/c' WHERE task_id='uncertain'; UPDATE task_resource_locks SET resource='mock/c' WHERE task_id='uncertain';",
+        "DELETE FROM task_resource_locks WHERE task_id='uncertain';",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-runtime-attribution-{}-{index}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SqliteStore::create(&dir).unwrap();
+        for (id, resource) in [("uncertain", "mock/a"), ("independent", "mock/b")] {
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: id.into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.enqueue_task(id, resource).unwrap();
+        }
+        store.set_task_capacity(2).unwrap();
+        let claim = store.claim_task_identity("uncertain").unwrap().unwrap();
+        let independent = store.claim_task_identity("independent").unwrap().unwrap();
+        assert!(store
+            .agent_step_with_claim("uncertain", 1, 2, 2, Some(&claim))
+            .unwrap());
+        drop(store);
+        let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch(mutation).unwrap();
+        drop(db);
+        let mut store = SqliteStore::open(&dir).unwrap();
+        assert!(!store.recover_task("uncertain").unwrap());
+        assert!(!store.recover_task("independent").unwrap());
+        assert!(store
+            .worker_claim_matches("independent", 1, "mock/b", &independent)
+            .unwrap());
+        drop(store);
+        if index == 0 {
+            let db = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+            let resource: Option<String> = db
+                .query_row("SELECT resource FROM agent_runtime", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(resource, None);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
