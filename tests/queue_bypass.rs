@@ -77,6 +77,77 @@ fn direct_broker_cannot_use_another_workers_claim() {
 }
 
 #[test]
+fn independent_broker_progresses_after_failed_inference_settlement() {
+    let path =
+        std::env::temp_dir().join(format!("jarvis-inference-isolation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut store = SqliteStore::create(&path).unwrap();
+    for (id, resource) in [
+        ("uncertain", "mock/a"),
+        ("independent", "mock/b"),
+        ("same", "mock/a"),
+    ] {
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task(id, resource).unwrap();
+    }
+    store.set_task_capacity(2).unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    assert!(store.claim_task("uncertain").unwrap());
+    let reservation = store
+        .reserve_tokens_for_task(100, 10, Some(("uncertain", 1)))
+        .unwrap()
+        .unwrap();
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(store.settle_tokens(reservation, 50).is_err());
+    db.execute_batch("ROLLBACK").unwrap();
+    assert!(store
+        .reserve_tokens_for_task(100, 10, Some(("independent", 1)))
+        .unwrap()
+        .is_none());
+    assert!(!store.claim_task("same").unwrap());
+    let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"write", "action":"write", "resource":"mock/b", "data_class":"public", "arguments":{"text":"changed"}})).unwrap();
+    let expires = SystemTime::now() + Duration::from_secs(600);
+    store
+        .issue_tool_approval("approval", "independent", 1, &request, expires)
+        .unwrap();
+    let claim = store
+        .claim_task_identity("independent")
+        .unwrap()
+        .expect("independent claim");
+    let contract = TaskContract {
+        scopes: vec![Scope::Write],
+        tool: "write".into(),
+        action: "write".into(),
+        resource: "mock/b".into(),
+        denied_resources: vec![],
+        data_class: DataClass::Public,
+        permitted_text: "changed".into(),
+        expires_at: expires,
+    };
+    let mut broker =
+        Broker::with_approval(contract, store, "approval".into(), "independent".into(), 1)
+            .with_claim(claim);
+    assert_eq!(broker.call(&request).unwrap(), "changed");
+    assert!(broker.call(&request).is_err());
+    drop(broker);
+    let state: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/b'), (SELECT pending FROM inference_budget WHERE id=?1), (SELECT count(*) FROM tool_executions)", [reservation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, ("changed".into(), 1, 1));
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
 fn direct_agent_cannot_use_reclaimed_workers_claim() {
     let path =
         std::env::temp_dir().join(format!("jarvis-queue-agent-bypass-{}", std::process::id()));
