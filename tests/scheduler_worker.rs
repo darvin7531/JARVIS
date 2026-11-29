@@ -67,6 +67,16 @@ fn worker_rejects_changed_owner_context_after_approval() {
 }
 
 #[test]
+fn worker_rejects_changed_contract_after_approval() {
+    run_worker("changed_contract");
+}
+
+#[test]
+fn worker_rejects_changed_revision_after_approval() {
+    run_worker("changed_revision");
+}
+
+#[test]
 fn worker_does_not_resume_denied_proposal() {
     run_worker("deny");
 }
@@ -132,7 +142,17 @@ fn run_worker(case: &str) {
     };
     if !matches!(
         case,
-        "park" | "resume" | "resume_disjoint" | "changed_owner" | "deny" | "out_of_scope"
+        "success"
+            | "isolation"
+            | "daemon"
+            | "park"
+            | "resume"
+            | "resume_disjoint"
+            | "changed_owner"
+            | "changed_contract"
+            | "changed_revision"
+            | "deny"
+            | "out_of_scope"
     ) {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
@@ -299,7 +319,7 @@ fn run_worker(case: &str) {
                     |r| r.get(0),
                 )
                 .unwrap();
-            if state == "closed" {
+            if state == "waiting_approval" {
                 break;
             }
             assert!(
@@ -332,12 +352,27 @@ fn run_worker(case: &str) {
         let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE id='write' AND status='pending'), (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
         assert_eq!(state, ("waiting_approval".into(), 1, 0, 0, 0));
         drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
+        let proposal = store.tool_proposal("write").unwrap().unwrap();
+        assert_eq!(proposal.revision, 1);
+        assert!(proposal.contract.contains("owner_binding_v1"));
+        assert!(store.decide_tool_proposal(&proposal, true).is_err());
+        drop(store);
         std::fs::remove_dir_all(root).unwrap();
         return;
     }
     if matches!(
         case,
-        "park" | "resume" | "resume_disjoint" | "changed_owner" | "deny"
+        "success"
+            | "isolation"
+            | "daemon"
+            | "park"
+            | "resume"
+            | "resume_disjoint"
+            | "changed_owner"
+            | "changed_contract"
+            | "changed_revision"
+            | "deny"
     ) {
         assert!(
             output.status.success(),
@@ -346,7 +381,10 @@ fn run_worker(case: &str) {
         );
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE status='pending'), (SELECT count(*) FROM tool_executions) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
-        assert_eq!(state, ("waiting_approval".into(), 1, 0));
+        assert_eq!(
+            state,
+            ("waiting_approval".into(), 1, i64::from(case == "isolation"))
+        );
         let (saved, approvals, writes): (String, i64, i64) = db.query_row("SELECT request, (SELECT count(*) FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM mock_state) FROM tool_proposals WHERE id='write'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&saved).unwrap(),
@@ -431,6 +469,11 @@ fn run_worker(case: &str) {
                 changed["context"] = json!("changed objective");
                 std::fs::write(&owner_path, changed.to_string()).unwrap();
             }
+            if case == "changed_contract" {
+                let mut changed = owner.clone();
+                changed["permitted_text"] = json!("changed");
+                std::fs::write(&owner_path, changed.to_string()).unwrap();
+            }
             if case == "resume_disjoint" {
                 let mut store = SqliteStore::open(&root).unwrap();
                 store
@@ -482,7 +525,17 @@ fn run_worker(case: &str) {
                 .take()
                 .unwrap()
                 .write_all(
-                    if matches!(case, "resume" | "resume_disjoint" | "changed_owner") {
+                    if matches!(
+                        case,
+                        "success"
+                            | "isolation"
+                            | "daemon"
+                            | "resume"
+                            | "resume_disjoint"
+                            | "changed_owner"
+                            | "changed_contract"
+                            | "changed_revision"
+                    ) {
                         b"approve\n"
                     } else {
                         b"deny\n"
@@ -502,7 +555,15 @@ fn run_worker(case: &str) {
                 0
             );
             assert!(decision_daemon.wait().unwrap().success());
-            if case == "changed_owner" {
+            if case == "changed_revision" {
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                db.execute("UPDATE tasks SET version=2 WHERE id='task'", [])
+                    .unwrap();
+            }
+            if matches!(
+                case,
+                "changed_owner" | "changed_contract" | "changed_revision"
+            ) {
                 let _ = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["worker", "--once", "--config"])
                     .arg(&worker_path)
@@ -515,7 +576,10 @@ fn run_worker(case: &str) {
                 std::fs::remove_dir_all(root).unwrap();
                 return;
             }
-            if matches!(case, "resume" | "resume_disjoint") {
+            if matches!(
+                case,
+                "success" | "isolation" | "daemon" | "resume" | "resume_disjoint"
+            ) {
                 let socket = root.join("resume.sock");
                 for pass in 0..2 {
                     let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -567,10 +631,18 @@ fn run_worker(case: &str) {
             }
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-            if matches!(case, "resume" | "resume_disjoint") {
+            if matches!(
+                case,
+                "success" | "isolation" | "daemon" | "resume" | "resume_disjoint"
+            ) {
                 assert_eq!(
                     state,
-                    ("closed".into(), 2, if case == "resume" { 1 } else { 2 }, 1)
+                    (
+                        "closed".into(),
+                        if case == "isolation" { 3 } else { 2 },
+                        if case == "resume_disjoint" { 2 } else { 1 },
+                        1
+                    )
                 );
                 if case == "resume_disjoint" {
                     let pending: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM inference_budget WHERE task_id='uncertain' AND pending=1), (SELECT count(*) FROM task_resource_locks WHERE task_id='uncertain')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();

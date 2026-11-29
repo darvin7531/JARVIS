@@ -1137,9 +1137,6 @@ mod tests {
             arguments: json!({"text":text}),
         };
         store
-            .issue_tool_approval("write", "task", 1, &request("write", "after"), expires)
-            .unwrap();
-        store
             .issue_tool_approval("read", "task", 1, &request("read", ""), expires)
             .unwrap();
         store.enqueue_task("task", "mock/item").unwrap();
@@ -1188,6 +1185,15 @@ mod tests {
         drop(db);
         assert_eq!(
             run_owner_with_claim(owner_path.as_os_str(), proposal_path.as_os_str(), &current),
+            Ok(())
+        );
+        let mut store = SqliteStore::open(&path).unwrap();
+        let proposal = store.tool_proposal("write").unwrap().unwrap();
+        store.decide_tool_proposal(&proposal, true).unwrap();
+        let resumed = store.claim_task_identity("task").unwrap().unwrap();
+        drop(store);
+        assert_eq!(
+            run_owner_with_claim(owner_path.as_os_str(), proposal_path.as_os_str(), &resumed),
             Ok(())
         );
         let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
