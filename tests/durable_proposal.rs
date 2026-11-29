@@ -78,7 +78,14 @@ fn v24_approved_parked_proposal_does_not_reuse_legacy_approval() {
     let legacy: (String, String, i64, String, i64, i64) = db.query_row("SELECT id, task_id, revision, request, expires, consumed FROM tool_approvals WHERE id='proposal'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
     assert_eq!(
         legacy,
-        ("proposal".into(), "task".into(), 1, proposal.request, expires, 0)
+        (
+            "proposal".into(),
+            "task".into(),
+            1,
+            proposal.request,
+            expires,
+            0
+        )
     );
     drop(db);
 
