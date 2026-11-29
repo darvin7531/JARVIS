@@ -52,6 +52,11 @@ fn worker_resumes_approved_proposal_after_restart_without_inference() {
 }
 
 #[test]
+fn worker_rejects_changed_owner_context_after_approval() {
+    run_worker("changed_context");
+}
+
+#[test]
 fn worker_does_not_resume_denied_proposal() {
     run_worker("deny");
 }
@@ -115,7 +120,10 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if !matches!(case, "park" | "resume" | "deny" | "out_of_scope") {
+    if !matches!(
+        case,
+        "park" | "resume" | "changed_context" | "deny" | "out_of_scope"
+    ) {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -309,7 +317,7 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
-    if matches!(case, "park" | "resume" | "deny") {
+    if matches!(case, "park" | "resume" | "changed_context" | "deny") {
         assert!(
             output.status.success(),
             "{}",
@@ -329,9 +337,25 @@ fn run_worker(case: &str) {
             let mut store = SqliteStore::open(&root).unwrap();
             let proposal = store.tool_proposal("write").unwrap().unwrap();
             store
-                .decide_tool_proposal(&proposal, case == "resume")
+                .decide_tool_proposal(&proposal, case != "deny")
                 .unwrap();
             drop(store);
+            if case == "changed_context" {
+                let mut changed = owner.clone();
+                changed["context"] = json!("different objective");
+                std::fs::write(&owner_path, changed.to_string()).unwrap();
+                let _ = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["worker", "--once", "--config"])
+                    .arg(&worker_path)
+                    .output()
+                    .unwrap();
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                let writes: i64 = db
+                    .query_row("SELECT count(*) FROM mock_state", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(writes, 0, "changed owner context must not execute");
+                return;
+            }
             for _ in 0..2 {
                 let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["worker", "--once", "--config"])
