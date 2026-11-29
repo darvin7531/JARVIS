@@ -370,12 +370,14 @@ fn independent_open_runtimes(db: &Connection, task: &str) -> Result<bool, Storag
         if owner == task
             || Some(revision) != queued_revision
             || Some(revision) != current
-            || !resource.as_deref().is_some_and(flat_mock)
             || attributed != queued
-            || !attributed
-                .as_deref()
-                .is_some_and(|r| flat_mock(r) && Some(r) != resource.as_deref())
-            || (!parked && locked != attributed)
+            || attributed.is_none()
+            || (!parked
+                && (!resource.as_deref().is_some_and(flat_mock)
+                    || !attributed
+                        .as_deref()
+                        .is_some_and(|r| flat_mock(r) && Some(r) != resource.as_deref())
+                    || locked != attributed))
         {
             return Ok(false);
         }
