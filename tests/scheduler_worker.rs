@@ -52,6 +52,11 @@ fn worker_resumes_approved_proposal_after_restart_without_inference() {
 }
 
 #[test]
+fn worker_rejects_changed_owner_context_after_approval() {
+    run_worker("changed_owner");
+}
+
+#[test]
 fn worker_does_not_resume_denied_proposal() {
     run_worker("deny");
 }
@@ -87,7 +92,7 @@ fn run_worker(case: &str) {
             "approved"
         },
         case == "success" || case == "isolation" || case == "daemon",
-        "produce a JSON proposal",
+        "owner-context-sentinel-produce-a-JSON-proposal",
         "approved",
     );
     let root = std::env::temp_dir().join(format!(
@@ -115,7 +120,10 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if !matches!(case, "park" | "resume" | "deny" | "out_of_scope") {
+    if !matches!(
+        case,
+        "park" | "resume" | "changed_owner" | "deny" | "out_of_scope"
+    ) {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -309,7 +317,7 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
-    if matches!(case, "park" | "resume" | "deny") {
+    if matches!(case, "park" | "resume" | "changed_owner" | "deny") {
         assert!(
             output.status.success(),
             "{}",
@@ -325,6 +333,20 @@ fn run_worker(case: &str) {
         );
         assert_eq!((approvals, writes), (0, 0));
         drop(db);
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("jarvis.sqlite3")
+            {
+                let bytes = std::fs::read(path).unwrap();
+                assert!(!bytes
+                    .windows(objective.len())
+                    .any(|w| w == objective.as_bytes()));
+            }
+        }
         if case != "park" {
             {
                 let socket = root.join("resume.sock");
@@ -383,6 +405,11 @@ fn run_worker(case: &str) {
                 assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
                 assert!(daemon.wait().unwrap().success());
             }
+            if case == "changed_owner" {
+                let mut changed = owner.clone();
+                changed["context"] = json!("changed objective");
+                std::fs::write(&owner_path, changed.to_string()).unwrap();
+            }
             let socket = root.join("resume.sock");
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["daemon", "--config"])
@@ -412,7 +439,7 @@ fn run_worker(case: &str) {
                 .stdin
                 .take()
                 .unwrap()
-                .write_all(if case == "resume" {
+                .write_all(if matches!(case, "resume" | "changed_owner") {
                     b"approve\n"
                 } else {
                     b"deny\n"
@@ -431,6 +458,19 @@ fn run_worker(case: &str) {
                 0
             );
             assert!(decision_daemon.wait().unwrap().success());
+            if case == "changed_owner" {
+                let _ = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["worker", "--once", "--config"])
+                    .arg(&worker_path)
+                    .output()
+                    .unwrap();
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                let state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT consumed FROM tool_approvals WHERE id='write')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+                assert_eq!(state, (0, 0, 0));
+                drop(db);
+                std::fs::remove_dir_all(root).unwrap();
+                return;
+            }
             if case == "resume" {
                 let socket = root.join("resume.sock");
                 for pass in 0..2 {
