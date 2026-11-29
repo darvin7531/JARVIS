@@ -415,6 +415,14 @@ fn run_worker(case: &str) {
                 changed["context"] = json!("changed objective");
                 std::fs::write(&owner_path, changed.to_string()).unwrap();
             }
+            if case == "resume_disjoint" {
+                let mut store = SqliteStore::open(&root).unwrap();
+                store.create_task(&Task { id: "uncertain".into(), version: 1, title: "uncertain".into() }, "created", &[]).unwrap();
+                store.set_task_capacity(2).unwrap();
+                store.enqueue_task("uncertain", "mock/other").unwrap();
+                assert!(store.claim_task_identity("uncertain").unwrap().is_some());
+                assert!(store.reserve_tokens_for_task(4096, 10, Some(("uncertain", 1))).unwrap().is_some());
+            }
             let socket = root.join("resume.sock");
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["daemon", "--config"])
@@ -475,14 +483,6 @@ fn run_worker(case: &str) {
                 drop(db);
                 std::fs::remove_dir_all(root).unwrap();
                 return;
-            }
-            if case == "resume_disjoint" {
-                let mut store = SqliteStore::open(&root).unwrap();
-                store.create_task(&Task { id: "uncertain".into(), version: 1, title: "uncertain".into() }, "created", &[]).unwrap();
-                store.set_task_capacity(2).unwrap();
-                store.enqueue_task("uncertain", "mock/other").unwrap();
-                assert!(store.claim_task_identity("uncertain").unwrap().is_some());
-                assert!(store.reserve_tokens_for_task(4096, 10, Some(("uncertain", 1))).unwrap().is_some());
             }
             if matches!(case, "resume" | "resume_disjoint") {
                 let socket = root.join("resume.sock");
