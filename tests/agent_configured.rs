@@ -216,6 +216,14 @@ fn configured_proposals_require_complete_stream_and_exact_approval() {
             .output()
             .unwrap();
         server.join().unwrap();
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let attribution: (String, i64) = db
+            .query_row("SELECT task_id, revision FROM inference_budget", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(attribution, ("task".into(), 1));
+        drop(db);
         assert_eq!(
             output.status.success(),
             succeeds,

@@ -299,7 +299,8 @@ fn failed_settlement_blocks_later_requests_after_writer_unlocks() {
 #[test]
 fn unattributed_reservation_survives_restart_and_blocks_admission() {
     use jarvis::storage::SqliteStore;
-    let root = std::env::temp_dir().join(format!("jarvis-budget-attribution-{}", std::process::id()));
+    let root =
+        std::env::temp_dir().join(format!("jarvis-budget-attribution-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     let mut store = SqliteStore::create(&root).unwrap();
     store.reserve_tokens(100, 15).unwrap().unwrap();
@@ -308,10 +309,40 @@ fn unattributed_reservation_survives_restart_and_blocks_admission() {
     assert!(store.reserve_tokens(100, 1).unwrap().is_none());
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    let row: (Option<String>, Option<i64>, i64, i64) = db.query_row(
-        "SELECT task_id, revision, tokens, pending FROM inference_budget", [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    ).unwrap();
+    let row: (Option<String>, Option<i64>, i64, i64) = db
+        .query_row(
+            "SELECT task_id, revision, tokens, pending FROM inference_budget",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(row, (None, None, 15, 1));
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn version_21_budget_rows_remain_unattributed_after_migration() {
+    use jarvis::storage::SqliteStore;
+    let root = std::env::temp_dir().join(format!("jarvis-budget-v21-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.reserve_tokens(100, 15).unwrap().unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=21;").unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.reserve_tokens(100, 1).unwrap().is_none());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let row: (Option<String>, Option<i64>, i64, i64) = db
+        .query_row(
+            "SELECT task_id, revision, tokens, pending FROM inference_budget",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
     assert_eq!(row, (None, None, 15, 1));
     drop(db);
     fs::remove_dir_all(root).unwrap();
@@ -324,7 +355,7 @@ fn legacy_reservations_migrate_as_unresolved_without_losing_charges() {
     let _ = fs::remove_dir_all(&root);
     drop(SqliteStore::create(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE task_capacity; DROP TABLE task_resource_locks; DROP TABLE task_queue; DROP TABLE agent_runtime; DROP TABLE mock_state; DROP TABLE tool_executions; DROP TABLE tool_budget; DROP TABLE tool_approvals; ALTER TABLE inference_budget DROP COLUMN pending; INSERT INTO inference_budget (id, tokens) VALUES (1, 15), (2, 20); INSERT INTO inference_budget_limit VALUES (1, 100); PRAGMA user_version = 6;").unwrap();
+    db.execute_batch("DROP TABLE task_capacity; DROP TABLE task_resource_locks; DROP TABLE task_queue; DROP TABLE agent_runtime; DROP TABLE mock_state; DROP TABLE tool_executions; DROP TABLE tool_budget; DROP TABLE tool_approvals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; ALTER TABLE inference_budget DROP COLUMN pending; INSERT INTO inference_budget (id, tokens) VALUES (1, 15), (2, 20); INSERT INTO inference_budget_limit VALUES (1, 100); PRAGMA user_version = 6;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.reserve_tokens(100, 1).unwrap().is_none());

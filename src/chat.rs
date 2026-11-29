@@ -268,6 +268,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
         &cancelled,
         started,
         None,
+        None,
         &mut false,
         false,
         &mut |text| {
@@ -303,6 +304,7 @@ pub fn agent_inference(
     class: DataClass,
     cancelled: &Arc<AtomicBool>,
     expires: SystemTime,
+    task: (&str, i64),
 ) -> Result<String, (&'static str, bool)> {
     // T0 is reserved for the exact standalone ping, not agent prompts.
     let tier = match jarvis::inference::classify(objective) {
@@ -321,6 +323,7 @@ pub fn agent_inference(
         cancelled,
         Instant::now(),
         Some(expires),
+        Some(task),
         &mut dispatched,
         true,
         &mut |chunk| {
@@ -343,6 +346,7 @@ fn configured_inference(
     cancelled: &Arc<AtomicBool>,
     started: Instant,
     expires: Option<SystemTime>,
+    task: Option<(&str, i64)>,
     dispatched: &mut bool,
     json: bool,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
@@ -441,7 +445,7 @@ fn configured_inference(
         let mut store = jarvis::storage::SqliteStore::open(&budget.workspace)
             .map_err(|_| "budget_storage_failed")?;
         let id = store
-            .reserve_tokens(budget.limit_tokens, amount)
+            .reserve_tokens_for_task(budget.limit_tokens, amount, task)
             .map_err(|_| "budget_storage_failed")?
             .ok_or("budget_exceeded")?;
         (store, id)

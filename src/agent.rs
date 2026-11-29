@@ -444,6 +444,7 @@ fn run_owner_inner(
                 class,
                 &cancelled,
                 expires,
+                (&owner.task, owner.revision),
             ) {
                 Ok(output) => output,
                 Err((error, dispatched)) => {
@@ -886,9 +887,16 @@ fn observe(
         DataClass::Public => jarvis::inference::DataClass::Public,
         DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
     };
-    let output =
-        crate::chat::agent_inference(config, &prompt, &owner.context, class, cancelled, expires)
-            .map_err(|(error, _)| error)?;
+    let output = crate::chat::agent_inference(
+        config,
+        &prompt,
+        &owner.context,
+        class,
+        cancelled,
+        expires,
+        (&owner.task, owner.revision),
+    )
+    .map_err(|(error, _)| error)?;
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Claim {

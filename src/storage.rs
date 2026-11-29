@@ -165,6 +165,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 21 {
         expected.execute_batch(MIGRATE_QUEUE_CLOSED)?;
     }
+    if version >= 22 {
+        expected.execute_batch("ALTER TABLE inference_budget ADD COLUMN task_id TEXT; ALTER TABLE inference_budget ADD COLUMN revision INTEGER CHECK((task_id IS NULL AND revision IS NULL) OR (task_id IS NOT NULL AND length(task_id) > 0 AND revision IS NOT NULL AND revision >= 0));")?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -472,7 +475,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=21).contains(&version) {
+        if !(0..=22).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -562,6 +565,9 @@ impl SqliteStore {
         if version < 21 {
             tx.execute_batch(MIGRATE_QUEUE_CLOSED)?;
             tx.pragma_update(None, "user_version", 21)?;
+        }
+        if version < 22 {
+            tx.execute_batch("ALTER TABLE inference_budget ADD COLUMN task_id TEXT; ALTER TABLE inference_budget ADD COLUMN revision INTEGER CHECK((task_id IS NULL AND revision IS NULL) OR (task_id IS NOT NULL AND length(task_id) > 0 AND revision IS NOT NULL AND revision >= 0)); PRAGMA user_version = 22;")?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -934,6 +940,15 @@ impl SqliteStore {
 
     /// Atomically reserve a conservative token allowance across all processes.
     pub fn reserve_tokens(&mut self, limit: u64, amount: u64) -> Result<Option<i64>, StorageError> {
+        self.reserve_tokens_for_task(limit, amount, None)
+    }
+
+    pub fn reserve_tokens_for_task(
+        &mut self,
+        limit: u64,
+        amount: u64,
+        task: Option<(&str, i64)>,
+    ) -> Result<Option<i64>, StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
         let amount = i64::try_from(amount).map_err(|_| StorageError::OperationFailed)?;
         let tx = self
@@ -972,8 +987,8 @@ impl SqliteStore {
             return Ok(None);
         }
         tx.execute(
-            "INSERT INTO inference_budget (tokens) VALUES (?1)",
-            [amount],
+            "INSERT INTO inference_budget (tokens, task_id, revision) VALUES (?1, ?2, ?3)",
+            params![amount, task.map(|t| t.0), task.map(|t| t.1)],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
