@@ -7,6 +7,7 @@ use std::{
         fs::{MetadataExt, PermissionsExt},
         io::AsRawFd,
         net::{UnixListener, UnixStream},
+        process::CommandExt,
     },
     path::Path,
     process::{Command, Stdio},
@@ -290,7 +291,11 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             while !stopped.load(Ordering::Relaxed) {
                 let mut i = 0;
                 while i < children.len() {
-                    if children[i].try_wait().map_err(|_| "worker_failed")?.is_some() {
+                    if children[i]
+                        .try_wait()
+                        .map_err(|_| "worker_failed")?
+                        .is_some()
+                    {
                         children.swap_remove(i);
                     } else {
                         i += 1;
@@ -299,8 +304,23 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                 if Instant::now() >= next {
                     let capacity = store.task_capacity().map_err(|_| "agent_storage")?;
                     while children.len() < capacity && !stopped.load(Ordering::Relaxed) {
+                        let parent = std::process::id();
+                        let mut command =
+                            Command::new(std::env::current_exe().map_err(|_| "worker_failed")?);
+                        // A killed daemon cannot reap children; prevent orphaned workers.
+                        unsafe {
+                            command.pre_exec(move || {
+                                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                                    return Err(std::io::Error::last_os_error());
+                                }
+                                if libc::getppid() != parent as libc::pid_t {
+                                    return Err(std::io::Error::other("daemon exited"));
+                                }
+                                Ok(())
+                            });
+                        }
                         children.push(
-                            Command::new(std::env::current_exe().map_err(|_| "worker_failed")?)
+                            command
                                 .args(["worker", "--once", "--config"])
                                 .arg(&args[2])
                                 .stdin(Stdio::null())
