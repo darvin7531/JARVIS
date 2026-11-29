@@ -640,6 +640,11 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Whether the owner-selected approval identifier is already in use.
+    pub fn tool_approval_exists(&self, id: &str) -> Result<bool, StorageError> {
+        Ok(self.db.query_row("SELECT EXISTS(SELECT 1 FROM tool_approvals WHERE id=?1)", [id], |row| row.get(0))?)
+    }
+
     /// Atomically park a model proposal; this grants no execution authority.
     #[allow(clippy::too_many_arguments)]
     pub fn park_claimed_proposal(
@@ -690,6 +695,7 @@ impl SqliteStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if cancelled.load(Ordering::SeqCst)
             || !claim_authorized(&tx, task, revision, Some(claim))?
+            || tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_approvals WHERE id=?1)", [id], |row| row.get::<_, bool>(0))?
             || crate::tool_policy::validate_request(contract, request).is_err()
         {
             return Err(StorageError::OperationFailed);

@@ -47,6 +47,11 @@ fn worker_parks_model_proposal_for_owner() {
 }
 
 #[test]
+fn worker_rejects_out_of_scope_unapproved_proposal() {
+    run_worker("out_of_scope");
+}
+
+#[test]
 fn failed_worker_stays_locked_and_is_not_replayed() {
     run_worker("failure");
 }
@@ -66,7 +71,7 @@ fn run_worker(case: &str) {
     };
     let (reason, proposed, succeeds, objective, permitted) = (
         "stop",
-        if case == "failure" {
+        if case == "failure" || case == "out_of_scope" {
             "not-approved"
         } else {
             "approved"
@@ -100,7 +105,7 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if case != "park" {
+    if case != "park" && case != "out_of_scope" {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -299,6 +304,11 @@ fn run_worker(case: &str) {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE status='pending'), (SELECT count(*) FROM tool_executions) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(state, ("waiting_approval".into(), 1, 0));
+        let (saved, approvals, writes): (String, i64, i64) = db.query_row("SELECT request, (SELECT count(*) FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM mock_state) FROM tool_proposals WHERE id='write'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&saved).unwrap(), json!(request("write", proposed)));
+        assert_eq!((approvals, writes), (0, 0));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
         return;
     }
     assert_eq!(
@@ -332,6 +342,10 @@ fn run_worker(case: &str) {
         );
     }
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    if case == "out_of_scope" {
+        let state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_proposals), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM tool_approvals WHERE id='write')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(state, (0, 0, 0));
+    }
     if case == "failure" {
         let state: (i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, (0, 0));
