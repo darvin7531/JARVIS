@@ -257,10 +257,12 @@ fn run() -> Result<(), Error> {
             return Err(Error::InvalidArguments);
         }
         let path = args.next().ok_or(Error::InvalidArguments)?;
-        if args.next().is_some() {
-            return Err(Error::InvalidArguments);
-        }
-        return worker::run(&path).map_err(Error::Chat);
+        let supervised = match args.next() {
+            None => false,
+            Some(arg) if arg == "--supervised" && args.next().is_none() => true,
+            _ => return Err(Error::InvalidArguments),
+        };
+        return worker::run(&path, supervised).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();

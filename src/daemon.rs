@@ -288,18 +288,39 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|_| "socket_bind")?;
         listener.set_nonblocking(true).map_err(|_| "socket_bind")?;
-        let mut children: Vec<std::process::Child> = Vec::new();
+        let mut children: Vec<(
+            std::process::Child,
+            std::os::unix::net::UnixDatagram,
+            Option<jarvis::storage::WorkerClaim>,
+        )> = Vec::new();
         let mut next = Instant::now();
         let loop_result = (|| {
             while !stopped.load(Ordering::Relaxed) {
                 let mut i = 0;
                 while i < children.len() {
                     if children[i]
+                        .0
                         .try_wait()
                         .map_err(|_| "worker_failed")?
                         .is_some()
                     {
-                        let _ = children.swap_remove(i).wait();
+                        if children[i].2.is_none() {
+                            let mut message = [0; 65536];
+                            if let Ok(n) = children[i].1.recv(&mut message) {
+                                children[i].2 = serde_json::from_slice(&message[..n]).ok();
+                            }
+                        }
+                        if let Some(claim) = &children[i].2 {
+                            match store.recover_exited_worker(claim) {
+                                Err(jarvis::storage::StorageError::Busy) => {
+                                    i += 1;
+                                    continue;
+                                }
+                                Err(_) => return Err("agent_storage"),
+                                Ok(_) => {}
+                            }
+                        }
+                        children.swap_remove(i);
                     } else {
                         i += 1;
                     }
@@ -325,6 +346,13 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                     // ponytail: at most 16 starts per poll; raise if measured ramp-up is too slow.
                     let target = capacity.min(children.len() + queued.min(16));
                     while children.len() < target && !stopped.load(Ordering::Relaxed) {
+                        use std::os::fd::AsRawFd;
+                        let (receiver, sender) = std::os::unix::net::UnixDatagram::pair()
+                            .map_err(|_| "worker_failed")?;
+                        receiver
+                            .set_nonblocking(true)
+                            .map_err(|_| "worker_failed")?;
+                        let fd = sender.as_raw_fd();
                         let parent = std::process::id();
                         let mut command =
                             Command::new(std::env::current_exe().map_err(|_| "worker_failed")?);
@@ -337,19 +365,23 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                                 if libc::getppid() != parent as libc::pid_t {
                                     return Err(std::io::Error::other("daemon exited"));
                                 }
+                                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+                                    return Err(std::io::Error::last_os_error());
+                                }
                                 Ok(())
                             });
                         }
-                        children.push(
-                            command
-                                .args(["worker", "--once", "--config"])
-                                .arg(&args[2])
-                                .stdin(Stdio::null())
-                                .stdout(Stdio::null())
-                                .stderr(Stdio::null())
-                                .spawn()
-                                .map_err(|_| "worker_failed")?,
-                        );
+                        let child = command
+                            .args(["worker", "--once", "--config"])
+                            .arg(&args[2])
+                            .arg("--supervised")
+                            .env("JARVIS_CLAIM_FD", fd.to_string())
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .spawn()
+                            .map_err(|_| "worker_failed")?;
+                        children.push((child, receiver, None));
                     }
                     next = Instant::now() + Duration::from_millis(500);
                 }
@@ -368,13 +400,13 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             }
             Ok(())
         })();
-        for worker in &children {
+        for (worker, _, _) in &children {
             unsafe {
                 libc::kill(worker.id() as i32, libc::SIGTERM);
             }
         }
         let deadline = Instant::now() + Duration::from_secs(2);
-        for mut worker in children {
+        for (mut worker, _, _) in children {
             while matches!(worker.try_wait(), Ok(None)) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }

@@ -201,7 +201,7 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     Ok(())
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkerClaim {
     task: String,
     generation: i64,
@@ -544,9 +544,31 @@ impl SqliteStore {
     /// ponytail: any workspace inference since claim blocks retry; add per-task
     /// inference attribution before relaxing this conservative workspace-wide check.
     pub fn recover_task(&mut self, task: &str) -> Result<bool, StorageError> {
+        self.recover_task_inner(task, None)
+    }
+
+    /// Only call after reaping the exact worker that supplied this claim.
+    pub fn recover_exited_worker(&mut self, claim: &WorkerClaim) -> Result<bool, StorageError> {
+        self.recover_task_inner(&claim.task, Some(claim))
+    }
+
+    fn recover_task_inner(
+        &mut self,
+        task: &str,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(claim) = claim {
+            let matches: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_queue WHERE task_id=?1 AND claim_generation=?2 AND claim_token=?3 AND state='running')",
+                params![task, claim.generation, claim.token], |r| r.get(0),
+            )?;
+            if !matches {
+                return Ok(false);
+            }
+        }
         if !independent_tool_pending(&tx, task)? {
             return Ok(false);
         }
