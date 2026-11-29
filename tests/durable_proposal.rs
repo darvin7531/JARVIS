@@ -207,6 +207,120 @@ fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
 }
 
 #[test]
+fn parked_claim_isolated_from_unsettled_inference() {
+    use jarvis::tool_policy::Broker;
+    use std::sync::atomic::AtomicBool;
+
+    for case in ["different", "same", "legacy", "backup"] {
+        let dir =
+            std::env::temp_dir().join(format!("jarvis-park-cross-{}-{case}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SqliteStore::create(&dir).unwrap();
+        for id in ["parked", "uncertain"] {
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: id.into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+        }
+        store.set_task_capacity(2).unwrap();
+        store.initialize_tool_budget(1).unwrap();
+        store.enqueue_task("parked", "mock/item").unwrap();
+        let claim = store.claim_task_identity("parked").unwrap().unwrap();
+        assert!(store
+            .agent_step_with_claim("parked", 1, 2, 2, Some(&claim))
+            .unwrap());
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 120;
+        store
+            .park_claimed_proposal(
+                "proposal",
+                "parked",
+                1,
+                &request(),
+                &contract(),
+                expires,
+                &claim,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let other_resource = if case == "same" {
+            "mock/item"
+        } else {
+            "mock/other"
+        };
+        store.enqueue_task("uncertain", other_resource).unwrap();
+        assert!(store.claim_task_identity("uncertain").unwrap().is_some());
+        if case == "legacy" {
+            store.reserve_tokens(100, 10).unwrap().unwrap();
+        } else if case == "backup" {
+            let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+            db.execute(
+                "INSERT INTO inference_budget (id,tokens,pending) VALUES (-1,0,1)",
+                [],
+            )
+            .unwrap();
+        } else {
+            store
+                .reserve_tokens_for_task(100, 10, Some(("uncertain", 1)))
+                .unwrap()
+                .unwrap();
+        }
+        let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+        store.decide_tool_proposal(&proposal, true).unwrap();
+        drop(store);
+        let mut store = SqliteStore::open(&dir).unwrap();
+        assert!(
+            store.claim_inference_task("parked").unwrap().is_none(),
+            "{case}: no fresh inference"
+        );
+        assert!(
+            store
+                .reserve_tokens_for_task(100, 1, Some(("parked", 1)))
+                .unwrap()
+                .is_none(),
+            "{case}: no fresh reservation"
+        );
+        let claim = store.claim_task_identity("parked").unwrap();
+        if case == "different" {
+            let mut broker =
+                Broker::with_approval(contract(), store, "proposal".into(), "parked".into(), 1)
+                    .with_claim(claim.expect("independent parked claim"));
+            assert_eq!(broker.call(&request()).unwrap(), "hello");
+            assert!(broker.call(&request()).is_err());
+            drop(broker);
+        } else {
+            assert!(claim.is_none(), "{case} must fail closed");
+            drop(store);
+        }
+        let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+        let (value, consumed, used, executions, pending): (Option<String>, i64, i64, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/item'), (SELECT consumed FROM tool_approvals WHERE id='proposal'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE pending=1)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
+        if case == "different" {
+            assert_eq!(
+                (value, consumed, used, executions, pending),
+                (Some("hello".into()), 1, 1, 1, 1)
+            );
+        } else {
+            assert_eq!(
+                (value, consumed, used, executions, pending),
+                (None, 0, 0, 0, 1)
+            );
+        }
+        drop(db);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
     use std::sync::atomic::AtomicBool;
     let dir = std::env::temp_dir().join(format!("jarvis-claim-proposal-{}", std::process::id()));
