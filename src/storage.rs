@@ -710,6 +710,7 @@ impl SqliteStore {
         revision: i64,
         request: &crate::tool_policy::ToolRequest,
         contract: &crate::tool_policy::TaskContract,
+        owner_binding: &[u8; 32],
         expires: i64,
         claim: &WorkerClaim,
         cancelled: &std::sync::atomic::AtomicBool,
@@ -740,7 +741,7 @@ impl SqliteStore {
                 Scope::Write => "write",
             })
             .collect();
-        let contract_json = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": contract_expires}).to_string();
+        let contract_json = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": contract_expires, "owner_binding_v1": owner_binding}).to_string();
         let request_json =
             serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
         if request_json.len() > 65536 || contract_json.len() > 65536 {
@@ -782,6 +783,7 @@ impl SqliteStore {
         revision: i64,
         id: &str,
         contract: &crate::tool_policy::TaskContract,
+        owner_binding: &[u8; 32],
         claim: &WorkerClaim,
     ) -> Result<Option<crate::tool_policy::ToolRequest>, StorageError> {
         use crate::tool_policy::Scope;
@@ -817,7 +819,23 @@ impl SqliteStore {
         if key.as_deref() != Some(id) {
             return Err(StorageError::OperationFailed);
         }
-        let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=?1 AND p.task_id=?2 AND p.revision=?3 AND p.request=?4 AND p.contract=?5 AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0)", params![id, task, revision, request, expected], |row| row.get(0))?;
+        let saved_contract: Option<String> = tx.query_row("SELECT p.contract FROM tool_proposals p JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=?1 AND p.task_id=?2 AND p.revision=?3 AND p.request=?4 AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0", params![id, task, revision, request], |row| row.get(0)).optional()?;
+        let mut saved: serde_json::Value = serde_json::from_str(
+            saved_contract
+                .as_deref()
+                .ok_or(StorageError::OperationFailed)?,
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        let digest: [u8; 32] = serde_json::from_value(
+            saved
+                .as_object_mut()
+                .ok_or(StorageError::OperationFailed)?
+                .remove("owner_binding_v1")
+                .ok_or(StorageError::OperationFailed)?,
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        use subtle::ConstantTimeEq;
+        let valid = bool::from(digest.ct_eq(owner_binding)) && saved.to_string() == expected;
         let parsed: crate::tool_policy::ToolRequest =
             serde_json::from_str(&request).map_err(|_| StorageError::OperationFailed)?;
         if !valid || crate::tool_policy::validate_request(contract, &parsed).is_err() {

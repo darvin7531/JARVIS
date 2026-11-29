@@ -124,7 +124,10 @@ and broker policy approval. The daemon must be running; it reads and decides the
 proposal through its own store connection. This does not authenticate the operator.
 The store, terminal and stdin must be controlled by the trusted owner; UID or
 socket permissions cannot distinguish the owner from another same-UID process.
-Proposal data is plaintext; protect output and use non-secret data.
+Proposal data is plaintext; protect output and use non-secret data. The complete
+owner configuration is bound by a deterministic SHA-256 digest, not stored as
+configuration text. The digest is not encryption: low-entropy values may be guessed.
+Legacy parked proposals without this binding cannot resume and require reconciliation.
 
 ### Local daemon (Linux)
 

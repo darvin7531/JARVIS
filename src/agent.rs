@@ -287,7 +287,7 @@ fn approval_ready(
 
 // This file is trusted owner input, not model output. The owner must separately
 // provision the task, budget and exact one-shot approvals in the store.
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Owner {
     store: PathBuf,
@@ -309,7 +309,7 @@ struct Owner {
     max_failures: u32,
 }
 
-#[derive(Default, Deserialize, PartialEq, Eq)]
+#[derive(Default, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum Mode {
     Write,
@@ -320,6 +320,30 @@ enum Mode {
 
 fn one() -> u32 {
     1
+}
+
+fn owner_binding(owner: &Owner) -> Result<[u8; 32], &'static str> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"jarvis parked owner v1\0");
+    hash.update(serde_json::to_vec(owner).map_err(|_| "agent_input")?);
+    Ok(hash.finalize().into())
+}
+
+#[cfg(test)]
+#[test]
+fn owner_binding_canonicalizes_json_and_defaults() {
+    let input = r#"{"store":"db","task":"t","revision":1,"approval":"a","read_approval":"r","resource":"x","data_class":"public","permitted_text":"p","expected":"e","expires_unix":100,"context":"objective"}"#;
+    let a: Owner = serde_json::from_str(input).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(input).unwrap();
+    value["max_steps"] = serde_json::json!(1);
+    value["max_failures"] = serde_json::json!(1);
+    value["mode"] = serde_json::json!("read_only");
+    let b: Owner = serde_json::from_str(&serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    assert_eq!(owner_binding(&a).unwrap(), owner_binding(&b).unwrap());
+    value["context"] = serde_json::json!("other objective");
+    let c: Owner = serde_json::from_value(value).unwrap();
+    assert_ne!(owner_binding(&a).unwrap(), owner_binding(&c).unwrap());
 }
 
 #[derive(Deserialize)]
@@ -388,6 +412,7 @@ fn run_owner_inner(
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+    let owner_binding = owner_binding(&owner)?;
     if let Some(claim) = claim {
         let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         if !store
@@ -435,6 +460,7 @@ fn run_owner_inner(
                 owner.revision,
                 &owner.approval,
                 &contract,
+                &owner_binding,
                 claim,
             )
             .map_err(|_| "agent_storage")?
@@ -610,6 +636,7 @@ fn run_owner_inner(
                     owner.revision,
                     &proposal,
                     &contract,
+                    &owner_binding,
                     i64::try_from(owner.expires_unix).map_err(|_| "agent_expired")?,
                     claim,
                     &cancelled,

@@ -185,6 +185,7 @@ fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
                 1,
                 &request(),
                 &contract(),
+                &[0; 32],
                 expires,
                 &claim,
                 &AtomicBool::new(false),
@@ -248,6 +249,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
                 1,
                 &request(),
                 &contract(),
+                &[0; 32],
                 expires,
                 &claim,
                 &AtomicBool::new(false),
@@ -357,6 +359,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &bad,
             &contract(),
+            &[0; 32],
             expires,
             &claim,
             &cancelled
@@ -370,6 +373,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &request(),
             &contract(),
+            &[0; 32],
             expires,
             &claim,
             &cancelled
@@ -384,6 +388,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &request(),
             &contract(),
+            &[0; 32],
             expires,
             &claim,
             &cancelled,
@@ -417,6 +422,7 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
             1,
             &request(),
             &contract(),
+            &[0; 32],
             expires,
             &claim,
             &cancelled
@@ -464,10 +470,21 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
     );
     drop(db);
     let mut store = SqliteStore::open(&dir).unwrap();
-    assert!(
-        store.claim_task_identity("task").unwrap().is_some(),
-        "approved parked proposal must be reclaimable after restart"
-    );
+    let resumed_claim = store
+        .claim_task_identity("task")
+        .unwrap()
+        .expect("approved parked proposal must be reclaimable after restart");
+    assert!(store
+        .resume_claimed_proposal("task", 1, "proposal", &contract(), &[1; 32], &resumed_claim)
+        .is_err());
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute("UPDATE tool_proposals SET contract=json_remove(contract, '$.owner_binding_v1') WHERE id='proposal'", []).unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(store
+        .resume_claimed_proposal("task", 1, "proposal", &contract(), &[0; 32], &resumed_claim)
+        .is_err());
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
