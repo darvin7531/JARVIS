@@ -568,6 +568,7 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
     let mut store = SqliteStore::open(&dir).unwrap();
     assert!(!store.claim_task("expired").unwrap());
     assert!(!store.claim_task("background").unwrap());
+    assert!(store.claim_inference_task("background").unwrap().is_none());
     assert!(store.claim_task("foreground").unwrap());
     assert!(!store.claim_task("background").unwrap());
     assert!(store.recover_task("foreground").unwrap());

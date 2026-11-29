@@ -482,14 +482,11 @@ impl SqliteStore {
         self.claim_task_inner(task, true)
     }
 
-    fn claim_task_inner(
-        &mut self,
+    fn try_claim(
+        tx: &rusqlite::Transaction<'_>,
         task: &str,
         needs_inference: bool,
-    ) -> Result<Option<WorkerClaim>, StorageError> {
-        let tx = self
-            .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ) -> Result<bool, StorageError> {
         if needs_inference
             && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)",
@@ -498,8 +495,8 @@ impl SqliteStore {
             )?
         {
             let approved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires JOIN agent_runtime r ON r.task_id=q.task_id AND r.revision=q.revision WHERE q.task_id=?1 AND q.state='queued' AND p.status='approved' AND a.consumed=0 AND a.expires>CAST(strftime('%s','now') AS INTEGER) AND r.pending=0 AND r.terminal=0 AND r.closed=0)", [task], |r| r.get(0))?;
-            if !approved || !budget_within_limit(&tx)? {
-                return Ok(None);
+            if !approved || !budget_within_limit(tx)? {
+                return Ok(false);
             }
         }
         let resource: Option<String> = tx
@@ -510,18 +507,47 @@ impl SqliteStore {
             )
             .optional()?;
         if let Some(resource) = resource {
-            if !independent_pending(&tx, task, &resource)? {
-                return Ok(None);
+            if !independent_pending(tx, task, &resource)? {
+                return Ok(false);
             }
         }
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND (foreground=1 OR NOT EXISTS (SELECT 1 FROM task_queue f JOIN tasks t ON t.id=f.task_id WHERE f.state='queued' AND f.foreground=1 AND (f.deadline IS NULL OR f.deadline > CAST(strftime('%s','now') AS INTEGER)) AND f.revision=t.version AND ((f.wait_key IS NULL AND f.wait_request IS NULL) OR (f.wait_key IS NOT NULL AND f.wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=f.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=f.wait_key) ELSE f.wait_key END AND a.task_id=f.task_id AND a.revision=f.revision AND a.request=f.wait_request AND a.consumed=0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.resource=f.resource))) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", [task])?;
-        if changed == 1 {
+        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHE... [truncated]
+        Ok(changed == 1)
+    }
+
+    fn claim_task_inner(
+        &mut self,
+        task: &str,
+        needs_inference: bool,
+    ) -> Result<Option<WorkerClaim>, StorageError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let foreground: bool = tx.query_row("SELECT coalesce((SELECT foreground FROM task_queue WHERE task_id=?1), 0)", [task], |r| r.get(0))?;
+        if !foreground {
+            // ponytail: scan queued foreground claims under the write lock; index eligibility if queues grow.
+            let candidates: Vec<String> = {
+                let mut stmt = tx.prepare("SELECT task_id FROM task_queue WHERE state='queued' AND foreground=1")?;
+                let rows = stmt.query_map([], |r| r.get(0))?;
+                rows.collect::<Result<_, _>>()?
+            };
+            for candidate in candidates {
+                tx.execute_batch("SAVEPOINT foreground_probe")?;
+                let eligible = Self::try_claim(&tx, &candidate, needs_inference);
+                tx.execute_batch("ROLLBACK TO foreground_probe; RELEASE foreground_probe")?;
+                if eligible? {
+                    return Ok(None);
+                }
+            }
+        }
+        let changed = Self::try_claim(&tx, task, needs_inference)?;
+        if changed {
             tx.execute(
                 "UPDATE task_queue SET state = 'running', claim_generation = claim_generation + 1, claim_token = randomblob(32), claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
                 [task],
             )?;
         }
-        let claim = if changed == 1 {
+        let claim = if changed {
             let (generation, token) = tx.query_row(
                 "SELECT claim_generation, claim_token FROM task_queue WHERE task_id = ?1",
                 [task],

@@ -362,7 +362,17 @@ fn parked_claim_isolated_from_unsettled_inference() {
         let proposal = store.tool_proposal("proposal").unwrap().unwrap();
         store.decide_tool_proposal(&proposal, true).unwrap();
         if case == "different" {
-            store.create_task(&Task { id: "foreground".into(), version: 1, title: "foreground".into() }, "created", &[]).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "foreground".into(),
+                        version: 1,
+                        title: "foreground".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
             store.enqueue_task("foreground", "mock/foreground").unwrap();
             store.set_task_policy("foreground", None, true, 3).unwrap();
             assert!(store.claim_inference_task("foreground").unwrap().is_none());
