@@ -34,8 +34,6 @@ fn daemon_client_queue_survives_stop_and_restart() {
             &[],
         )
         .unwrap();
-    store.enqueue_task("waiting", "mock/other").unwrap();
-    store.queue_wait("waiting", 1, "ready", None).unwrap();
     drop(store);
     let socket = root.join("daemon.sock");
     let config = root.join("worker.json");
@@ -73,6 +71,10 @@ fn daemon_client_queue_survives_stop_and_restart() {
         }
         assert!(socket.exists());
         if pass == 0 {
+            assert!(client(&["enqueue", "waiting", "mock/other"]).status.success());
+            assert!(!client(&["wait", "waiting", "2", "ready"]).status.success());
+            assert!(client(&["wait", "waiting", "1", "ready"]).status.success());
+            assert!(!client(&["wait", "waiting", "1", "ready"]).status.success());
             for id in ["one", "two"] {
                 assert!(client(&["enqueue", id, "mock/item"]).status.success());
             }
