@@ -23,6 +23,8 @@ struct Request {
     command: String,
     task: String,
     resource: String,
+    #[serde(default)]
+    revision: Option<i64>,
 }
 
 fn exchange(stream: &mut UnixStream, request: &Request) -> Result<String, &'static str> {
@@ -69,6 +71,7 @@ fn proposal_request(
             command: command.into(),
             task: task.into(),
             resource: resource.into(),
+            revision: None,
         },
     )
 }
@@ -159,6 +162,24 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
                     .ok()
                     .flatten()
                     .and_then(|state| serde_json::to_string(&state).ok()),
+                "pause" | "resume" | "cancel" | "event" if !r.task.is_empty() => {
+                    r.revision.and_then(|revision| {
+                        let result = match r.command.as_str() {
+                            "pause" => store.queue_pause(&r.task, revision, &r.resource),
+                            "resume" if r.resource.is_empty() => {
+                                store.queue_resume(&r.task, revision)
+                            }
+                            "cancel" if r.resource.is_empty() => {
+                                store.queue_cancel(&r.task, revision)
+                            }
+                            "event" if !r.resource.is_empty() => {
+                                store.queue_signal(&r.task, revision, &r.resource)
+                            }
+                            _ => return None,
+                        };
+                        result.is_ok().then(|| "ok".into())
+                    })
+                }
                 "enqueue" => (!r.task.is_empty()
                     && !r.resource.is_empty()
                     && store.enqueue_task(&r.task, &r.resource).is_ok())
@@ -195,10 +216,26 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             return Err("socket_io");
         }
         let command = args[3].to_str().ok_or("invalid_arguments")?;
+        let revision = if matches!(command, "pause" | "resume" | "cancel" | "event") {
+            Some(
+                args.get(5)
+                    .and_then(|v| v.to_str())
+                    .ok_or("invalid_arguments")?
+                    .parse::<i64>()
+                    .map_err(|_| "invalid_arguments")?,
+            )
+        } else {
+            None
+        };
         let (task, resource) = match (command, args.len()) {
             ("ping", 4) => ("", ""),
             ("status", 4) => ("", ""),
             ("inspect", 5) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
+            ("resume" | "cancel", 6) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
+            ("pause" | "event", 7) => (
+                args[4].to_str().ok_or("invalid_arguments")?,
+                args[6].to_str().ok_or("invalid_arguments")?,
+            ),
             ("enqueue", 6) => (
                 args[4].to_str().ok_or("invalid_arguments")?,
                 args[5].to_str().ok_or("invalid_arguments")?,
@@ -211,6 +248,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                 command: command.into(),
                 task: task.into(),
                 resource: resource.into(),
+                revision,
             },
         )?;
         if matches!(command, "status" | "inspect") {

@@ -155,3 +155,11 @@ prevented; exclusive operation depends on the trusted operator.
 `jarvis client --socket PATH status` returns JSON pairs of queue state and count;
 `inspect TASK` returns a state and revision pair, without task content, checkpoint,
 or authorization material. These read-only commands do not authenticate the owner.
+
+Trusted operators can use `client --socket PATH pause TASK REVISION CHECKPOINT`,
+`resume TASK REVISION`, `cancel TASK REVISION`, and `event TASK REVISION KEY`.
+Pause applies only before dispatch; resume restores the prior wait or queue state.
+Cancel of a running task retains its claim for reconciliation and cannot undo an
+in-flight effect. Event requires the exact wait key and does not bypass approval
+checks. A socket failure can leave the result of a mutation unknown; inspect state
+before retrying. These commands do not authenticate the operator.
