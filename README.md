@@ -135,6 +135,15 @@ Proposal data is plaintext; protect output and use non-secret data. The complete
 owner configuration is bound by a deterministic SHA-256 digest, not stored as
 configuration text. The digest is not encryption: low-entropy values may be guessed.
 Legacy parked proposals without this binding cannot resume and require reconciliation.
+A version-24 already-approved parked proposal also cannot resume after migration to
+version 25: its new approval reference is unset, even if its old approval matches.
+There is no supported command to reapprove or close this case. Stop all clients and
+workers, preserve the workspace, and reconcile runtime, tool executions and inference
+usage against independent evidence as described above. Keep the old task quarantined;
+do not set the approval reference, reuse the legacy approval, or replay the old task.
+If the owner needs to continue, provision a separate workspace only after accounting
+for prior usage and effects, and create a new task and fresh approvals there. A new
+workspace has separate limits; it must not be used to evade the original budget.
 New proposals require task IDs of at most 1024 UTF-8 bytes; the existing request
 and contract limits remain 65536 bytes each. Socket messages are capped at 1 MiB.
 Older proposals with larger task IDs can exceed the transport cap and may require

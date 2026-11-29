@@ -51,8 +51,6 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
             .unwrap();
     }
     store.enqueue_task("task", "mock/item").unwrap();
-    store.enqueue_task("same", "mock/item").unwrap();
-    store.enqueue_task("other", "mock/other").unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute("INSERT INTO mock_state(resource, value, data_class) VALUES ('mock/item', 'seeded', 'public')", []).unwrap();
@@ -138,9 +136,13 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
         .map(|p| p.parse().unwrap())
         .collect();
     assert_eq!(pids.len(), 1);
-    // Kill the supervisor first so it cannot start a replacement worker.
-    daemon.0.kill().unwrap();
+    // Stop the supervisor before killing the active worker so it cannot replace it.
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) },
+        0
+    );
     assert_eq!(unsafe { libc::kill(pids[0], libc::SIGKILL) }, 0);
+    daemon.0.kill().unwrap();
     assert_eq!(
         stream.read(&mut bytes).unwrap(),
         0,
@@ -149,6 +151,10 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
     assert!(!daemon.0.wait().unwrap().success());
     drop(daemon);
     drop(stream);
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.enqueue_task("same", "mock/item").unwrap();
+    store.enqueue_task("other", "mock/other").unwrap();
+    drop(store);
     let socket = root.join("restart.sock");
     let mut restarted = launch(&socket);
     let until = Instant::now() + Duration::from_secs(10);

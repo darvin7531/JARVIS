@@ -342,7 +342,12 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                 }
                 match listener.accept() {
                     Ok((stream, _)) => serve(stream, &mut store),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                        ) =>
+                    {
                         std::thread::sleep(Duration::from_millis(20))
                     }
                     Err(_) => return Err("socket_io"),
