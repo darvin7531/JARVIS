@@ -50,7 +50,13 @@ fn daemon_client_queue_survives_stop_and_restart() {
             .arg(&socket)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(std::fs::OpenOptions::new().create(true).append(true).open(root.join("daemon.log")).unwrap()))
+            .stderr(Stdio::from(
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(root.join("daemon.log"))
+                    .unwrap(),
+            ))
             .spawn()
             .unwrap()
     };
@@ -130,7 +136,14 @@ fn daemon_client_queue_survives_stop_and_restart() {
             sender.join().unwrap();
         } else {
             let resumed = client(&["resume", "one", "1"]);
-            assert!(resumed.status.success(), "resume failed: status={:?}, stdout={}, stderr={}, daemon={}", resumed.status, String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&resumed.stderr), std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default());
+            assert!(
+                resumed.status.success(),
+                "resume failed: status={:?}, stdout={}, stderr={}, daemon={}",
+                resumed.status,
+                String::from_utf8_lossy(&resumed.stdout),
+                String::from_utf8_lossy(&resumed.stderr),
+                std::fs::read_to_string(root.join("daemon.log")).unwrap_or_default()
+            );
             assert!(client(&["resume", "waiting", "1"]).status.success());
             assert!(!client(&["event", "waiting", "1", "wrong"]).status.success());
             assert!(client(&["event", "waiting", "1", "ready"]).status.success());
