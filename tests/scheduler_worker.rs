@@ -327,6 +327,26 @@ fn run_worker(case: &str) {
         drop(db);
         if case != "park" {
             if case == "resume" {
+                let socket = root.join("resume.sock");
+                let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["daemon", "--config"])
+                    .arg(&worker_path)
+                    .arg("--socket")
+                    .arg(&socket)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                while !socket.exists() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert!(socket.exists());
+                std::thread::sleep(Duration::from_millis(700));
+                assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
+                assert!(daemon.wait().unwrap().success());
+                assert!(!socket.exists());
                 use std::io::BufRead;
                 let mut stale = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["agent", "proposal", "--store"])
