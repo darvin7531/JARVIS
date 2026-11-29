@@ -127,6 +127,84 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
 }
 
 #[test]
+fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
+    use std::sync::atomic::AtomicBool;
+    let cases = [
+        "UPDATE tool_proposals SET status='denied'",
+        "UPDATE tool_proposals SET request='{}'",
+        "UPDATE tool_proposals SET expires=1",
+        "UPDATE tool_approvals SET expires=1",
+        "UPDATE tool_approvals SET consumed=1",
+        "UPDATE tool_approvals SET request='{}'",
+        "UPDATE task_queue SET wait_request='{}'",
+        "UPDATE task_queue SET deadline=1",
+        "UPDATE tasks SET version=2",
+        "UPDATE agent_runtime SET revision=2",
+        "UPDATE agent_runtime SET pending=1",
+        "UPDATE agent_runtime SET terminal=1",
+        "UPDATE agent_runtime SET closed=1",
+        "INSERT INTO tool_executions VALUES ('proposal', 1)",
+        "INSERT INTO tool_executions VALUES ('proposal', 0)",
+        "INSERT INTO inference_budget (tokens,pending) VALUES (1,1)",
+        "INSERT INTO inference_budget (tokens,pending) VALUES (1,0)",
+    ];
+    for (index, mutation) in cases.iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-park-negative-{}-{index}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SqliteStore::create(&dir).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        assert!(store
+            .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+            .unwrap());
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 120;
+        store
+            .park_claimed_proposal(
+                "proposal",
+                "task",
+                1,
+                &request(),
+                &contract(),
+                expires,
+                &claim,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+        store.decide_tool_proposal(&proposal, true).unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+        db.execute(mutation, []).unwrap();
+        drop(db);
+        let mut store = SqliteStore::open(&dir).unwrap();
+        assert!(
+            !store.claim_task("task").unwrap(),
+            "unsafe claim admitted: {mutation}"
+        );
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
     use std::sync::atomic::AtomicBool;
     let dir = std::env::temp_dir().join(format!("jarvis-claim-proposal-{}", std::process::id()));
