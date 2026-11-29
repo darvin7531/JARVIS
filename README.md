@@ -151,3 +151,7 @@ uncertain and must be reconciled before recovery, never replayed automatically.
 After a crash, inspect and remove the stale socket only after confirming no
 daemon is running. SQLite access through other existing CLI commands is not
 prevented; exclusive operation depends on the trusted operator.
+
+`jarvis client --socket PATH status` returns JSON pairs of queue state and count;
+`inspect TASK` returns a state and revision pair, without task content, checkpoint,
+or authorization material. These read-only commands do not authenticate the owner.
