@@ -385,10 +385,15 @@ fn run_worker(case: &str) {
             }
             let socket = root.join("resume.sock");
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-                .args(["daemon", "--config"]).arg(&worker_path)
-                .arg("--socket").arg(&socket)
-                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()).spawn().unwrap();
+                .args(["daemon", "--config"])
+                .arg(&worker_path)
+                .arg("--socket")
+                .arg(&socket)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
             let until = std::time::Instant::now() + Duration::from_secs(10);
             while !socket.exists() && std::time::Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(20));
@@ -421,7 +426,10 @@ fn run_worker(case: &str) {
             );
             let shown = String::from_utf8(result.stdout).unwrap();
             assert!(shown.contains("mock/item") && shown.contains("approved"));
-            assert_eq!(unsafe { libc::kill(decision_daemon.id() as i32, libc::SIGTERM) }, 0);
+            assert_eq!(
+                unsafe { libc::kill(decision_daemon.id() as i32, libc::SIGTERM) },
+                0
+            );
             assert!(decision_daemon.wait().unwrap().success());
             if case == "resume" {
                 let socket = root.join("resume.sock");

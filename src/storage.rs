@@ -207,7 +207,7 @@ pub enum AgentResult {
     Unverified,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ToolProposal {
     pub id: String,
     pub task: String,

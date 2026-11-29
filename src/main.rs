@@ -92,10 +92,10 @@ fn run() -> Result<(), Error> {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
         if mode == "proposal" {
-            if args.next().is_none_or(|arg| arg != "--store") {
+            if args.next().is_none_or(|arg| arg != "--socket") {
                 return Err(Error::InvalidArguments);
             }
-            let store = args.next().ok_or(Error::InvalidArguments)?;
+            let socket = args.next().ok_or(Error::InvalidArguments)?;
             if args.next().is_none_or(|arg| arg != "--id") {
                 return Err(Error::InvalidArguments);
             }
@@ -103,7 +103,7 @@ fn run() -> Result<(), Error> {
             if args.next().is_some() {
                 return Err(Error::InvalidArguments);
             }
-            return agent::decide_proposal(&store, id.to_str().ok_or(Error::InvalidArguments)?)
+            return agent::decide_proposal(&socket, id.to_str().ok_or(Error::InvalidArguments)?)
                 .map_err(Error::Chat);
         }
         if mode == "reconcile" {
