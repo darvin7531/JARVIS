@@ -23,7 +23,17 @@ fn daemon_client_queue_survives_stop_and_restart() {
             )
             .unwrap();
     }
-    store.create_task(&Task { id: "waiting".into(), version: 1, title: "waiting".into() }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "waiting".into(),
+                version: 1,
+                title: "waiting".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     store.enqueue_task("waiting", "mock/other").unwrap();
     store.queue_wait("waiting", 1, "ready", None).unwrap();
     drop(store);
@@ -72,19 +82,33 @@ fn daemon_client_queue_survives_stop_and_restart() {
         assert!(status.status.success());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
-            if pass == 0 { serde_json::json!([["queued", 2], ["waiting_event", 1]]) } else { serde_json::json!([["cancelled", 1], ["paused", 2]]) }
+            if pass == 0 {
+                serde_json::json!([["queued", 2], ["waiting_event", 1]])
+            } else {
+                serde_json::json!([["cancelled", 1], ["paused", 2]])
+            }
         );
         let inspect = client(&["inspect", "one"]);
         assert!(inspect.status.success());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&inspect.stdout).unwrap(),
-            if pass == 0 { serde_json::json!(["queued", 1]) } else { serde_json::json!(["paused", 1]) }
+            if pass == 0 {
+                serde_json::json!(["queued", 1])
+            } else {
+                serde_json::json!(["paused", 1])
+            }
         );
         assert!(!client(&["inspect", "missing"]).status.success());
         if pass == 0 {
-            assert!(!client(&["pause", "one", "2", "checkpoint"]).status.success());
-            assert!(client(&["pause", "one", "1", "checkpoint"]).status.success());
-            assert!(client(&["pause", "waiting", "1", "checkpoint"]).status.success());
+            assert!(!client(&["pause", "one", "2", "checkpoint"])
+                .status
+                .success());
+            assert!(client(&["pause", "one", "1", "checkpoint"])
+                .status
+                .success());
+            assert!(client(&["pause", "waiting", "1", "checkpoint"])
+                .status
+                .success());
             assert!(!client(&["event", "waiting", "1", "ready"]).status.success());
             assert!(client(&["cancel", "two", "1"]).status.success());
             assert!(!client(&["resume", "two", "1"]).status.success());
@@ -106,7 +130,13 @@ fn daemon_client_queue_survives_stop_and_restart() {
             assert!(!client(&["event", "waiting", "1", "wrong"]).status.success());
             assert!(client(&["event", "waiting", "1", "ready"]).status.success());
             assert!(!client(&["event", "waiting", "1", "ready"]).status.success());
-            assert_eq!(serde_json::from_slice::<serde_json::Value>(&client(&["inspect", "waiting"]).stdout).unwrap(), serde_json::json!(["queued", 1]));
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(
+                    &client(&["inspect", "waiting"]).stdout
+                )
+                .unwrap(),
+                serde_json::json!(["queued", 1])
+            );
         }
         assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
         let until = Instant::now() + Duration::from_secs(5);
