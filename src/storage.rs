@@ -810,7 +810,9 @@ impl SqliteStore {
             )?;
         }
         if version < 26 {
-            tx.execute_batch("ALTER TABLE agent_runtime ADD COLUMN resource TEXT; PRAGMA user_version = 26;")?;
+            tx.execute_batch(
+                "ALTER TABLE agent_runtime ADD COLUMN resource TEXT; PRAGMA user_version = 26;",
+            )?;
         }
         tx.commit()?;
         Ok(Self { db })
