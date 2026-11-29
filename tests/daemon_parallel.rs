@@ -12,6 +12,7 @@ use std::{
 struct Guard(Child);
 impl Drop for Guard {
     fn drop(&mut self) {
+        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL); }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -93,7 +94,11 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute("UPDATE task_queue SET state='paused' WHERE task_id IN ('b','extra')", []).unwrap();
     let socket = root.join("daemon.sock");
-    let mut daemon = Guard(command().args(["daemon","--config"]).arg(&worker).arg("--socket").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    use std::os::unix::process::CommandExt;
+    let mut daemon_command = command();
+    daemon_command.args(["daemon","--config"]).arg(&worker).arg("--socket").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    unsafe { daemon_command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
+    let mut daemon = Guard(daemon_command.spawn().unwrap());
     ready_rx.recv_timeout(Duration::from_secs(25)).unwrap();
     // The extra task can fill the other slot, so it must be held until B completes.
     db.execute("UPDATE task_queue SET state='paused' WHERE task_id='extra' AND state='queued'", []).unwrap();
@@ -101,9 +106,17 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     wait_until(|| db.query_row("SELECT state='closed' FROM task_queue WHERE task_id='b'", [], |r| r.get::<_,bool>(0)).unwrap());
     let evidence: (String,i64,i64,i64,i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/b'), (SELECT count(*) FROM tool_executions WHERE approval_id IN ('bwrite','bread') AND pending=0), (SELECT count(*) FROM inference_budget WHERE task_id='b'), (SELECT count(*) FROM task_queue WHERE task_id='a' AND state='running'), (SELECT count(*) FROM task_queue WHERE task_id='same' AND state='queued')",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(evidence, ("approved".into(),2,1,1,1));
+    let mut check = SqliteStore::open(&root).unwrap();
+    assert!(check.claim_task_identity("same").unwrap().is_none(), "same-resource claim bypassed the live lock");
+    drop(check);
+    let children = std::fs::read_to_string(format!("/proc/{}/task/{}/children", daemon.0.id(), daemon.0.id())).unwrap();
+    let children: Vec<u32> = children.split_whitespace().map(|p| p.parse().unwrap()).collect();
+    assert!(!children.is_empty(), "blocked provider worker not found");
+    assert!(children.len() <= 2, "daemon exceeded configured child capacity");
     assert_eq!(unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },0);
     wait_until(|| daemon.0.try_wait().unwrap().is_some());
     assert!(daemon.0.wait().unwrap().success());
+    for pid in children { assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "worker survived daemon shutdown: {pid}"); }
     let _ = release_tx.send(());
     server.join().unwrap();
     drop(db);
