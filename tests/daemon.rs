@@ -173,18 +173,41 @@ fn daemon_survives_busy_scheduler_reads_and_recovers() {
     db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
     let config = root.join("worker.json");
     let socket = root.join("daemon.sock");
-    std::fs::write(&config, serde_json::json!({"store":root,"owners":[]}).to_string()).unwrap();
+    std::fs::write(
+        &config,
+        serde_json::json!({"store":root,"owners":[]}).to_string(),
+    )
+    .unwrap();
     let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-        .args(["daemon", "--config"]).arg(config).arg("--socket").arg(&socket)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+        .args(["daemon", "--config"])
+        .arg(config)
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !socket.exists() && Instant::now() < deadline { std::thread::sleep(Duration::from_millis(20)); }
+    while !socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert!(socket.exists());
     db.execute_batch("BEGIN EXCLUSIVE").unwrap();
     std::thread::sleep(Duration::from_millis(1200));
     db.execute_batch("COMMIT").unwrap();
-    assert!(daemon.try_wait().unwrap().is_none(), "daemon exited during transient SQLite contention");
-    assert!(Command::new(env!("CARGO_BIN_EXE_jarvis")).arg("client").arg("--socket").arg(&socket).arg("ping").status().unwrap().success());
+    assert!(
+        daemon.try_wait().unwrap().is_none(),
+        "daemon exited during transient SQLite contention"
+    );
+    assert!(Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .arg("client")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("ping")
+        .status()
+        .unwrap()
+        .success());
     assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
     assert!(daemon.wait().unwrap().success());
     std::fs::remove_dir_all(root).unwrap();
