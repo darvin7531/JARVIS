@@ -118,6 +118,8 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
         .reserve_tokens_for_task(100, 10, Some(("independent", 1)))
         .unwrap()
         .is_none());
+    assert!(!store.recover_task("uncertain").unwrap());
+    assert!(store.enqueue_task("uncertain", "mock/a").is_err());
     assert!(!store.claim_task("same").unwrap());
     assert!(store.claim_inference_task("independent").unwrap().is_none());
     let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"write", "action":"write", "resource":"mock/b", "data_class":"public", "arguments":{"text":"changed"}})).unwrap();
