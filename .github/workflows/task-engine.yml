@@ -15,6 +15,7 @@ jobs:
       - run: cargo test --locked --test proposal_transport
       - run: cargo test --locked --test proposal_boundary
       - run: cargo test --locked --test daemon --test daemon_active_crash
+      - run: cargo test --locked --test scheduling_cli
       - run: cargo test --locked --test daemon_parallel
       - run: cargo test --locked --test durable_proposal
       - run: cargo test --locked --test proposal_closure

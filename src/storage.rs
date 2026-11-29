@@ -398,10 +398,16 @@ impl SqliteStore {
         if deadline_unix.is_some_and(|d| d <= 0) || !(0..=100).contains(&retry_limit) {
             return Err(StorageError::OperationFailed);
         }
-        let changed = self.db.execute("UPDATE task_queue SET deadline=?2, foreground=?3, retry_limit=?4 WHERE task_id=?1 AND state='queued' AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, deadline_unix, foreground, retry_limit])?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute("UPDATE task_queue SET deadline=?2, foreground=?3, retry_limit=?4 WHERE task_id=?1 AND state='queued' AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, deadline_unix, foreground, retry_limit])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
+        let event = serde_json::json!({"type":"task_policy_updated", "deadline":deadline_unix, "foreground":foreground, "retry_limit":retry_limit}).to_string();
+        tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT task_id, ?2, revision, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM task_queue WHERE task_id=?1", params![task, event])?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -96,6 +96,57 @@ fn run() -> Result<(), Error> {
             .map_err(|_| Error::Chat("storage_failed"))?;
         return Ok(());
     }
+    if args.peek().is_some_and(|arg| arg == "scheduling") {
+        args.next();
+        if args.next().is_none_or(|a| a != "--workspace") {
+            return Err(Error::InvalidArguments);
+        }
+        let workspace = args.next().ok_or(Error::InvalidArguments)?;
+        let mode = args.next().ok_or(Error::InvalidArguments)?;
+        let remaining: Vec<_> = args.collect();
+        if remaining.last().is_none_or(|a| a != "--workers-stopped") {
+            return Err(Error::InvalidArguments);
+        }
+        let values = &remaining[..remaining.len() - 1];
+        let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        let parse = |v: &std::ffi::OsString| v.to_str().and_then(|s| s.parse::<i64>().ok());
+        match (mode.to_str(), values) {
+            (Some("capacity"), [capacity]) => store
+                .set_task_capacity(parse(capacity).ok_or(Error::InvalidArguments)?)
+                .map_err(|_| Error::Chat("scheduling_denied"))?,
+            (Some("policy"), [task, deadline, foreground, retries]) => {
+                let deadline = if deadline == "none" {
+                    None
+                } else {
+                    Some(parse(deadline).ok_or(Error::InvalidArguments)?)
+                };
+                let foreground = match foreground.to_str() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err(Error::InvalidArguments),
+                };
+                store
+                    .set_task_policy(
+                        task.to_str().ok_or(Error::InvalidArguments)?,
+                        deadline,
+                        foreground,
+                        parse(retries).ok_or(Error::InvalidArguments)?,
+                    )
+                    .map_err(|_| Error::Chat("scheduling_denied"))?;
+            }
+            (Some("recover"), [task]) => {
+                if !store
+                    .recover_task(task.to_str().ok_or(Error::InvalidArguments)?)
+                    .map_err(|_| Error::Chat("scheduling_denied"))?
+                {
+                    return Err(Error::Chat("scheduling_denied"));
+                }
+            }
+            _ => return Err(Error::InvalidArguments),
+        }
+        return Ok(());
+    }
     if args.peek().is_some_and(|arg| arg == "budget") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
