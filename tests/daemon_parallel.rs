@@ -273,6 +273,12 @@ fn exercise_supervisor(kill_daemon: bool) {
         .map(|p| p.parse().unwrap())
         .collect();
     assert!(!children.is_empty(), "blocked provider worker not found");
+    let descendants: Vec<u32> = children.iter().flat_map(|pid| {
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            .unwrap_or_default().split_whitespace()
+            .map(|p| p.parse().unwrap()).collect::<Vec<u32>>()
+    }).collect();
+    assert!(!descendants.is_empty(), "blocked curl not found");
     assert!(
         children.len() <= 2,
         "daemon exceeded configured child capacity"
@@ -304,6 +310,12 @@ fn exercise_supervisor(kill_daemon: bool) {
                 }
             },
         );
+    }
+    for pid in descendants {
+        wait_until(|| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Err(_) => true,
+            Ok(stat) => stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')),
+        });
     }
     let _ = release_tx.send(());
 
