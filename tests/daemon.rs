@@ -71,7 +71,9 @@ fn daemon_client_queue_survives_stop_and_restart() {
         }
         assert!(socket.exists());
         if pass == 0 {
-            assert!(client(&["enqueue", "waiting", "mock/other"]).status.success());
+            assert!(client(&["enqueue", "waiting", "mock/other"])
+                .status
+                .success());
             assert!(!client(&["wait", "waiting", "2", "ready"]).status.success());
             assert!(client(&["wait", "waiting", "1", "ready"]).status.success());
             assert!(!client(&["wait", "waiting", "1", "ready"]).status.success());
