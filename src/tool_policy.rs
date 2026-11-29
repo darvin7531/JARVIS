@@ -520,6 +520,18 @@ mod tests {
             )
             .unwrap();
         store.initialize_tool_budget(2).unwrap();
+        store.set_task_capacity(3).unwrap();
+        for (id, resource) in [("retry", "mock/retry"), ("close", "mock/close")] {
+            store
+                .create_task(
+                    &Task { id: id.into(), version: 1, title: id.into() },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.enqueue_task(id, resource).unwrap();
+            assert!(store.claim_task(id).unwrap());
+        }
         store.enqueue_task("task", "mock/item").unwrap();
         assert!(store.claim_task("task").unwrap());
         store
@@ -595,6 +607,10 @@ mod tests {
         let mut store = SqliteStore::open(&path).unwrap();
         assert!(!store.recover_task("task").unwrap());
         assert!(!store.claim_task("other").unwrap());
+        assert!(store.recover_task("retry").unwrap());
+        store
+            .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
+            .unwrap();
         assert!(store
             .close_recovered_task(
                 "task",
