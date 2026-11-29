@@ -374,6 +374,45 @@ fn migration_preserves_existing_queue_and_locks() {
 }
 
 #[test]
+fn independent_unstarted_claim_recovers_after_other_runtime_restart() {
+    let dir = std::env::temp_dir().join(format!(
+        "jarvis-open-runtime-isolation-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    for (id, resource) in [("uncertain", "mock/a"), ("independent", "mock/b")] {
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task(id, resource).unwrap();
+    }
+    store.set_task_capacity(2).unwrap();
+    let uncertain = store.claim_task_identity("uncertain").unwrap().unwrap();
+    let independent = store.claim_task_identity("independent").unwrap().unwrap();
+    assert!(store
+        .agent_step_with_claim("uncertain", 1, 2, 2, Some(&uncertain))
+        .unwrap());
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(!store.recover_task("uncertain").unwrap());
+    assert!(store.recover_task("independent").unwrap());
+    assert!(!store
+        .worker_claim_matches("independent", 1, "mock/b", &independent)
+        .unwrap());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn queued_task_cannot_start_agent_without_claim() {
     let dir = std::env::temp_dir().join(format!("jarvis-queue-admission-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
