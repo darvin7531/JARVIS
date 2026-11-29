@@ -330,7 +330,7 @@ fn version_22_attribution_survives_proposal_migration() {
     store.reserve_tokens(100, 15).unwrap().unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("UPDATE inference_budget SET task_id='task', revision=2; DROP TABLE tool_proposals; PRAGMA user_version=22;").unwrap();
+    db.execute_batch("UPDATE inference_budget SET task_id='task', revision=2; DROP TABLE budget_audit; DROP TABLE tool_proposals; PRAGMA user_version=22;").unwrap();
     drop(db);
     drop(SqliteStore::open(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -345,7 +345,7 @@ fn version_22_attribution_survives_proposal_migration() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 23);
+    assert_eq!(version, 24);
     drop(db);
     fs::remove_dir_all(root).unwrap();
 }
@@ -388,7 +388,7 @@ fn version_21_budget_rows_remain_unattributed_after_migration() {
     store.reserve_tokens(100, 15).unwrap().unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=21;").unwrap();
+    db.execute_batch("DROP TABLE budget_audit; DROP TABLE tool_proposals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; PRAGMA user_version=21;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.reserve_tokens(100, 1).unwrap().is_none());
@@ -413,7 +413,7 @@ fn legacy_reservations_migrate_as_unresolved_without_losing_charges() {
     let _ = fs::remove_dir_all(&root);
     drop(SqliteStore::create(&root).unwrap());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE tool_proposals; DROP TABLE task_capacity; DROP TABLE task_resource_locks; DROP TABLE task_queue; DROP TABLE agent_runtime; DROP TABLE mock_state; DROP TABLE tool_executions; DROP TABLE tool_budget; DROP TABLE tool_approvals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; ALTER TABLE inference_budget DROP COLUMN pending; INSERT INTO inference_budget (id, tokens) VALUES (1, 15), (2, 20); INSERT INTO inference_budget_limit VALUES (1, 100); PRAGMA user_version = 6;").unwrap();
+    db.execute_batch("DROP TABLE budget_audit; DROP TABLE tool_proposals; DROP TABLE task_capacity; DROP TABLE task_resource_locks; DROP TABLE task_queue; DROP TABLE agent_runtime; DROP TABLE mock_state; DROP TABLE tool_executions; DROP TABLE tool_budget; DROP TABLE tool_approvals; ALTER TABLE inference_budget DROP COLUMN revision; ALTER TABLE inference_budget DROP COLUMN task_id; ALTER TABLE inference_budget DROP COLUMN pending; INSERT INTO inference_budget (id, tokens) VALUES (1, 15), (2, 20); INSERT INTO inference_budget_limit VALUES (1, 100); PRAGMA user_version = 6;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.reserve_tokens(100, 1).unwrap().is_none());
