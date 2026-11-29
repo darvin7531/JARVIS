@@ -458,7 +458,7 @@ fn run_owner_inner(
         },
         expires_at: expires,
     };
-    let mut proposal = if let Some(claim) = claim {
+    let resumed_proposal = if let Some(claim) = claim {
         SqliteStore::open(&owner.store)
             .map_err(|_| "agent_storage")?
             .resume_claimed_proposal(
@@ -473,7 +473,11 @@ fn run_owner_inner(
     } else {
         None
     };
-    let resumed = proposal.is_some();
+    let resumed = resumed_proposal.is_some();
+    let (mut proposal, approval_id) = match resumed_proposal {
+        Some((request, id)) => (Some(request), id),
+        None => (None, owner.approval.clone()),
+    };
     let config = if configured {
         Some(crate::chat::agent_config(input_file)?)
     } else {
@@ -655,7 +659,7 @@ fn run_owner_inner(
     let mut broker = Broker::with_approval(
         contract,
         store,
-        owner.approval,
+        approval_id,
         owner.task.clone(),
         owner.revision,
     );
