@@ -181,6 +181,9 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
                             }
                             _ => return None,
                         };
+                        if let Err(ref error) = result {
+                            eprintln!("[DEBUG-resume] command={} error={error:?}", r.command);
+                        }
                         result.is_ok().then(|| "ok".into())
                     })
                 }
