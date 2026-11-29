@@ -421,6 +421,20 @@ pub fn worker_owner(path: &OsStr, store: &std::path::Path) -> Result<String, &'s
     Ok(owner.task)
 }
 
+struct ClaimWatch(
+    std::sync::mpsc::Sender<()>,
+    Option<std::thread::JoinHandle<()>>,
+);
+
+impl Drop for ClaimWatch {
+    fn drop(&mut self) {
+        let _ = self.0.send(());
+        if let Some(thread) = self.1.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 fn run_owner_inner(
     owner_file: &OsStr,
     input_file: &OsStr,
@@ -453,6 +467,33 @@ fn run_owner_inner(
         .map_err(|_| "agent_signal")?;
     // The process exits after this command; cancellation cannot retract a dispatched call.
     let _signals = (int, term);
+    let _claim_watch = if let Some(claim) = claim {
+        let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+        let task = owner.task.clone();
+        let resource = owner.resource.clone();
+        let revision = owner.revision;
+        let claim = claim.clone();
+        let cancelled = Arc::clone(&cancelled);
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            // ponytail: polling bounds detection to 100ms plus storage latency; use notifications if needed.
+            while matches!(
+                stopped.recv_timeout(Duration::from_millis(100)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                if !store
+                    .worker_claim_matches(&task, revision, &resource, &claim)
+                    .unwrap_or(false)
+                {
+                    cancelled.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+        Some(ClaimWatch(stop, Some(thread)))
+    } else {
+        None
+    };
     let read_only = owner.mode == Mode::ReadOnly;
     let tool = if read_only { "read" } else { "write" };
     let contract = TaskContract {
