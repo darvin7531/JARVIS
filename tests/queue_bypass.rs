@@ -102,7 +102,10 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
     }
     store.set_task_capacity(2).unwrap();
     store.initialize_tool_budget(2).unwrap();
-    assert!(store.claim_task("uncertain").unwrap());
+    let uncertain_claim = store.claim_task_identity("uncertain").unwrap().unwrap();
+    assert!(store
+        .agent_step_with_claim("uncertain", 1, 2, 2, Some(&uncertain_claim))
+        .unwrap());
     let reservation = store
         .reserve_tokens_for_task(100, 10, Some(("uncertain", 1)))
         .unwrap()
@@ -116,6 +119,7 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
         .unwrap()
         .is_none());
     assert!(!store.claim_task("same").unwrap());
+    assert!(store.claim_inference_task("independent").unwrap().is_none());
     let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"write", "action":"write", "resource":"mock/b", "data_class":"public", "arguments":{"text":"changed"}})).unwrap();
     let expires = SystemTime::now() + Duration::from_secs(600);
     store
@@ -144,6 +148,31 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
     let state: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/b'), (SELECT pending FROM inference_budget WHERE id=?1), (SELECT count(*) FROM tool_executions)", [reservation], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
     assert_eq!(state, ("changed".into(), 1, 1));
     drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn unattributed_inference_blocks_independent_claims() {
+    let path = std::env::temp_dir().join(format!("jarvis-legacy-inference-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut store = SqliteStore::create(&path).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "task".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    assert!(store.reserve_tokens(100, 10).unwrap().is_some());
+    drop(store);
+    let mut store = SqliteStore::open(&path).unwrap();
+    assert!(store.claim_task_identity("task").unwrap().is_none());
+    drop(store);
     std::fs::remove_dir_all(path).unwrap();
 }
 
