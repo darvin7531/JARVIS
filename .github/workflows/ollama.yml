@@ -8,6 +8,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Check budgeted CLI loop failure propagation
+        run: python3 tests/budget_smoke_loop.py
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
@@ -57,7 +59,7 @@ jobs:
       - name: Run real configured-agent approved tool smoke
         run: for i in 1 2 3; do cargo test --locked --test agent_configured real_ollama_configured_agent_approved_tool -- --ignored --exact || exit; done
       - name: Run budgeted real-model CLI
-        run: for i in 1 2 3; do cargo test --locked --test budget_safety real_ollama_budgeted_cli -- --ignored --exact; done
+        run: for i in 1 2 3; do cargo test --locked --test budget_safety real_ollama_budgeted_cli -- --ignored --exact || exit; done
       - name: Confirm oversized prompt is accepted when truncation is enabled
         run: |
           python3 -c '
