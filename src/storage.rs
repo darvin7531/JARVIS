@@ -775,6 +775,59 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Reopen the parked step only for the exact approved request and current claim.
+    pub fn resume_claimed_proposal(
+        &mut self,
+        task: &str,
+        revision: i64,
+        id: &str,
+        contract: &crate::tool_policy::TaskContract,
+        claim: &WorkerClaim,
+    ) -> Result<Option<crate::tool_policy::ToolRequest>, StorageError> {
+        use crate::tool_policy::Scope;
+        let expires = i64::try_from(
+            contract
+                .expires_at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StorageError::OperationFailed)?
+                .as_secs(),
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        let scopes: Vec<&str> = contract
+            .scopes
+            .iter()
+            .map(|scope| match scope {
+                Scope::Read => "read",
+                Scope::Write => "write",
+            })
+            .collect();
+        let expected = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": expires}).to_string();
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !claim_authorized(&tx, task, revision, Some(claim))? {
+            return Err(StorageError::OperationFailed);
+        }
+        let waiting: Option<(Option<String>, Option<String>)> = tx.query_row("SELECT wait_key, wait_request FROM task_queue WHERE task_id=?1 AND state='running' AND revision=?2", params![task, revision], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
+        let (key, request) = waiting.ok_or(StorageError::OperationFailed)?;
+        if key.is_none() && request.is_none() {
+            return Ok(None);
+        }
+        let request = request.ok_or(StorageError::OperationFailed)?;
+        if key.as_deref() != Some(id) {
+            return Err(StorageError::OperationFailed);
+        }
+        let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=?1 AND p.task_id=?2 AND p.revision=?3 AND p.request=?4 AND p.contract=?5 AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0)", params![id, task, revision, request, expected], |row| row.get(0))?;
+        let parsed: crate::tool_policy::ToolRequest =
+            serde_json::from_str(&request).map_err(|_| StorageError::OperationFailed)?;
+        if !valid || crate::tool_policy::validate_request(contract, &parsed).is_err() {
+            return Err(StorageError::OperationFailed);
+        }
+        if tx.execute("UPDATE agent_runtime SET pending=1 WHERE task_id=?1 AND revision=?2 AND pending=0 AND terminal=0 AND closed=0", params![task, revision])? != 1 { return Err(StorageError::OperationFailed); }
+        tx.commit()?;
+        Ok(Some(parsed))
+    }
+
     /// Returns the exact stored content for owner inspection, including expired proposals.
     pub fn tool_proposal(&self, id: &str) -> Result<Option<ToolProposal>, StorageError> {
         Ok(self.db.query_row("SELECT id, task_id, revision, request, contract, expires, status FROM tool_proposals WHERE id=?1", [id], |row| Ok(ToolProposal {

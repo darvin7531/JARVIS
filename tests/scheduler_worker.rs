@@ -47,6 +47,16 @@ fn worker_parks_model_proposal_for_owner() {
 }
 
 #[test]
+fn worker_resumes_approved_proposal_after_restart_without_inference() {
+    run_worker("resume");
+}
+
+#[test]
+fn worker_does_not_resume_denied_proposal() {
+    run_worker("deny");
+}
+
+#[test]
 fn worker_rejects_out_of_scope_unapproved_proposal() {
     run_worker("out_of_scope");
 }
@@ -105,7 +115,7 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if case != "park" && case != "out_of_scope" {
+    if !matches!(case, "park" | "resume" | "deny" | "out_of_scope") {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -299,7 +309,7 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
-    if case == "park" {
+    if matches!(case, "park" | "resume" | "deny") {
         assert!(
             output.status.success(),
             "{}",
@@ -315,6 +325,150 @@ fn run_worker(case: &str) {
         );
         assert_eq!((approvals, writes), (0, 0));
         drop(db);
+        if case != "park" {
+            if case == "resume" {
+                let socket = root.join("resume.sock");
+                let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["daemon", "--config"])
+                    .arg(&worker_path)
+                    .arg("--socket")
+                    .arg(&socket)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                while !socket.exists() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                assert!(socket.exists());
+                std::thread::sleep(Duration::from_millis(700));
+                assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
+                assert!(daemon.wait().unwrap().success());
+                assert!(!socket.exists());
+                use std::io::BufRead;
+                let mut stale = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["agent", "proposal", "--store"])
+                    .arg(&root)
+                    .args(["--id", "write"])
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let mut displayed = String::new();
+                std::io::BufReader::new(stale.stdout.take().unwrap())
+                    .read_line(&mut displayed)
+                    .unwrap();
+                assert!(displayed.contains("mock/item"));
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                db.execute(
+                    "UPDATE tool_proposals SET request=?1 WHERE id='write'",
+                    [json!(request("write", "changed")).to_string()],
+                )
+                .unwrap();
+                stale.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+                assert!(!stale.wait_with_output().unwrap().status.success());
+                let count: i64 = db
+                    .query_row(
+                        "SELECT count(*) FROM tool_approvals WHERE id='write'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(count, 0);
+                db.execute(
+                    "UPDATE tool_proposals SET request=?1 WHERE id='write'",
+                    [&saved],
+                )
+                .unwrap();
+            }
+            let mut decision = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["agent", "proposal", "--store"])
+                .arg(&root)
+                .args(["--id", "write"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            decision
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(if case == "resume" {
+                    b"approve\n"
+                } else {
+                    b"deny\n"
+                })
+                .unwrap();
+            let result = decision.wait_with_output().unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let shown = String::from_utf8(result.stdout).unwrap();
+            assert!(shown.contains("mock/item") && shown.contains("approved"));
+            if case == "resume" {
+                let socket = root.join("resume.sock");
+                for pass in 0..2 {
+                    let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                        .args(["daemon", "--config"])
+                        .arg(&worker_path)
+                        .arg("--socket")
+                        .arg(&socket)
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .unwrap();
+                    let until = std::time::Instant::now() + Duration::from_secs(15);
+                    loop {
+                        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                        let state: String = db
+                            .query_row(
+                                "SELECT state FROM task_queue WHERE task_id='task'",
+                                [],
+                                |r| r.get(0),
+                            )
+                            .unwrap();
+                        if socket.exists() && state == "closed" {
+                            break;
+                        }
+                        assert!(
+                            std::time::Instant::now() < until,
+                            "daemon pass {pass}: {state}"
+                        );
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    std::thread::sleep(Duration::from_millis(700));
+                    assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
+                    assert!(daemon.wait().unwrap().success());
+                }
+            } else {
+                for _ in 0..2 {
+                    let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                        .args(["worker", "--once", "--config"])
+                        .arg(&worker_path)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        retry.status.success(),
+                        "{}",
+                        String::from_utf8_lossy(&retry.stderr)
+                    );
+                }
+            }
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            if case == "resume" {
+                assert_eq!(state, ("closed".into(), 2, 1, 1));
+            } else {
+                assert_eq!(state, ("waiting_approval".into(), 0, 1, 0));
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
         return;
     }
