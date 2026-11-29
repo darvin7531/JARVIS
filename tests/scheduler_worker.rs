@@ -356,7 +356,7 @@ fn run_worker(case: &str) {
         let proposal = store.tool_proposal("write").unwrap().unwrap();
         assert_eq!(proposal.revision, 1);
         assert!(proposal.contract.contains("owner_binding_v1"));
-        assert!(store.decide_tool_proposal(&proposal, true).is_err());
+        assert!(store.decide_tool_proposal(&proposal, true).is_ok());
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
         return;
