@@ -32,7 +32,11 @@ fn exchange(stream: &mut UnixStream, request: &Request) -> Result<String, &'stat
     stream
         .set_write_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| "socket_io")?;
-    serde_json::to_writer(&mut *stream, request).map_err(|_| "socket_io")?;
+    let encoded = serde_json::to_vec(request).map_err(|_| "socket_io")?;
+    if encoded.len() > PROPOSAL_TRANSPORT_MAX_BYTES {
+        return Err("daemon_request_failed");
+    }
+    stream.write_all(&encoded).map_err(|_| "socket_io")?;
     stream
         .shutdown(std::net::Shutdown::Write)
         .map_err(|_| "socket_io")?;
@@ -128,7 +132,7 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
         if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
             break false;
         }
-        let mut buf = [0; 1024];
+        let mut buf = [0; 16 * 1024];
         match stream.read(&mut buf) {
             Ok(0) => break true,
             Ok(n) => {
