@@ -212,7 +212,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
     use jarvis::tool_policy::Broker;
     use std::sync::atomic::AtomicBool;
 
-    for case in ["different", "same", "legacy", "backup"] {
+    for case in ["different", "same", "legacy", "backup", "overbudget"] {
         let dir =
             std::env::temp_dir().join(format!("jarvis-park-cross-{}-{case}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -280,11 +280,12 @@ fn parked_claim_isolated_from_unsettled_inference() {
         let proposal = store.tool_proposal("proposal").unwrap().unwrap();
         store.decide_tool_proposal(&proposal, true).unwrap();
         drop(store);
+        if case == "overbudget" {
+            let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+            db.execute("UPDATE inference_budget SET tokens=101 WHERE pending=1", [])
+                .unwrap();
+        }
         let mut store = SqliteStore::open(&dir).unwrap();
-        assert!(
-            store.claim_inference_task("parked").unwrap().is_none(),
-            "{case}: no fresh inference"
-        );
         assert!(
             store
                 .reserve_tokens_for_task(100, 1, Some(("parked", 1)))
@@ -292,7 +293,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
                 .is_none(),
             "{case}: no fresh reservation"
         );
-        let claim = store.claim_task_identity("parked").unwrap();
+        let claim = store.claim_inference_task("parked").unwrap();
         if case == "different" {
             let mut broker =
                 Broker::with_approval(contract(), store, "proposal".into(), "parked".into(), 1)

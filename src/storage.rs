@@ -267,8 +267,14 @@ fn flat_mock(resource: &str) -> bool {
     })
 }
 
-// Only persisted, locked mock operations can be proven independent.
+fn budget_within_limit(db: &Connection) -> Result<bool, StorageError> {
+    Ok(db.query_row("SELECT NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) OR coalesce((SELECT sum(tokens) <= (SELECT tokens FROM inference_budget_limit WHERE id=1) FROM inference_budget), 0)", [], |r| r.get(0))?)
+}
+
 fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bool, StorageError> {
+    if !budget_within_limit(db)? {
+        return Ok(false);
+    }
     let mut stmt = db.prepare("SELECT a.task_id, a.request, q.resource, l.resource FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id LEFT JOIN task_queue q ON q.task_id=a.task_id AND q.state IN ('running','cancelled') LEFT JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE e.pending=1")?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -420,7 +426,10 @@ impl SqliteStore {
                 |r| r.get::<_, bool>(0),
             )?
         {
-            return Ok(None);
+            let approved: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request JOIN tool_approvals a ON a.id=p.id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires JOIN agent_runtime r ON r.task_id=q.task_id AND r.revision=q.revision WHERE q.task_id=?1 AND q.state='queued' AND p.status='approved' AND a.consumed=0 AND a.expires>CAST(strftime('%s','now') AS INTEGER) AND r.pending=0 AND r.terminal=0 AND r.closed=0)", [task], |r| r.get(0))?;
+            if !approved || !budget_within_limit(&tx)? {
+                return Ok(None);
+            }
         }
         let resource: Option<String> = tx
             .query_row(
@@ -1648,11 +1657,7 @@ impl SqliteStore {
         }
         tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, event, revision])?;
         if claim.is_some() && outcome == AgentResult::Verified {
-            let safe: bool = tx.query_row(
-                "SELECT NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending=1)",
-                [],
-                |r| r.get(0),
-            )?;
+            let safe = budget_within_limit(&tx)?;
             let resource: String = tx.query_row(
                 "SELECT resource FROM task_queue WHERE task_id=?1",
                 [task],
