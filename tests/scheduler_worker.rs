@@ -42,6 +42,11 @@ fn daemon_schedules_approved_agent() {
 }
 
 #[test]
+fn worker_parks_model_proposal_for_owner() {
+    run_worker("park");
+}
+
+#[test]
 fn failed_worker_stays_locked_and_is_not_replayed() {
     run_worker("failure");
 }
@@ -95,9 +100,11 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    store
-        .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
-        .unwrap();
+    if case != "park" {
+        store
+            .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
+            .unwrap();
+    }
     store
         .issue_tool_approval("read", "task", 1, &request("read", ""), expiry)
         .unwrap();
@@ -287,6 +294,13 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
+    if case == "park" {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE status='pending'), (SELECT count(*) FROM tool_executions) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(state, ("waiting_approval".into(), 1, 0));
+        return;
+    }
     assert_eq!(
         output.status.success(),
         succeeds,
