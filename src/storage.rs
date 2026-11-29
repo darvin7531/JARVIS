@@ -523,11 +523,17 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let foreground: bool = tx.query_row("SELECT coalesce((SELECT foreground FROM task_queue WHERE task_id=?1), 0)", [task], |r| r.get(0))?;
+        let foreground: bool = tx.query_row(
+            "SELECT coalesce((SELECT foreground FROM task_queue WHERE task_id=?1), 0)",
+            [task],
+            |r| r.get(0),
+        )?;
         if !foreground {
             // ponytail: scan queued foreground claims under the write lock; index eligibility if queues grow.
             let candidates: Vec<String> = {
-                let mut stmt = tx.prepare("SELECT task_id FROM task_queue WHERE state='queued' AND foreground=1")?;
+                let mut stmt = tx.prepare(
+                    "SELECT task_id FROM task_queue WHERE state='queued' AND foreground=1",
+                )?;
                 let rows = stmt.query_map([], |r| r.get(0))?;
                 rows.collect::<Result<_, _>>()?
             };
