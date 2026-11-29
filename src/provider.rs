@@ -1,6 +1,7 @@
 //! Streaming local Ollama provider. Prompts and server errors are never logged.
 use std::{
     io::{Read, Write},
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -145,8 +146,22 @@ impl Ollama {
         }
         let payload = serde_json::to_vec(&payload).map_err(|_| Error::InvalidRequest)?;
         check_deadline(r, cancelled)?;
+        let parent = std::process::id();
+        let mut command = Command::new("curl");
+        // PR_SET_PDEATHSIG is not inherited across fork; bind curl to its worker.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent as libc::pid_t {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
         let mut child = ChildGuard(
-            Command::new("curl")
+            command
                 .args([
                     "--disable",
                     "--silent",
