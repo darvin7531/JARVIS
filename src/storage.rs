@@ -180,6 +180,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 25 {
         expected.execute_batch("ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT;")?;
     }
+    if version >= 26 {
+        expected.execute_batch("ALTER TABLE agent_runtime ADD COLUMN resource TEXT;")?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -254,7 +257,7 @@ fn claim_authorized(
     if claim.task != task {
         return Ok(false);
     }
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id=q.task_id AND r.revision=q.revision AND r.resource IS NOT NULL AND r.resource != q.resource) AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
 }
 
 fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
@@ -334,6 +337,45 @@ fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bo
                 .as_deref()
                 .is_some_and(|r| flat_mock(r) && r != resource)
             || queued != locked
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn independent_open_runtimes(db: &Connection, task: &str) -> Result<bool, StorageError> {
+    let resource: Option<String> = db
+        .query_row(
+            "SELECT resource FROM task_queue WHERE task_id=?1",
+            [task],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let mut stmt = db.prepare("SELECT r.task_id, r.revision, r.resource, q.revision, q.resource, l.resource, t.version, (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request AND q.state IN ('waiting_approval','paused','cancelled'))) FROM agent_runtime r LEFT JOIN task_queue q ON q.task_id=r.task_id LEFT JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource LEFT JOIN tasks t ON t.id=r.task_id WHERE r.closed=0")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<i64>>(3)?,
+            r.get::<_, Option<String>>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<i64>>(6)?,
+            r.get::<_, bool>(7)?,
+        ))
+    })?;
+    for row in rows {
+        let (owner, revision, attributed, queued_revision, queued, locked, current, parked) = row?;
+        if owner == task
+            || Some(revision) != queued_revision
+            || Some(revision) != current
+            || !resource.as_deref().is_some_and(flat_mock)
+            || attributed != queued
+            || !attributed
+                .as_deref()
+                .is_some_and(|r| flat_mock(r) && Some(r) != resource.as_deref())
+            || (!parked && locked != attributed)
         {
             return Ok(false);
         }
@@ -569,10 +611,10 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        if !independent_tool_pending(&tx, task)? {
+        if !independent_tool_pending(&tx, task)? || !independent_open_runtimes(&tx, task)? {
             return Ok(false);
         }
-        let changed = tx.execute("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed=0 AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", [task])?;
+        let changed = tx.execute("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", [task])?;
         if changed == 1 {
             tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT id, 'task_pre_dispatch_retry', version, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM tasks WHERE id = ?1", [task])?;
             tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
@@ -658,7 +700,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=25).contains(&version) {
+        if !(0..=26).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -764,6 +806,9 @@ impl SqliteStore {
             tx.execute_batch(
                 "ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT; PRAGMA user_version = 25;",
             )?;
+        }
+        if version < 26 {
+            tx.execute_batch("ALTER TABLE agent_runtime ADD COLUMN resource TEXT; PRAGMA user_version = 26;")?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -1808,7 +1853,7 @@ impl SqliteStore {
         if unclaimed {
             return Ok(false);
         }
-        tx.execute("INSERT OR IGNORE INTO agent_runtime (task_id, revision, max_steps, max_failures, steps, failures, pending, terminal) SELECT id, version, ?3, ?4, 0, 0, 0, 0 FROM tasks WHERE id = ?1 AND version = ?2 AND NOT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND revision = ?2 AND event LIKE '%checkpoint%')", params![task, revision, steps, failures])?;
+        tx.execute("INSERT OR IGNORE INTO agent_runtime (task_id, revision, max_steps, max_failures, steps, failures, pending, terminal, resource) SELECT id, version, ?3, ?4, 0, 0, 0, 0, (SELECT resource FROM task_queue WHERE task_id=tasks.id AND revision=tasks.version AND state='running') FROM tasks WHERE id = ?1 AND version = ?2 AND NOT EXISTS (SELECT 1 FROM events WHERE task_id = ?1 AND revision = ?2 AND event LIKE '%checkpoint%')", params![task, revision, steps, failures])?;
         let changed = tx.execute("UPDATE agent_runtime SET steps = steps + 1, pending = 1 WHERE task_id = ?1 AND revision = ?2 AND max_steps = ?3 AND max_failures = ?4 AND steps < max_steps AND failures < max_failures AND pending = 0 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, steps, failures])?;
         if changed == 1 {
             tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, '{\"type\":\"checkpoint\",\"status\":\"thinking\"}', ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, revision])?;
