@@ -190,7 +190,7 @@ fn owner_decision(
     let message = format!("{safe}\nType approve or deny:\n");
     let mut remaining = message.as_bytes();
     while !remaining.is_empty() {
-        approval_ready(out.as_raw_fd(), libc::POLLOUT, expires, &cancelled)?;
+        approval_ready(out.as_raw_fd(), libc::POLLOUT, expires, cancelled)?;
         let n = unsafe { libc::write(out.as_raw_fd(), remaining.as_ptr().cast(), remaining.len()) };
         if n > 0 {
             remaining = &remaining[n as usize..];
@@ -206,7 +206,7 @@ fn owner_decision(
     let input_fd = approval_fd(0, false)?;
     let mut decision = Vec::new();
     while decision.len() < 16 && !decision.ends_with(b"\n") {
-        approval_ready(input_fd.as_raw_fd(), libc::POLLIN, expires, &cancelled)?;
+        approval_ready(input_fd.as_raw_fd(), libc::POLLIN, expires, cancelled)?;
         let mut byte = 0u8;
         let n = unsafe { libc::read(input_fd.as_raw_fd(), (&mut byte as *mut u8).cast(), 1) };
         if n == 0 {
