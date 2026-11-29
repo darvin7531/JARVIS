@@ -147,6 +147,8 @@ fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
         "INSERT INTO tool_executions VALUES ('proposal', 0)",
         "INSERT INTO inference_budget (tokens,pending) VALUES (1,1)",
         "INSERT INTO inference_budget (tokens,pending) VALUES (1,0)",
+        "INSERT INTO agent_runtime SELECT task_id, 2, max_steps, max_failures, steps, failures, 0, 0, 0 FROM agent_runtime WHERE task_id='task'",
+        "INSERT INTO tasks VALUES ('other',1,'x'); INSERT INTO agent_runtime VALUES ('other',1,2,2,1,0,0,0,0)",
     ];
     for (index, mutation) in cases.iter().enumerate() {
         let dir = std::env::temp_dir().join(format!(
@@ -192,7 +194,7 @@ fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
         store.decide_tool_proposal(&proposal, true).unwrap();
         drop(store);
         let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-        db.execute(mutation, []).unwrap();
+        db.execute_batch(mutation).unwrap();
         drop(db);
         let mut store = SqliteStore::open(&dir).unwrap();
         assert!(

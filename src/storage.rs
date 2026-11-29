@@ -352,6 +352,8 @@ impl SqliteStore {
 
     /// Claim atomically; unresolved inference has no task identity, so blocks
     /// the entire workspace until its usage is reconciled.
+    /// ponytail: any inference since parking blocks replay; add per-task
+    /// inference attribution before relaxing this workspace-wide watermark.
     pub fn claim_task(&mut self, task: &str) -> Result<bool, StorageError> {
         Ok(self.claim_task_identity(task)?.is_some())
     }
