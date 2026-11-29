@@ -22,10 +22,11 @@ fn check_proposal(policy_valid: bool) {
         std::process::id()
     ));
     let mut store = SqliteStore::create(&root).unwrap();
+    let task = "\u{1}".repeat(1024);
     store
         .create_task(
             &Task {
-                id: "task".into(),
+                id: task.clone(),
                 version: 1,
                 title: "test".into(),
             },
@@ -71,8 +72,29 @@ fn check_proposal(policy_valid: bool) {
     }
     let id = "\\".repeat(1024);
     store
-        .create_tool_proposal(&id, "task", 1, &request, &contract, expires)
+        .create_tool_proposal(&id, &task, 1, &request, &contract, expires)
         .unwrap();
+    let too_long = "x".repeat(1025);
+    store
+        .create_task(
+            &Task {
+                id: too_long.clone(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    assert!(store
+        .create_tool_proposal("oversize-task", &too_long, 1, &request, &contract, expires)
+        .is_err());
+    if !policy_valid {
+        request.arguments = serde_json::json!({"text": "\\".repeat(65536)});
+        assert!(store
+            .create_tool_proposal("too-large-request", &task, 1, &request, &contract, expires)
+            .is_err());
+    }
     let proposal = store.tool_proposal(&id).unwrap().unwrap();
     if !policy_valid {
         assert!((65535..=65536).contains(&proposal.request.len()));
@@ -117,6 +139,29 @@ fn check_proposal(policy_valid: bool) {
         .unwrap();
     cli.stdin.take().unwrap().write_all(b"approve\n").unwrap();
     let result = cli.wait_with_output().unwrap();
+    use std::io::Read;
+    let mut oversized = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    oversized
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    oversized
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut payload = b"{\"command\":\"ping\",\"task\":\"\",\"resource\":\"\"}".to_vec();
+    payload.resize(1024 * 1024 + 1, b' ');
+    let _ = oversized.write_all(&payload);
+    let _ = oversized.shutdown(std::net::Shutdown::Write);
+    let mut response = String::new();
+    let _ = oversized.read_to_string(&mut response);
+    assert_ne!(response, "ok");
+    drop(oversized);
+    let ping = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["client", "--socket"])
+        .arg(&socket)
+        .arg("ping")
+        .output()
+        .unwrap();
+    assert!(ping.status.success());
     unsafe {
         libc::kill(daemon.id() as i32, libc::SIGTERM);
     }

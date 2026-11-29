@@ -1,4 +1,4 @@
-use jarvis::storage::{SqliteStore, ToolProposal};
+use jarvis::storage::{SqliteStore, ToolProposal, PROPOSAL_TRANSPORT_MAX_BYTES};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{OsStr, OsString},
@@ -38,10 +38,10 @@ fn exchange(stream: &mut UnixStream, request: &Request) -> Result<String, &'stat
         .map_err(|_| "socket_io")?;
     let mut response = String::new();
     stream
-        .take(262_145)
+        .take((PROPOSAL_TRANSPORT_MAX_BYTES + 1) as u64)
         .read_to_string(&mut response)
         .map_err(|_| "socket_io")?;
-    if response == "error" || response.len() > 262_144 {
+    if response == "error" || response.len() > PROPOSAL_TRANSPORT_MAX_BYTES {
         Err("daemon_request_failed")
     } else {
         Ok(response)
@@ -133,14 +133,14 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
             Ok(0) => break true,
             Ok(n) => {
                 data.extend_from_slice(&buf[..n]);
-                if data.len() > 262_144 {
+                if data.len() > PROPOSAL_TRANSPORT_MAX_BYTES {
                     break false;
                 }
             }
             Err(_) => break false,
         }
     };
-    let response = if read && data.len() <= 262_144 {
+    let response = if read && data.len() <= PROPOSAL_TRANSPORT_MAX_BYTES {
         serde_json::from_slice::<Request>(&data)
             .ok()
             .and_then(|r| match r.command.as_str() {

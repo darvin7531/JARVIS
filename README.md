@@ -128,6 +128,10 @@ Proposal data is plaintext; protect output and use non-secret data. The complete
 owner configuration is bound by a deterministic SHA-256 digest, not stored as
 configuration text. The digest is not encryption: low-entropy values may be guessed.
 Legacy parked proposals without this binding cannot resume and require reconciliation.
+New proposals require task IDs of at most 1024 UTF-8 bytes; the existing request
+and contract limits remain 65536 bytes each. Socket messages are capped at 1 MiB.
+Older proposals with larger task IDs can exceed the transport cap and may require
+trusted offline reconciliation; they are not silently rewritten.
 
 ### Local daemon (Linux)
 
