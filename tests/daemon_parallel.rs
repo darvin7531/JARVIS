@@ -35,11 +35,23 @@ fn command() -> Command {
 
 #[test]
 fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_workers() {
-    let root = std::env::temp_dir().join(format!("daemon-parallel-{}", std::process::id()));
+    exercise_supervisor(false);
+}
+
+#[test]
+fn killed_daemon_does_not_leave_executing_workers() {
+    exercise_supervisor(true);
+}
+
+fn exercise_supervisor(kill_daemon: bool) {
+    let root = std::env::temp_dir().join(format!(
+        "daemon-parallel-{}-{kill_daemon}",
+        std::process::id()
+    ));
     let mut store = SqliteStore::create(&root).unwrap();
     store.set_task_capacity(2).unwrap();
     store.initialize_tool_budget(8).unwrap();
-    for id in ["a", "b", "same", "extra"] {
+    for id in ["a", "b", "same", "extra", "third"] {
         store
             .create_task(
                 &Task {
@@ -83,6 +95,7 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
         ("b", "mock/b", "bwrite", "bread"),
         ("same", "mock/a", "swrite", "sread"),
         ("extra", "mock/extra", "ewrite", "eread"),
+        ("third", "mock/third", "twrite", "tread"),
     ] {
         let path = root.join(format!("{id}.json"));
         std::fs::write(&path, json!({"store":root,"task":id,"revision":1,"approval":approval,"read_approval":read_approval,"resource":resource,"data_class":"public","permitted_text":"approved","expected":"approved","expires_unix":expires,"mode":"write","context":"synthetic objective"}).to_string()).unwrap();
@@ -93,9 +106,12 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     std::fs::write(&worker, json!({"store":root,"owners":owners}).to_string()).unwrap();
     let (ready_tx, ready_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
+    let (second_tx, second_rx) = mpsc::channel();
+    let (release_second_tx, release_second_rx) = mpsc::channel();
     let proposal = json!({"kind":"tool","request":request}).to_string();
     let server = std::thread::spawn(move || {
-        for index in 0..2 {
+        let mut release_rx = Some(release_rx);
+        for index in 0..3 {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(25)))
@@ -126,7 +142,16 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
             }
             if index == 1 {
                 ready_tx.send(()).unwrap();
-                let _ = release_rx.recv_timeout(Duration::from_secs(30));
+                let release_rx = release_rx.take().unwrap();
+                std::thread::spawn(move || {
+                    let _stream = stream;
+                    let _ = release_rx.recv_timeout(Duration::from_secs(30));
+                });
+                continue;
+            }
+            if index == 2 {
+                second_tx.send(()).unwrap();
+                let _ = release_second_rx.recv_timeout(Duration::from_secs(30));
                 return;
             }
             let body = format!(
@@ -216,6 +241,32 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
         "same-resource claim bypassed the live lock"
     );
     drop(check);
+    db.execute(
+        "UPDATE task_queue SET state='queued' WHERE task_id='extra' AND state='paused'",
+        [],
+    )
+    .unwrap();
+    second_rx.recv_timeout(Duration::from_secs(25)).unwrap();
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.enqueue_task("third", "mock/third").unwrap();
+    drop(store);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        let (running, queued): (i64, bool) = db.query_row(
+            "SELECT (SELECT count(*) FROM task_queue WHERE state='running'), (SELECT state='queued' FROM task_queue WHERE task_id='third')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).unwrap();
+        assert_eq!((running, queued), (2, true));
+        let children = std::fs::read_to_string(format!(
+            "/proc/{}/task/{}/children",
+            daemon.0.id(),
+            daemon.0.id()
+        ))
+        .unwrap();
+        assert!(children.split_whitespace().count() <= 2);
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let children = std::fs::read_to_string(format!(
         "/proc/{}/task/{}/children",
         daemon.0.id(),
@@ -232,18 +283,35 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
         "daemon exceeded configured child capacity"
     );
     assert_eq!(
-        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },
+        unsafe {
+            libc::kill(
+                daemon.0.id() as i32,
+                if kill_daemon {
+                    libc::SIGKILL
+                } else {
+                    libc::SIGTERM
+                },
+            )
+        },
         0
     );
     wait_until(|| daemon.0.try_wait().unwrap().is_some());
-    assert!(daemon.0.wait().unwrap().success());
+    assert_eq!(daemon.0.wait().unwrap().success(), !kill_daemon);
     for pid in children {
-        assert!(
-            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
-            "worker survived daemon shutdown: {pid}"
+        wait_until(
+            || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                Err(_) => true,
+                Ok(stat) => {
+                    kill_daemon
+                        && stat
+                            .rsplit_once(") ")
+                            .is_some_and(|(_, rest)| rest.starts_with('Z'))
+                }
+            },
         );
     }
     let _ = release_tx.send(());
+    let _ = release_second_tx.send(());
     server.join().unwrap();
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
