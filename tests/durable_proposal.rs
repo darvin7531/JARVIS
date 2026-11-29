@@ -269,5 +269,11 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
         )
     );
     drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(
+        store.claim_task_identity("task").unwrap().is_some(),
+        "approved parked proposal must be reclaimable after restart"
+    );
+    drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
