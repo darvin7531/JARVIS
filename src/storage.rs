@@ -653,7 +653,8 @@ impl SqliteStore {
     }
 
     /// Trusted owner only. The decision matches every displayed field and is one-shot.
-    /// A decision is not an approval usable by the broker until integration rechecks policy.
+    /// A parked approval issues its exact broker authorization and queues it atomically.
+    /// The broker must still validate the trusted contract at execution.
     pub fn decide_tool_proposal(
         &mut self,
         proposal: &ToolProposal,
@@ -663,10 +664,28 @@ impl SqliteStore {
             return Err(StorageError::OperationFailed);
         }
         let status = if approve { "approved" } else { "denied" };
-        let changed = self.db.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4) AND (NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3) OR EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3 AND revision=?4 AND state='waiting_approval' AND wait_key=?2 AND wait_request=?5 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))))", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4) AND (NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3) OR EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3 AND revision=?4 AND state='waiting_approval' AND wait_key=?2 AND wait_request=?5 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))))", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
+        if approve {
+            let parked: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?1)",
+                [&proposal.task],
+                |r| r.get(0),
+            )?;
+            if parked {
+                if tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT id, task_id, revision, request, expires FROM tool_proposals WHERE id=?1 AND status='approved' AND expires > CAST(strftime('%s','now') AS INTEGER)", [&proposal.id])? != 1
+                    || tx.execute("UPDATE task_queue SET state='queued' WHERE task_id=?1 AND revision=?2 AND state='waiting_approval' AND wait_key=?3 AND wait_request=?4 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", params![proposal.task, proposal.revision, proposal.id, proposal.request])? != 1
+                {
+                    return Err(StorageError::OperationFailed);
+                }
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
