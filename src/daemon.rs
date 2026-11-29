@@ -296,7 +296,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                         .map_err(|_| "worker_failed")?
                         .is_some()
                     {
-                        children.swap_remove(i);
+                        let _ = children.swap_remove(i).wait();
                     } else {
                         i += 1;
                     }
