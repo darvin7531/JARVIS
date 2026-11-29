@@ -130,6 +130,10 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
         .claim_task_identity("independent")
         .unwrap()
         .expect("independent claim");
+    assert!(store
+        .reserve_tokens_with_claim(100, 10, Some(("independent", 1)), Some(&claim))
+        .unwrap()
+        .is_none());
     let contract = TaskContract {
         scopes: vec![Scope::Write],
         tool: "write".into(),
