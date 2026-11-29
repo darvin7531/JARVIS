@@ -12,7 +12,9 @@ use std::{
 struct Guard(Child);
 impl Drop for Guard {
     fn drop(&mut self) {
-        unsafe { libc::kill(-(self.0.id() as i32), libc::SIGKILL); }
+        unsafe {
+            libc::kill(-(self.0.id() as i32), libc::SIGKILL);
+        }
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
@@ -20,11 +22,16 @@ impl Drop for Guard {
 fn wait_until(mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(25);
     while !f() {
-        assert!(Instant::now() < deadline, "timed out waiting for daemon state");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for daemon state"
+        );
         std::thread::yield_now();
     }
 }
-fn command() -> Command { Command::new(env!("CARGO_BIN_EXE_jarvis")) }
+fn command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_jarvis"))
+}
 
 #[test]
 fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_workers() {
@@ -33,13 +40,37 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     store.set_task_capacity(2).unwrap();
     store.initialize_tool_budget(8).unwrap();
     for id in ["a", "b", "same", "extra"] {
-        store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
     }
     let expiry = SystemTime::now() + Duration::from_secs(300);
     let expires = expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let request = ToolRequest { tool:"write".into(), action:"write".into(), resource:"mock/b".into(), data_class:DataClass::Public, arguments:json!({"text":"approved"}) };
-    let read = ToolRequest { tool:"read".into(), action:"read".into(), resource:"mock/b".into(), data_class:DataClass::Public, arguments:json!({"text":""}) };
-    store.issue_tool_approval("bread", "b", 1, &read, expiry).unwrap();
+    let request = ToolRequest {
+        tool: "write".into(),
+        action: "write".into(),
+        resource: "mock/b".into(),
+        data_class: DataClass::Public,
+        arguments: json!({"text":"approved"}),
+    };
+    let read = ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/b".into(),
+        data_class: DataClass::Public,
+        arguments: json!({"text":""}),
+    };
+    store
+        .issue_tool_approval("bread", "b", 1, &read, expiry)
+        .unwrap();
     store.enqueue_task("b", "mock/b").unwrap();
     drop(store);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -47,7 +78,12 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     let config = root.join("model.json");
     std::fs::write(&config, json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":4096,"max_input_tokens":2048}}).to_string()).unwrap();
     let mut owners = Vec::new();
-    for (id, resource, approval, read_approval) in [("a","mock/a","awrite","aread"),("b","mock/b","bwrite","bread"),("same","mock/a","swrite","sread"),("extra","mock/extra","ewrite","eread")] {
+    for (id, resource, approval, read_approval) in [
+        ("a", "mock/a", "awrite", "aread"),
+        ("b", "mock/b", "bwrite", "bread"),
+        ("same", "mock/a", "swrite", "sread"),
+        ("extra", "mock/extra", "ewrite", "eread"),
+    ] {
         let path = root.join(format!("{id}.json"));
         std::fs::write(&path, json!({"store":root,"task":id,"revision":1,"approval":approval,"read_approval":read_approval,"resource":resource,"data_class":"public","permitted_text":"approved","expected":"approved","expires_unix":expires,"mode":"write","context":"synthetic objective"}).to_string()).unwrap();
         owners.push(json!({"owner":path,"config":config}));
@@ -61,28 +97,62 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     let server = std::thread::spawn(move || {
         for index in 0..2 {
             let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(25))).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(25)))
+                .unwrap();
             let mut bytes = Vec::new();
             let mut buf = [0; 4096];
             let start = loop {
-                let n = stream.read(&mut buf).unwrap(); assert!(n > 0);
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
                 bytes.extend_from_slice(&buf[..n]);
-                if let Some(p) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break p+4; }
+                if let Some(p) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break p + 4;
+                }
             };
             let headers = String::from_utf8_lossy(&bytes[..start]);
-            let length: usize = headers.lines().find_map(|line| { let (k,v)=line.split_once(':')?; k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().unwrap()) }).unwrap();
-            while bytes.len() < start + length { let n=stream.read(&mut buf).unwrap(); assert!(n>0); bytes.extend_from_slice(&buf[..n]); }
+            let length: usize = headers
+                .lines()
+                .find_map(|line| {
+                    let (k, v) = line.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse().unwrap())
+                })
+                .unwrap();
+            while bytes.len() < start + length {
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+            }
             if index == 1 {
                 ready_tx.send(()).unwrap();
                 let _ = release_rx.recv_timeout(Duration::from_secs(30));
                 return;
             }
-            let body = format!("{}\n{}\n", json!({"response":proposal,"done":false}),json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10}));
-            write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+            let body = format!(
+                "{}\n{}\n",
+                json!({"response":proposal,"done":false}),
+                json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10})
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
         }
     });
-    let result = command().args(["worker","--once","--config"]).arg(&worker).output().unwrap();
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let result = command()
+        .args(["worker", "--once", "--config"])
+        .arg(&worker)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let mut store = SqliteStore::open(&root).unwrap();
     let saved = store.tool_proposal("bwrite").unwrap().unwrap();
     store.decide_tool_proposal(&saved, true).unwrap();
@@ -92,31 +162,87 @@ fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_worke
     drop(store);
     // Keep B queued until A has reached the provider barrier.
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute("UPDATE task_queue SET state='paused' WHERE task_id IN ('b','extra')", []).unwrap();
+    db.execute(
+        "UPDATE task_queue SET state='paused' WHERE task_id IN ('b','extra')",
+        [],
+    )
+    .unwrap();
     let socket = root.join("daemon.sock");
     use std::os::unix::process::CommandExt;
     let mut daemon_command = command();
-    daemon_command.args(["daemon","--config"]).arg(&worker).arg("--socket").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    unsafe { daemon_command.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }); }
+    daemon_command
+        .args(["daemon", "--config"])
+        .arg(&worker)
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    unsafe {
+        daemon_command.pre_exec(|| {
+            if libc::setsid() < 0 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
     let mut daemon = Guard(daemon_command.spawn().unwrap());
     ready_rx.recv_timeout(Duration::from_secs(25)).unwrap();
     // The extra task can fill the other slot, so it must be held until B completes.
-    db.execute("UPDATE task_queue SET state='paused' WHERE task_id='extra' AND state='queued'", []).unwrap();
-    db.execute("UPDATE task_queue SET state='queued' WHERE task_id='b' AND state='paused'", []).unwrap();
-    wait_until(|| db.query_row("SELECT state='closed' FROM task_queue WHERE task_id='b'", [], |r| r.get::<_,bool>(0)).unwrap());
+    db.execute(
+        "UPDATE task_queue SET state='paused' WHERE task_id='extra' AND state='queued'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE task_queue SET state='queued' WHERE task_id='b' AND state='paused'",
+        [],
+    )
+    .unwrap();
+    wait_until(|| {
+        db.query_row(
+            "SELECT state='closed' FROM task_queue WHERE task_id='b'",
+            [],
+            |r| r.get::<_, bool>(0),
+        )
+        .unwrap()
+    });
     let evidence: (String,i64,i64,i64,i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/b'), (SELECT count(*) FROM tool_executions WHERE approval_id IN ('bwrite','bread') AND pending=0), (SELECT count(*) FROM inference_budget WHERE task_id='b'), (SELECT count(*) FROM task_queue WHERE task_id='a' AND state='running'), (SELECT count(*) FROM task_queue WHERE task_id='same' AND state='queued')",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
-    assert_eq!(evidence, ("approved".into(),2,1,1,1));
+    assert_eq!(evidence, ("approved".into(), 2, 1, 1, 1));
     let mut check = SqliteStore::open(&root).unwrap();
-    assert!(check.claim_task_identity("same").unwrap().is_none(), "same-resource claim bypassed the live lock");
+    assert!(
+        check.claim_task_identity("same").unwrap().is_none(),
+        "same-resource claim bypassed the live lock"
+    );
     drop(check);
-    let children = std::fs::read_to_string(format!("/proc/{}/task/{}/children", daemon.0.id(), daemon.0.id())).unwrap();
-    let children: Vec<u32> = children.split_whitespace().map(|p| p.parse().unwrap()).collect();
+    let children = std::fs::read_to_string(format!(
+        "/proc/{}/task/{}/children",
+        daemon.0.id(),
+        daemon.0.id()
+    ))
+    .unwrap();
+    let children: Vec<u32> = children
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .collect();
     assert!(!children.is_empty(), "blocked provider worker not found");
-    assert!(children.len() <= 2, "daemon exceeded configured child capacity");
-    assert_eq!(unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },0);
+    assert!(
+        children.len() <= 2,
+        "daemon exceeded configured child capacity"
+    );
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },
+        0
+    );
     wait_until(|| daemon.0.try_wait().unwrap().is_some());
     assert!(daemon.0.wait().unwrap().success());
-    for pid in children { assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "worker survived daemon shutdown: {pid}"); }
+    for pid in children {
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "worker survived daemon shutdown: {pid}"
+        );
+    }
     let _ = release_tx.send(());
     server.join().unwrap();
     drop(db);
