@@ -733,12 +733,10 @@ impl SqliteStore {
                 [&proposal.task],
                 |r| r.get(0),
             )?;
-            if parked {
-                if tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT id, task_id, revision, request, expires FROM tool_proposals WHERE id=?1 AND status='approved' AND expires > CAST(strftime('%s','now') AS INTEGER)", [&proposal.id])? != 1
-                    || tx.execute("UPDATE task_queue SET state='queued' WHERE task_id=?1 AND revision=?2 AND state='waiting_approval' AND wait_key=?3 AND wait_request=?4 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", params![proposal.task, proposal.revision, proposal.id, proposal.request])? != 1
-                {
-                    return Err(StorageError::OperationFailed);
-                }
+            if parked && (tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT id, task_id, revision, request, expires FROM tool_proposals WHERE id=?1 AND status='approved' AND expires > CAST(strftime('%s','now') AS INTEGER)", [&proposal.id])? != 1
+                || tx.execute("UPDATE task_queue SET state='queued' WHERE task_id=?1 AND revision=?2 AND state='waiting_approval' AND wait_key=?3 AND wait_request=?4 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", params![proposal.task, proposal.revision, proposal.id, proposal.request])? != 1)
+            {
+                return Err(StorageError::OperationFailed);
             }
         }
         tx.commit()?;
