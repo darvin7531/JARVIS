@@ -44,9 +44,7 @@ fn killed_claimed_workers_retry_only_to_limit() {
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <unistd.h>
-ssize_t send(int fd, const void *buf, size_t len, int flags) {
-    ssize_t (*real_send)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
-    ssize_t result = real_send(fd, buf, len, flags);
+static void stop_after_send(int fd, ssize_t result) {
     const char *claim_fd = getenv("JARVIS_CLAIM_FD");
     const char *dir = getenv("JARVIS_TEST_PAUSE_DIR");
     if (result > 0 && claim_fd && dir && fd == atoi(claim_fd)) {
@@ -55,6 +53,17 @@ ssize_t send(int fd, const void *buf, size_t len, int flags) {
         FILE *f = fopen(path, "w");
         if (f) { fclose(f); for (;;) pause(); }
     }
+}
+ssize_t send(int fd, const void *buf, size_t len, int flags) {
+    ssize_t (*real_send)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
+    ssize_t result = real_send(fd, buf, len, flags);
+    stop_after_send(fd, result);
+    return result;
+}
+ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *addr, socklen_t addrlen) {
+    ssize_t (*real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "sendto");
+    ssize_t result = real_sendto(fd, buf, len, flags, addr, addrlen);
+    stop_after_send(fd, result);
     return result;
 }
 "#,
