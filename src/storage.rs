@@ -803,7 +803,7 @@ impl SqliteStore {
                 Scope::Write => "write",
             })
             .collect();
-        let expected = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": expires}).to_string();
+        let expected = serde_json::json!({"scopes": scopes, "tool": contract.tool, "action": contract.action, "resource": contract.resource, "denied_resources": contract.denied_resources, "data_class": contract.data_class, "permitted_text": contract.permitted_text, "expires_at": expires});
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -835,7 +835,7 @@ impl SqliteStore {
         )
         .map_err(|_| StorageError::OperationFailed)?;
         use subtle::ConstantTimeEq;
-        let valid = bool::from(digest.ct_eq(owner_binding)) && saved.to_string() == expected;
+        let valid = bool::from(digest.ct_eq(owner_binding)) && saved == expected;
         let parsed: crate::tool_policy::ToolRequest =
             serde_json::from_str(&request).map_err(|_| StorageError::OperationFailed)?;
         if !valid || crate::tool_policy::validate_request(contract, &parsed).is_err() {
