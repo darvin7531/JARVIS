@@ -162,4 +162,7 @@ Pause applies only before dispatch; resume restores the prior wait or queue stat
 Cancel of a running task retains its claim for reconciliation and cannot undo an
 in-flight effect. Event requires the exact wait key and does not bypass approval
 checks. A socket failure can leave the result of a mutation unknown; inspect state
-before retrying. These commands do not authenticate the operator.
+before retrying. Same-UID peers are trusted, not authenticated as the owner;
+any process with that UID can issue these commands or impersonate the daemon.
+R07 must establish an authenticated authorization boundary before real
+infrastructure or untrusted same-UID processes are introduced.
