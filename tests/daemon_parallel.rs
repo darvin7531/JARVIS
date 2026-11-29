@@ -34,6 +34,32 @@ fn command() -> Command {
 }
 
 #[test]
+fn empty_queue_does_not_start_workers() {
+    let root = std::env::temp_dir().join(format!("daemon-idle-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.set_task_capacity(64).unwrap();
+    drop(store);
+    let worker = root.join("worker.json");
+    std::fs::write(&worker, json!({"store":root,"owners":[]}).to_string()).unwrap();
+    let socket = root.join("daemon.sock");
+    let mut daemon = Guard(command().args(["daemon", "--config"]).arg(&worker)
+        .arg("--socket").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null())
+        .stderr(Stdio::null()).spawn().unwrap());
+    wait_until(|| socket.exists() || daemon.0.try_wait().unwrap().is_some());
+    assert!(socket.exists(), "daemon failed to start");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut seen = std::collections::HashSet::new();
+    while Instant::now() < deadline {
+        let children = std::fs::read_to_string(format!("/proc/{}/task/{}/children", daemon.0.id(), daemon.0.id())).unwrap();
+        seen.extend(children.split_whitespace().map(str::to_owned));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(seen.len() <= 1, "idle daemon started {} workers", seen.len());
+    drop(daemon);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_workers() {
     exercise_supervisor(false);
 }
