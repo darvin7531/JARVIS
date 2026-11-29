@@ -16,6 +16,22 @@ impl Drop for Guard {
 }
 
 #[test]
+fn opening_current_store_does_not_require_a_writer_lock() {
+    let root = std::env::temp_dir().join(format!("claim-open-contention-{}", std::process::id()));
+    drop(SqliteStore::create(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let opened = SqliteStore::open(&root);
+    db.execute_batch("ROLLBACK").unwrap();
+    assert!(
+        opened.is_ok(),
+        "opening a current schema must not reserve a writer lock"
+    );
+    drop(opened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_fails_closed_on_exclusive_sqlite_lock() {
     for cancel in [false] {
         let root =
