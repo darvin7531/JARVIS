@@ -544,25 +544,6 @@ fn run_owner_inner(
         },
         expires_at: expires,
     };
-    if configured {
-        if let Some(claim) = claim {
-            let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-            let expiry = i64::try_from(owner.expires_unix).map_err(|_| "agent_expired")?;
-            store
-                .park_claimed_proposal(
-                    &owner.approval,
-                    &owner.task,
-                    owner.revision,
-                    &proposal,
-                    &contract,
-                    expiry,
-                    claim,
-                    &cancelled,
-                )
-                .map_err(|_| "agent_storage")?;
-            return Ok(());
-        }
-    }
     let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     let mut broker = Broker::with_approval(
         contract,
