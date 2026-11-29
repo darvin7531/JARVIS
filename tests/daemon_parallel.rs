@@ -1,0 +1,111 @@
+use jarvis::storage::{SqliteStore, Task};
+use jarvis::tool_policy::{DataClass, ToolRequest};
+use serde_json::json;
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+struct Guard(Child);
+impl Drop for Guard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+fn wait_until(mut f: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while !f() {
+        assert!(Instant::now() < deadline, "timed out waiting for daemon state");
+        std::thread::yield_now();
+    }
+}
+fn command() -> Command { Command::new(env!("CARGO_BIN_EXE_jarvis")) }
+
+#[test]
+fn blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_workers() {
+    let root = std::env::temp_dir().join(format!("daemon-parallel-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.set_task_capacity(2).unwrap();
+    store.initialize_tool_budget(8).unwrap();
+    for id in ["a", "b", "same", "extra"] {
+        store.create_task(&Task { id: id.into(), version: 1, title: id.into() }, "created", &[]).unwrap();
+    }
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let expires = expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let request = ToolRequest { tool:"write".into(), action:"write".into(), resource:"mock/b".into(), data_class:DataClass::Public, arguments:json!({"text":"approved"}) };
+    let read = ToolRequest { tool:"read".into(), action:"read".into(), resource:"mock/b".into(), data_class:DataClass::Public, arguments:json!({"text":""}) };
+    store.issue_tool_approval("bread", "b", 1, &read, expiry).unwrap();
+    store.enqueue_task("b", "mock/b").unwrap();
+    drop(store);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = root.join("model.json");
+    std::fs::write(&config, json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":4096,"max_input_tokens":2048}}).to_string()).unwrap();
+    let mut owners = Vec::new();
+    for (id, resource, approval, read_approval) in [("a","mock/a","awrite","aread"),("b","mock/b","bwrite","bread"),("same","mock/a","swrite","sread"),("extra","mock/extra","ewrite","eread")] {
+        let path = root.join(format!("{id}.json"));
+        std::fs::write(&path, json!({"store":root,"task":id,"revision":1,"approval":approval,"read_approval":read_approval,"resource":resource,"data_class":"public","permitted_text":"approved","expected":"approved","expires_unix":expires,"mode":"write","context":"synthetic objective"}).to_string()).unwrap();
+        owners.push(json!({"owner":path,"config":config}));
+    }
+    let worker = root.join("worker.json");
+    // Initially only B is queued, so the first provider request parks its proposal.
+    std::fs::write(&worker, json!({"store":root,"owners":owners}).to_string()).unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let proposal = json!({"kind":"tool","request":request}).to_string();
+    let server = std::thread::spawn(move || {
+        for index in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(25))).unwrap();
+            let mut bytes = Vec::new();
+            let mut buf = [0; 4096];
+            let start = loop {
+                let n = stream.read(&mut buf).unwrap(); assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+                if let Some(p) = bytes.windows(4).position(|w| w == b"\r\n\r\n") { break p+4; }
+            };
+            let headers = String::from_utf8_lossy(&bytes[..start]);
+            let length: usize = headers.lines().find_map(|line| { let (k,v)=line.split_once(':')?; k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse().unwrap()) }).unwrap();
+            while bytes.len() < start + length { let n=stream.read(&mut buf).unwrap(); assert!(n>0); bytes.extend_from_slice(&buf[..n]); }
+            if index == 1 {
+                ready_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_secs(30));
+                return;
+            }
+            let body = format!("{}\n{}\n", json!({"response":proposal,"done":false}),json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10}));
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",body.len(),body).unwrap();
+        }
+    });
+    let result = command().args(["worker","--once","--config"]).arg(&worker).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    let mut store = SqliteStore::open(&root).unwrap();
+    let saved = store.tool_proposal("bwrite").unwrap().unwrap();
+    store.decide_tool_proposal(&saved, true).unwrap();
+    store.enqueue_task("a", "mock/a").unwrap();
+    store.enqueue_task("same", "mock/a").unwrap();
+    store.enqueue_task("extra", "mock/extra").unwrap();
+    drop(store);
+    // Keep B queued until A has reached the provider barrier.
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("UPDATE task_queue SET state='paused' WHERE task_id IN ('b','extra')", []).unwrap();
+    let socket = root.join("daemon.sock");
+    let mut daemon = Guard(command().args(["daemon","--config"]).arg(&worker).arg("--socket").arg(&socket).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    ready_rx.recv_timeout(Duration::from_secs(25)).unwrap();
+    // The extra task can fill the other slot, so it must be held until B completes.
+    db.execute("UPDATE task_queue SET state='paused' WHERE task_id='extra' AND state='queued'", []).unwrap();
+    db.execute("UPDATE task_queue SET state='queued' WHERE task_id='b' AND state='paused'", []).unwrap();
+    wait_until(|| db.query_row("SELECT state='closed' FROM task_queue WHERE task_id='b'", [], |r| r.get::<_,bool>(0)).unwrap());
+    let evidence: (String,i64,i64,i64,i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource='mock/b'), (SELECT count(*) FROM tool_executions WHERE approval_id IN ('bwrite','bread') AND pending=0), (SELECT count(*) FROM inference_budget WHERE task_id='b'), (SELECT count(*) FROM task_queue WHERE task_id='a' AND state='running'), (SELECT count(*) FROM task_queue WHERE task_id='same' AND state='queued')",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+    assert_eq!(evidence, ("approved".into(),2,1,1,1));
+    assert_eq!(unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },0);
+    wait_until(|| daemon.0.try_wait().unwrap().is_some());
+    assert!(daemon.0.wait().unwrap().success());
+    let _ = release_tx.send(());
+    server.join().unwrap();
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
