@@ -47,6 +47,16 @@ fn worker_parks_model_proposal_for_owner() {
 }
 
 #[test]
+fn worker_resumes_approved_proposal_after_restart_without_inference() {
+    run_worker("resume");
+}
+
+#[test]
+fn worker_does_not_resume_denied_proposal() {
+    run_worker("deny");
+}
+
+#[test]
 fn worker_rejects_out_of_scope_unapproved_proposal() {
     run_worker("out_of_scope");
 }
@@ -105,7 +115,7 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if case != "park" && case != "out_of_scope" {
+    if !matches!(case, "park" | "resume" | "deny" | "out_of_scope") {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -299,7 +309,7 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
-    if case == "park" {
+    if matches!(case, "park" | "resume" | "deny") {
         assert!(
             output.status.success(),
             "{}",
@@ -315,6 +325,27 @@ fn run_worker(case: &str) {
         );
         assert_eq!((approvals, writes), (0, 0));
         drop(db);
+        if case != "park" {
+            let mut store = SqliteStore::open(&root).unwrap();
+            let proposal = store.tool_proposal("write").unwrap().unwrap();
+            store.decide_tool_proposal(&proposal, case == "resume").unwrap();
+            drop(store);
+            for _ in 0..2 {
+                let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["worker", "--once", "--config"])
+                    .arg(&worker_path)
+                    .output()
+                    .unwrap();
+                assert!(retry.status.success(), "{}", String::from_utf8_lossy(&retry.stderr));
+            }
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            if case == "resume" {
+                assert_eq!(state, ("closed".into(), 2, 1, 1));
+            } else {
+                assert_eq!(state, ("waiting_approval".into(), 0, 1, 0));
+            }
+        }
         std::fs::remove_dir_all(root).unwrap();
         return;
     }
