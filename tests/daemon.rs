@@ -138,6 +138,15 @@ fn daemon_client_queue_survives_stop_and_restart() {
                 serde_json::json!(["queued", 1])
             );
         }
+        if pass == 0 {
+            child.kill().unwrap();
+            assert!(!child.wait().unwrap().success());
+            assert!(socket.exists());
+            assert!(!launch().wait().unwrap().success());
+            assert!(socket.exists());
+            std::fs::remove_file(&socket).unwrap();
+            continue;
+        }
         assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
         let until = Instant::now() + Duration::from_secs(5);
         while child.try_wait().unwrap().is_none() && Instant::now() < until {
