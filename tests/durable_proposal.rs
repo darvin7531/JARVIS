@@ -237,9 +237,9 @@ fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
     let proposal = store.tool_proposal("proposal").unwrap().unwrap();
     store.decide_tool_proposal(&proposal, true).unwrap();
     drop(store);
-    let mut store = SqliteStore::open(&dir).unwrap();
-    store.queue_signal("task", 1, "proposal").unwrap();
-    assert!(store.claim_task_identity("task").unwrap().is_some());
-    drop(store);
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let state: (String, String, String, i64) = db.query_row("SELECT q.state, a.request, a.task_id, a.expires FROM task_queue q JOIN tool_approvals a ON a.id=q.wait_key WHERE q.task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    assert_eq!(state, ("queued".into(), proposal.request.clone(), "task".into(), expires));
+    drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
