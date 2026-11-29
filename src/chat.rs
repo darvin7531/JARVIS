@@ -686,6 +686,27 @@ mod claim_inference_regression {
     }
 
     #[test]
+    fn unqueued_agent_can_use_separate_budget_store() {
+        let root = std::env::temp_dir().join(format!("separate-inference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let owner = root.join("owner");
+        let budget = root.join("budget");
+        let mut store = SqliteStore::create(&owner).unwrap();
+        SqliteStore::create(&budget).unwrap();
+        store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+        assert!(store.agent_step_with_claim("task", 1, 2, 2, None).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":budget,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+        let result = agent_inference(&config, "hello", "hello", DataClass::Public, &Arc::new(AtomicBool::new(false)), SystemTime::now() + Duration::from_secs(60), ("task", 1), &owner, None);
+        assert!(result.is_err_and(|(_, dispatched)| dispatched), "separate-store inference was not dispatched");
+        assert!(listener.accept().is_ok());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn queued_work_without_claim_cannot_reserve() {
         let root = std::env::temp_dir().join(format!("unclaimed-inference-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
