@@ -587,7 +587,7 @@ fn run_worker(case: &str) {
                     .output()
                     .unwrap();
                 let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-                let state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT consumed FROM tool_approvals WHERE id='write')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+                let state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT consumed FROM tool_approvals WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='write'))", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
                 assert_eq!(state, (0, 0, 0));
                 drop(db);
                 std::fs::remove_dir_all(root).unwrap();

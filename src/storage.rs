@@ -1257,7 +1257,7 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= contract_expires {
             return Ok(Some(false));
         }
-        let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1)", params![id, task, revision, request, now])?;
+        let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1) AND NOT EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id=?2 AND (p.approval_id IS NOT ?1 OR p.status != 'approved' OR p.task_id != ?2 OR p.revision != ?3 OR p.request != ?4 OR p.expires <= ?5))", params![id, task, revision, request, now])?;
         if changed != 1 {
             return Ok(Some(false));
         }
