@@ -1,7 +1,8 @@
 use jarvis::storage::{SqliteStore, Task};
 use jarvis::tool_policy::{DataClass, Scope, TaskContract, ToolRequest};
 use std::{
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Write},
+    os::unix::net::UnixStream,
     process::{Command, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -49,6 +50,27 @@ fn submitted_decision_timeout_is_unknown_and_recoverable() {
     store
         .create_tool_proposal("one", "task", 1, &request, &contract, expires)
         .unwrap();
+    for id in ["race", "expired"] {
+        store
+            .create_tool_proposal(id, "task", 1, &request, &contract, expires)
+            .unwrap();
+    }
+    store
+        .create_task(
+            &Task {
+                id: "cancel-task".into(),
+                version: 1,
+                title: "cancel".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store
+        .create_tool_proposal("cancel", "cancel-task", 1, &request, &contract, expires)
+        .unwrap();
+    store.enqueue_task("cancel-task", "mock/item").unwrap();
+    store.queue_cancel("cancel-task", 1).unwrap();
     drop(store);
     let socket = root.join("daemon.sock");
     let config = root.join("worker.json");
@@ -95,6 +117,8 @@ fn submitted_decision_timeout_is_unknown_and_recoverable() {
         .unwrap()
         .write_all(b"approve\n")
         .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(unsafe { libc::kill(client.id() as i32, libc::SIGTERM) }, 0);
     let output = client.wait_with_output().unwrap();
     assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGCONT) }, 0);
     assert!(!output.status.success());
@@ -130,6 +154,43 @@ fn submitted_decision_timeout_is_unknown_and_recoverable() {
         .unwrap();
     assert!(recovered.status.success());
     assert!(String::from_utf8_lossy(&recovered.stdout).contains("approved"));
+    let snapshot = |id: &str| {
+        let store = SqliteStore::open(&root).unwrap();
+        serde_json::to_string(&store.tool_proposal(id).unwrap().unwrap()).unwrap()
+    };
+    let send = |id: &str, command: &str, snapshot: &str| {
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        let body =
+            serde_json::json!({"command": command, "task": id, "resource": snapshot}).to_string();
+        stream.write_all(body.as_bytes()).unwrap();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    let race = snapshot("race");
+    std::thread::scope(|scope| {
+        let a = scope.spawn(|| send("race", "proposal_approve", &race));
+        let b = scope.spawn(|| send("race", "proposal_deny", &race));
+        let results = [a.join().unwrap(), b.join().unwrap()];
+        assert_eq!(results.iter().filter(|r| *r == "ok").count(), 1);
+        assert_eq!(results.iter().filter(|r| *r == "error").count(), 1);
+    });
+    assert_eq!(send("race", "proposal_approve", &race), "error");
+    db.execute("UPDATE tool_proposals SET expires=1 WHERE id='expired'", [])
+        .unwrap();
+    assert_eq!(
+        send("expired", "proposal_approve", &snapshot("expired")),
+        "error"
+    );
+    assert_eq!(
+        send("cancel", "proposal_approve", &snapshot("cancel")),
+        "error"
+    );
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM tool_approvals", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
     assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
     assert!(daemon.wait().unwrap().success());
     drop(db);
