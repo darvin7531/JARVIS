@@ -65,6 +65,19 @@ fn daemon_client_queue_survives_stop_and_restart() {
             }
         }
         assert!(client(&["ping"]).status.success());
+        let status = client(&["status"]);
+        assert!(status.status.success());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
+            serde_json::json!([["queued", 2]])
+        );
+        let inspect = client(&["inspect", "one"]);
+        assert!(inspect.status.success());
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&inspect.stdout).unwrap(),
+            serde_json::json!(["queued", 1])
+        );
+        assert!(!client(&["inspect", "missing"]).status.success());
         if pass == 0 {
             let mut slow = UnixStream::connect(&socket).unwrap();
             let sender = std::thread::spawn(move || {

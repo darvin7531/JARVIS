@@ -329,6 +329,26 @@ fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bo
 }
 
 impl SqliteStore {
+    /// Aggregate queue state without exposing task content or credentials.
+    pub fn queue_status(&self) -> Result<Vec<(String, i64)>, StorageError> {
+        let mut statement = self
+            .db
+            .prepare("SELECT state, count(*) FROM task_queue GROUP BY state ORDER BY state")?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// Inspect only state and revision; do not return checkpoints or requests.
+    pub fn queue_inspect(&self, task: &str) -> Result<Option<(String, Option<i64>)>, StorageError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT state, revision FROM task_queue WHERE task_id=?1",
+                [task],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?)
+    }
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {

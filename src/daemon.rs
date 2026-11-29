@@ -150,6 +150,15 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
             .ok()
             .and_then(|r| match r.command.as_str() {
                 "ping" if r.task.is_empty() && r.resource.is_empty() => Some("ok".into()),
+                "status" if r.task.is_empty() && r.resource.is_empty() => store
+                    .queue_status()
+                    .ok()
+                    .and_then(|status| serde_json::to_string(&status).ok()),
+                "inspect" if !r.task.is_empty() && r.resource.is_empty() => store
+                    .queue_inspect(&r.task)
+                    .ok()
+                    .flatten()
+                    .and_then(|state| serde_json::to_string(&state).ok()),
                 "enqueue" => (!r.task.is_empty()
                     && !r.resource.is_empty()
                     && store.enqueue_task(&r.task, &r.resource).is_ok())
@@ -182,9 +191,14 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
 pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
     if args.len() >= 4 && args[0] == "client" && args[1] == "--socket" {
         let mut stream = UnixStream::connect(&args[2]).map_err(|_| "socket_io")?;
+        if !peer_is_owner(&stream) {
+            return Err("socket_io");
+        }
         let command = args[3].to_str().ok_or("invalid_arguments")?;
         let (task, resource) = match (command, args.len()) {
             ("ping", 4) => ("", ""),
+            ("status", 4) => ("", ""),
+            ("inspect", 5) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
             ("enqueue", 6) => (
                 args[4].to_str().ok_or("invalid_arguments")?,
                 args[5].to_str().ok_or("invalid_arguments")?,
@@ -199,6 +213,10 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                 resource: resource.into(),
             },
         )?;
+        if matches!(command, "status" | "inspect") {
+            println!("{response}");
+            return Ok(());
+        }
         return if response == "ok" {
             Ok(())
         } else {
