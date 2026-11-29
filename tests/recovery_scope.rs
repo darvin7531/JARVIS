@@ -41,6 +41,38 @@ fn recovery_fails_closed_for_unproven_runtime_attribution() {
 }
 
 #[test]
+fn same_resource_remains_locked_by_open_runtime() {
+    let dir = std::env::temp_dir().join(format!("jarvis-recovery-same-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    for id in ["owner", "other"] {
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: id.into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task(id, "mock/a").unwrap();
+    }
+    store.set_task_capacity(2).unwrap();
+    let owner = store.claim_task_identity("owner").unwrap().unwrap();
+    assert!(store
+        .agent_step_with_claim("owner", 1, 2, 2, Some(&owner))
+        .unwrap());
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(!store.recover_task("owner").unwrap());
+    assert!(store.claim_task_identity("other").unwrap().is_none());
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn independent_recovery_fences_old_and_expired_claims() {
     for expired in [false, true] {
         let dir = std::env::temp_dir().join(format!(
@@ -77,15 +109,12 @@ fn independent_recovery_fences_old_and_expired_claims() {
         }
         let mut store = SqliteStore::open(&dir).unwrap();
         assert_eq!(store.recover_task("other").unwrap(), !expired);
-        if !expired {
-            let fresh = store.claim_task_identity("other").unwrap().unwrap();
-            assert!(store
-                .worker_claim_matches("other", 1, "mock/b", &fresh)
-                .unwrap());
-        }
         assert!(!store
             .agent_step_with_claim("other", 1, 2, 2, Some(&old))
             .unwrap());
+        if !expired {
+            assert!(store.claim_task_identity("other").unwrap().is_none());
+        }
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
     }
