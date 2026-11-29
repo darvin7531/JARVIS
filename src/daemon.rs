@@ -163,7 +163,7 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
                     .ok()
                     .flatten()
                     .and_then(|state| serde_json::to_string(&state).ok()),
-                "pause" | "resume" | "cancel" | "event" if !r.task.is_empty() => {
+                "pause" | "resume" | "cancel" | "event" | "wait" if !r.task.is_empty() => {
                     r.revision.and_then(|revision| {
                         let result = match r.command.as_str() {
                             "pause" => store.queue_pause(&r.task, revision, &r.resource),
@@ -172,6 +172,9 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
                             }
                             "cancel" if r.resource.is_empty() => {
                                 store.queue_cancel(&r.task, revision)
+                            }
+                            "wait" if !r.resource.is_empty() => {
+                                store.queue_wait(&r.task, revision, &r.resource, None)
                             }
                             "event" if !r.resource.is_empty() => {
                                 store.queue_signal(&r.task, revision, &r.resource)
@@ -217,7 +220,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             return Err("socket_io");
         }
         let command = args[3].to_str().ok_or("invalid_arguments")?;
-        let revision = if matches!(command, "pause" | "resume" | "cancel" | "event") {
+        let revision = if matches!(command, "pause" | "resume" | "cancel" | "event" | "wait") {
             Some(
                 args.get(5)
                     .and_then(|v| v.to_str())
@@ -233,7 +236,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             ("status", 4) => ("", ""),
             ("inspect", 5) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
             ("resume" | "cancel", 6) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
-            ("pause" | "event", 7) => (
+            ("pause" | "event" | "wait", 7) => (
                 args[4].to_str().ok_or("invalid_arguments")?,
                 args[6].to_str().ok_or("invalid_arguments")?,
             ),

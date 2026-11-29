@@ -51,6 +51,7 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
             .unwrap();
     }
     store.enqueue_task("task", "mock/item").unwrap();
+    store.queue_wait("task", 1, "ready", None).unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute("INSERT INTO mock_state(resource, value, data_class) VALUES ('mock/item', 'seeded', 'public')", []).unwrap();
@@ -84,6 +85,25 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
         )
     };
     let mut daemon = launch(&root.join("first.sock"));
+    let socket = root.join("first.sock");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !socket.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(socket.exists());
+    let event = |key: &str| {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .arg("client")
+            .arg("--socket")
+            .arg(&socket)
+            .args(["event", "task", "1", key])
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(!event("wrong"));
+    assert!(matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock));
+    assert!(event("ready"));
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut stream = loop {
         match listener.accept() {
@@ -121,6 +141,14 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
         assert!(n > 0);
         request_bytes.extend_from_slice(&bytes[..n]);
     }
+    let wait = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .arg("client")
+        .arg("--socket")
+        .arg(root.join("first.sock"))
+        .args(["wait", "task", "1", "ready"])
+        .output()
+        .unwrap();
+    assert!(!wait.status.success());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let before: (String, i64, i64, i64, i64) = db.query_row("SELECT (SELECT state FROM task_queue WHERE task_id='task'), (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT consumed FROM tool_approvals WHERE id='first'), (SELECT count(*) FROM inference_budget WHERE task_id='task' AND pending=1), (SELECT count(*) FROM task_resource_locks WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(before, ("running".into(), 1, 1, 1, 1));
