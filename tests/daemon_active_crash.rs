@@ -137,7 +137,10 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
         .collect();
     assert_eq!(pids.len(), 1);
     // Stop the supervisor before killing the active worker so it cannot replace it.
-    assert_eq!(unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) }, 0);
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) },
+        0
+    );
     assert_eq!(unsafe { libc::kill(pids[0], libc::SIGKILL) }, 0);
     daemon.0.kill().unwrap();
     assert_eq!(
