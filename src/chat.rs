@@ -269,6 +269,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
         started,
         None,
         None,
+        None,
         &mut false,
         false,
         &mut |text| {
@@ -305,7 +306,19 @@ pub fn agent_inference(
     cancelled: &Arc<AtomicBool>,
     expires: SystemTime,
     task: (&str, i64),
+    owner_store: &std::path::Path,
+    claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<String, (&'static str, bool)> {
+    let workspace = &config
+        .budget
+        .as_ref()
+        .ok_or(("invalid_config", false))?
+        .workspace;
+    if std::fs::canonicalize(workspace).map_err(|_| ("budget_storage_failed", false))?
+        != std::fs::canonicalize(owner_store).map_err(|_| ("agent_storage", false))?
+    {
+        return Err(("invalid_config", false));
+    }
     // T0 is reserved for the exact standalone ping, not agent prompts.
     let tier = match jarvis::inference::classify(objective) {
         Tier::T0 => Tier::T1,
@@ -324,6 +337,7 @@ pub fn agent_inference(
         Instant::now(),
         Some(expires),
         Some(task),
+        claim,
         &mut dispatched,
         true,
         &mut |chunk| {
@@ -347,6 +361,7 @@ fn configured_inference(
     started: Instant,
     expires: Option<SystemTime>,
     task: Option<(&str, i64)>,
+    claim: Option<&jarvis::storage::WorkerClaim>,
     dispatched: &mut bool,
     json: bool,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
@@ -445,7 +460,7 @@ fn configured_inference(
         let mut store = jarvis::storage::SqliteStore::open(&budget.workspace)
             .map_err(|_| "budget_storage_failed")?;
         let id = store
-            .reserve_tokens_for_task(budget.limit_tokens, amount, task)
+            .reserve_tokens_with_claim(budget.limit_tokens, amount, task, claim)
             .map_err(|_| "budget_storage_failed")?
             .ok_or("budget_exceeded")?;
         (store, id)
@@ -476,6 +491,19 @@ fn configured_inference(
         deadline,
     };
     let mut failure = None;
+    if let Some((task, revision)) = task {
+        if !reservation
+            .0
+            .inference_claim_authorized(task, revision, claim)
+            .map_err(|_| "budget_storage_failed")?
+        {
+            reservation
+                .0
+                .settle_tokens(reservation.1, 0)
+                .map_err(|_| "budget_storage_failed")?;
+            return Err("agent_steps");
+        }
+    }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
     let proposal_schema = serde_json::json!({"oneOf":[
@@ -592,7 +620,17 @@ mod claim_inference_regression {
         let root = std::env::temp_dir().join(format!("claim-inference-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut store = SqliteStore::create(&root).unwrap();
-        store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         store.enqueue_task("task", "mock/item").unwrap();
         let claim = store.claim_task_identity("task").unwrap().unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -602,17 +640,35 @@ mod claim_inference_regression {
         let barrier = Arc::new(Barrier::new(2));
         let worker_barrier = barrier.clone();
         let worker = std::thread::spawn(move || {
-            assert!(store.agent_step_with_claim("task", 1, 2, 2, Some(&claim)).unwrap());
+            assert!(store
+                .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+                .unwrap());
             worker_barrier.wait();
             worker_barrier.wait();
-            agent_inference(&config, "hello", "hello", DataClass::Public, &Arc::new(AtomicBool::new(false)), SystemTime::now() + Duration::from_secs(60), ("task", 1))
+            agent_inference(
+                &config,
+                "hello",
+                "hello",
+                DataClass::Public,
+                &Arc::new(AtomicBool::new(false)),
+                SystemTime::now() + Duration::from_secs(60),
+                ("task", 1),
+                &config.budget.as_ref().unwrap().workspace,
+                Some(&claim),
+            )
         });
         barrier.wait();
-        SqliteStore::open(&root).unwrap().queue_cancel("task", 1).unwrap();
+        SqliteStore::open(&root)
+            .unwrap()
+            .queue_cancel("task", 1)
+            .unwrap();
         barrier.wait();
         let result = worker.join().unwrap();
         let accepted = listener.accept().is_ok();
         let _ = std::fs::remove_dir_all(root);
-        assert!(!accepted, "cancelled claim reached the provider: {result:?}");
+        assert!(
+            !accepted,
+            "cancelled claim reached the provider: {result:?}"
+        );
     }
 }

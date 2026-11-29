@@ -1408,11 +1408,28 @@ impl SqliteStore {
         amount: u64,
         task: Option<(&str, i64)>,
     ) -> Result<Option<i64>, StorageError> {
+        self.reserve_tokens_with_claim(limit, amount, task, None)
+    }
+
+    pub fn reserve_tokens_with_claim(
+        &mut self,
+        limit: u64,
+        amount: u64,
+        task: Option<(&str, i64)>,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<Option<i64>, StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
         let amount = i64::try_from(amount).map_err(|_| StorageError::OperationFailed)?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some((task, revision)) = task {
+            if !claim_authorized(&tx, task, revision, claim)? {
+                return Err(StorageError::OperationFailed);
+            }
+        } else if claim.is_some() {
+            return Err(StorageError::OperationFailed);
+        }
         tx.execute(
             "INSERT OR IGNORE INTO inference_budget_limit (id, tokens) VALUES (1, ?1)",
             [limit],
@@ -1452,6 +1469,15 @@ impl SqliteStore {
         let id = tx.last_insert_rowid();
         tx.commit()?;
         Ok(Some(id))
+    }
+
+    pub fn inference_claim_authorized(
+        &self,
+        task: &str,
+        revision: i64,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        claim_authorized(&self.db, task, revision, claim)
     }
 
     /// Replace a reservation only after terminal usage has been validated.
