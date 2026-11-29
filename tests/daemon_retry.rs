@@ -99,7 +99,7 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sock
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(root.join("daemon.stderr")).unwrap()))
             .spawn()
             .unwrap(),
     );
@@ -112,7 +112,9 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sock
             }
             assert!(
                 Instant::now() < deadline,
-                "worker {generation} did not report its claim"
+                "worker {generation} did not report its claim; queue={:?}; stderr={:?}",
+                db.query_row("SELECT state, claim_generation FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))),
+                std::fs::read_to_string(root.join("daemon.stderr"))
             );
             std::thread::sleep(Duration::from_millis(20));
         };
