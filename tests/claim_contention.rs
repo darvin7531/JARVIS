@@ -103,8 +103,14 @@ fn watcher_fails_closed_on_exclusive_sqlite_lock() {
         db.execute_batch("BEGIN EXCLUSIVE").unwrap();
         let probe = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         probe.busy_timeout(Duration::ZERO).unwrap();
-        let error = probe.query_row("SELECT state FROM task_queue", [], |r| r.get::<_, String>(0)).unwrap_err();
-        assert!(matches!(error, rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::DatabaseBusy));
+        let error = probe
+            .query_row("SELECT state FROM task_queue", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap_err();
+        assert!(
+            matches!(error, rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::DatabaseBusy)
+        );
         // The server stays silent: only active claim enforcement can close this connection promptly.
         let mut byte = [0];
         assert_eq!(
