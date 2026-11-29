@@ -107,7 +107,7 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
         .agent_step_with_claim("uncertain", 1, 2, 2, Some(&uncertain_claim))
         .unwrap());
     let reservation = store
-        .reserve_tokens_for_task(100, 10, Some(("uncertain", 1)))
+        .reserve_tokens_with_claim(100, 10, Some(("uncertain", 1)), Some(&uncertain_claim))
         .unwrap()
         .unwrap();
     let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
@@ -116,8 +116,7 @@ fn independent_broker_progresses_after_failed_inference_settlement() {
     db.execute_batch("ROLLBACK").unwrap();
     assert!(store
         .reserve_tokens_for_task(100, 10, Some(("independent", 1)))
-        .unwrap()
-        .is_none());
+        .is_err());
     assert!(!store.recover_task("uncertain").unwrap());
     assert!(store.enqueue_task("uncertain", "mock/a").is_err());
     assert!(!store.claim_task("same").unwrap());

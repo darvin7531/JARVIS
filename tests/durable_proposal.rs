@@ -261,7 +261,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
             "mock/other"
         };
         store.enqueue_task("uncertain", other_resource).unwrap();
-        assert!(store.claim_task_identity("uncertain").unwrap().is_some());
+        let uncertain_claim = store.claim_task_identity("uncertain").unwrap().unwrap();
         if case == "legacy" {
             store.reserve_tokens(100, 10).unwrap().unwrap();
         } else if case == "backup" {
@@ -273,7 +273,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
             .unwrap();
         } else {
             store
-                .reserve_tokens_for_task(100, 10, Some(("uncertain", 1)))
+                .reserve_tokens_with_claim(100, 10, Some(("uncertain", 1)), Some(&uncertain_claim))
                 .unwrap()
                 .unwrap();
         }
@@ -289,8 +289,7 @@ fn parked_claim_isolated_from_unsettled_inference() {
         assert!(
             store
                 .reserve_tokens_for_task(100, 1, Some(("parked", 1)))
-                .unwrap()
-                .is_none(),
+                .is_err(),
             "{case}: no fresh reservation"
         );
         let claim = store.claim_inference_task("parked").unwrap();
