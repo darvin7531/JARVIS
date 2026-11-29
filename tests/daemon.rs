@@ -34,8 +34,6 @@ fn daemon_client_queue_survives_stop_and_restart() {
             &[],
         )
         .unwrap();
-    store.enqueue_task("waiting", "mock/other").unwrap();
-    store.queue_wait("waiting", 1, "ready", None).unwrap();
     drop(store);
     let socket = root.join("daemon.sock");
     let config = root.join("worker.json");
@@ -73,6 +71,12 @@ fn daemon_client_queue_survives_stop_and_restart() {
         }
         assert!(socket.exists());
         if pass == 0 {
+            assert!(client(&["enqueue", "waiting", "mock/other"])
+                .status
+                .success());
+            assert!(!client(&["wait", "waiting", "2", "ready"]).status.success());
+            assert!(client(&["wait", "waiting", "1", "ready"]).status.success());
+            assert!(!client(&["wait", "waiting", "1", "ready"]).status.success());
             for id in ["one", "two"] {
                 assert!(client(&["enqueue", id, "mock/item"]).status.success());
             }
@@ -162,5 +166,53 @@ fn daemon_client_queue_survives_stop_and_restart() {
     std::fs::write(&socket, b"do not unlink").unwrap();
     assert!(!launch().wait().unwrap().success());
     assert_eq!(std::fs::read(&socket).unwrap(), b"do not unlink");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn daemon_survives_busy_scheduler_reads_and_recovers() {
+    let root = std::env::temp_dir().join(format!("jarvis-daemon-busy-{}", std::process::id()));
+    drop(SqliteStore::create(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("PRAGMA journal_mode=DELETE;").unwrap();
+    let config = root.join("worker.json");
+    let socket = root.join("daemon.sock");
+    std::fs::write(
+        &config,
+        serde_json::json!({"store":root,"owners":[]}).to_string(),
+    )
+    .unwrap();
+    let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["daemon", "--config"])
+        .arg(config)
+        .arg("--socket")
+        .arg(&socket)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !socket.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(socket.exists());
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    db.execute_batch("COMMIT").unwrap();
+    assert!(
+        daemon.try_wait().unwrap().is_none(),
+        "daemon exited during transient SQLite contention"
+    );
+    assert!(Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .arg("client")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("ping")
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
+    assert!(daemon.wait().unwrap().success());
     std::fs::remove_dir_all(root).unwrap();
 }

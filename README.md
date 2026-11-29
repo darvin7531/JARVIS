@@ -173,7 +173,9 @@ prevented; exclusive operation depends on the trusted operator.
 or authorization material. These read-only commands do not authenticate the owner.
 
 Trusted operators can use `client --socket PATH pause TASK REVISION CHECKPOINT`,
-`resume TASK REVISION`, `cancel TASK REVISION`, and `event TASK REVISION KEY`.
+`resume TASK REVISION`, `cancel TASK REVISION`, `wait TASK REVISION KEY`, and
+`event TASK REVISION KEY`. Wait parks a queued task only before dispatch; if a
+worker claims it first, wait fails and does not interrupt or replay its work.
 Pause applies only before dispatch; resume restores the prior wait or queue state.
 Cancel of a running task retains its claim for reconciliation and cannot undo an
 in-flight effect. Event requires the exact wait key and does not bypass approval
