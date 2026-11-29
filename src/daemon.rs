@@ -302,10 +302,16 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                     }
                 }
                 if Instant::now() >= next {
-                    let capacity = store.task_capacity().map_err(|_| "agent_storage")?;
+                    let capacity = store.task_capacity().map_err(|error| match error {
+                        jarvis::storage::StorageError::Busy => "capacity_busy",
+                        _ => "capacity_error",
+                    })?;
                     let queued = store
                         .queue_status()
-                        .map_err(|_| "agent_storage")?
+                        .map_err(|error| match error {
+                            jarvis::storage::StorageError::Busy => "queue_busy",
+                            _ => "queue_error",
+                        })?
                         .into_iter()
                         .find(|(state, _)| state == "queued")
                         .map_or(0, |(_, count)| count as usize);
