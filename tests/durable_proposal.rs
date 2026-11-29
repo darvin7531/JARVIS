@@ -1,0 +1,359 @@
+use jarvis::storage::{SqliteStore, Task};
+use jarvis::tool_policy::{DataClass, Scope, TaskContract, ToolRequest};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+fn contract() -> TaskContract {
+    TaskContract {
+        scopes: vec![Scope::Write],
+        tool: "write".into(),
+        action: "write".into(),
+        resource: "mock/item".into(),
+        denied_resources: vec![],
+        data_class: DataClass::Public,
+        permitted_text: "hello".into(),
+        expires_at: SystemTime::now() + Duration::from_secs(300),
+    }
+}
+
+fn request() -> ToolRequest {
+    ToolRequest {
+        tool: "write".into(),
+        action: "write".into(),
+        resource: "mock/item".into(),
+        data_class: DataClass::Public,
+        arguments: serde_json::json!({"text":"hello"}),
+    }
+}
+
+#[test]
+fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
+    let dir = std::env::temp_dir().join(format!("jarvis-proposal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 120;
+    let mut store = SqliteStore::create(&dir).unwrap();
+    let task = Task {
+        id: "task".into(),
+        version: 1,
+        title: "title".into(),
+    };
+    store.create_task(&task, "created", &[]).unwrap();
+    store
+        .create_tool_proposal("one", "task", 1, &request(), &contract(), expires)
+        .unwrap();
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let mut saved = store.tool_proposal("one").unwrap().unwrap();
+    assert_eq!(saved.status, "pending");
+    assert_eq!(saved.request, serde_json::to_string(&request()).unwrap());
+    saved.contract.push('x');
+    assert!(store.decide_tool_proposal(&saved, true).is_err());
+    saved = store.tool_proposal("one").unwrap().unwrap();
+    store.decide_tool_proposal(&saved, true).unwrap();
+    assert!(store.decide_tool_proposal(&saved, true).is_err());
+    store
+        .create_tool_proposal("deny", "task", 1, &request(), &contract(), expires)
+        .unwrap();
+    let denied = store.tool_proposal("deny").unwrap().unwrap();
+    store.decide_tool_proposal(&denied, false).unwrap();
+    assert!(store.decide_tool_proposal(&denied, true).is_err());
+    store
+        .create_tool_proposal("stale", "task", 1, &request(), &contract(), expires)
+        .unwrap();
+    let stale = store.tool_proposal("stale").unwrap().unwrap();
+    assert!(store
+        .create_tool_proposal("one", "task", 1, &request(), &contract(), expires)
+        .is_err());
+    store
+        .update_task(
+            &Task {
+                id: "task".into(),
+                version: 2,
+                title: "new".into(),
+            },
+            "revised",
+        )
+        .unwrap();
+    assert!(store.decide_tool_proposal(&stale, true).is_err());
+    assert!(store
+        .create_tool_proposal("bad", "task", 1, &request(), &contract(), expires)
+        .is_err());
+    assert!(store
+        .create_tool_proposal("expired", "task", 2, &request(), &contract(), 1)
+        .is_err());
+    let soon = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 2;
+    store
+        .create_tool_proposal("soon", "task", 2, &request(), &contract(), soon)
+        .unwrap();
+    let expiring = store.tool_proposal("soon").unwrap().unwrap();
+    while SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        < soon as u64
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(store.decide_tool_proposal(&expiring, true).is_err());
+    let backup = dir.join("backup");
+    let _ = std::fs::remove_dir_all(&backup);
+    store.backup(&backup).unwrap();
+    let restored = SqliteStore::open(&backup).unwrap();
+    assert_eq!(
+        restored.tool_proposal("one").unwrap().unwrap().status,
+        "denied"
+    );
+    assert_eq!(
+        restored.tool_proposal("stale").unwrap().unwrap().status,
+        "denied"
+    );
+    drop(restored);
+    std::fs::remove_dir_all(backup).unwrap();
+    drop(store);
+    let store = SqliteStore::open(&dir).unwrap();
+    assert_eq!(
+        store.tool_proposal("one").unwrap().unwrap().status,
+        "approved"
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn approved_parked_claim_rejects_unsafe_or_mismatched_state() {
+    use std::sync::atomic::AtomicBool;
+    let cases = [
+        "UPDATE tool_proposals SET status='denied'",
+        "UPDATE tool_proposals SET request='{}'",
+        "UPDATE tool_proposals SET expires=1",
+        "UPDATE tool_approvals SET expires=1",
+        "UPDATE tool_approvals SET consumed=1",
+        "UPDATE tool_approvals SET request='{}'",
+        "UPDATE task_queue SET wait_request='{}'",
+        "UPDATE task_queue SET deadline=1",
+        "UPDATE tasks SET version=2",
+        "UPDATE agent_runtime SET revision=2",
+        "UPDATE agent_runtime SET pending=1",
+        "UPDATE agent_runtime SET terminal=1",
+        "UPDATE agent_runtime SET closed=1",
+        "INSERT INTO tool_executions VALUES ('proposal', 1)",
+        "INSERT INTO tool_executions VALUES ('proposal', 0)",
+        "INSERT INTO inference_budget (tokens,pending) VALUES (1,1)",
+        "INSERT INTO inference_budget (tokens,pending) VALUES (1,0)",
+        "INSERT INTO agent_runtime SELECT task_id, 2, max_steps, max_failures, steps, failures, 0, 0, 0 FROM agent_runtime WHERE task_id='task'",
+        "INSERT INTO tasks VALUES ('other',1,'x'); INSERT INTO agent_runtime VALUES ('other',1,2,2,1,0,0,0,0)",
+    ];
+    for (index, mutation) in cases.iter().enumerate() {
+        let dir = std::env::temp_dir().join(format!(
+            "jarvis-park-negative-{}-{index}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut store = SqliteStore::create(&dir).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        assert!(store
+            .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+            .unwrap());
+        let expires = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + 120;
+        store
+            .park_claimed_proposal(
+                "proposal",
+                "task",
+                1,
+                &request(),
+                &contract(),
+                expires,
+                &claim,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+        store.decide_tool_proposal(&proposal, true).unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch(mutation).unwrap();
+        drop(db);
+        let mut store = SqliteStore::open(&dir).unwrap();
+        assert!(
+            !store.claim_task("task").unwrap(),
+            "unsafe claim admitted: {mutation}"
+        );
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn claimed_proposal_waits_without_lock_and_rejects_invalid_or_cancelled() {
+    use std::sync::atomic::AtomicBool;
+    let dir = std::env::temp_dir().join(format!("jarvis-claim-proposal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    assert!(store
+        .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+        .unwrap());
+    let expires = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64
+        + 120;
+    let mut bad = request();
+    bad.arguments = serde_json::json!({"text":"wrong"});
+    let cancelled = AtomicBool::new(false);
+    assert!(store
+        .park_claimed_proposal(
+            "bad",
+            "task",
+            1,
+            &bad,
+            &contract(),
+            expires,
+            &claim,
+            &cancelled
+        )
+        .is_err());
+    let cancelled = AtomicBool::new(true);
+    assert!(store
+        .park_claimed_proposal(
+            "cancelled",
+            "task",
+            1,
+            &request(),
+            &contract(),
+            expires,
+            &claim,
+            &cancelled
+        )
+        .is_err());
+    assert!(store.tool_proposal("bad").unwrap().is_none());
+    let cancelled = AtomicBool::new(false);
+    store
+        .park_claimed_proposal(
+            "proposal",
+            "task",
+            1,
+            &request(),
+            &contract(),
+            expires,
+            &claim,
+            &cancelled,
+        )
+        .unwrap();
+    drop(store);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "other".into(),
+                version: 1,
+                title: "x".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("other", "mock/item").unwrap();
+    assert!(store.claim_task("other").unwrap());
+    assert!(store.recover_task("other").unwrap());
+    let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+    assert_eq!(proposal.status, "pending");
+    assert!(!store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    assert!(store
+        .park_claimed_proposal(
+            "again",
+            "task",
+            1,
+            &request(),
+            &contract(),
+            expires,
+            &claim,
+            &cancelled
+        )
+        .is_err());
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let state: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks), (SELECT pending FROM agent_runtime WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(state, ("waiting_approval".into(), 0, 0));
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+    store
+        .issue_tool_approval(
+            "proposal",
+            "task",
+            1,
+            &request(),
+            UNIX_EPOCH + Duration::from_secs(expires as u64),
+        )
+        .unwrap();
+    assert!(store.decide_tool_proposal(&proposal, true).is_err());
+    assert_eq!(
+        store.tool_proposal("proposal").unwrap().unwrap().status,
+        "pending"
+    );
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute("DELETE FROM tool_approvals WHERE id='proposal'", [])
+        .unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    store.decide_tool_proposal(&proposal, true).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let state: (String, String, String, i64) = db.query_row("SELECT q.state, a.request, a.task_id, a.expires FROM task_queue q JOIN tool_approvals a ON a.id=q.wait_key WHERE q.task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+    assert_eq!(
+        state,
+        (
+            "queued".into(),
+            proposal.request.clone(),
+            "task".into(),
+            expires
+        )
+    );
+    drop(db);
+    let mut store = SqliteStore::open(&dir).unwrap();
+    assert!(
+        store.claim_task_identity("task").unwrap().is_some(),
+        "approved parked proposal must be reclaimable after restart"
+    );
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
