@@ -286,7 +286,13 @@ fn parked_claim_isolated_from_unsettled_inference() {
                 .unwrap();
         }
         let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-        let approval_id: String = db.query_row("SELECT approval_id FROM tool_proposals WHERE id='proposal'", [], |r| r.get(0)).unwrap();
+        let approval_id: String = db
+            .query_row(
+                "SELECT approval_id FROM tool_proposals WHERE id='proposal'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         drop(db);
         let mut store = SqliteStore::open(&dir).unwrap();
         assert!(

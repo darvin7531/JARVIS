@@ -689,7 +689,9 @@ impl SqliteStore {
             tx.pragma_update(None, "user_version", 24)?;
         }
         if version < 25 {
-            tx.execute_batch("ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT; PRAGMA user_version = 25;")?;
+            tx.execute_batch(
+                "ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT; PRAGMA user_version = 25;",
+            )?;
         }
         tx.commit()?;
         Ok(Self { db })
@@ -873,10 +875,8 @@ impl SqliteStore {
         }
         let saved_contract: Option<(String, String)> = tx.query_row("SELECT p.contract, p.approval_id FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=?1 AND p.task_id=?2 AND p.revision=?3 AND p.request=?4 AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0", params![id, task, revision, request], |row| Ok((row.get(0)?, row.get(1)?))).optional()?;
         let (saved_contract, approval_id) = saved_contract.ok_or(StorageError::OperationFailed)?;
-        let mut saved: serde_json::Value = serde_json::from_str(
-            &saved_contract,
-        )
-        .map_err(|_| StorageError::OperationFailed)?;
+        let mut saved: serde_json::Value =
+            serde_json::from_str(&saved_contract).map_err(|_| StorageError::OperationFailed)?;
         let digest: [u8; 32] = serde_json::from_value(
             saved
                 .as_object_mut()
@@ -1257,7 +1257,7 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= contract_expires {
             return Ok(Some(false));
         }
-        let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1) AND NOT EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id=?2 AND (p.approval_id IS NOT ?1 OR p.status != 'approved' OR p.task_id != ?2 OR p.revision != ?3 OR p.request != ?4 OR p.expires <= ?5))", params![id, task, revision, request, now])?;
+        let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1) AND NOT EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id=?2 AND p.request=?4 AND (p.approval_id IS NOT ?1 OR p.status != 'approved' OR p.task_id != ?2 OR p.revision != ?3 OR p.expires <= ?5))", params![id, task, revision, request, now])?;
         if changed != 1 {
             return Ok(Some(false));
         }
