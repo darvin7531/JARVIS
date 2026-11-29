@@ -580,3 +580,39 @@ fn write_output(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod claim_inference_regression {
+    use super::*;
+    use jarvis::storage::{SqliteStore, Task};
+    use std::sync::Barrier;
+
+    #[test]
+    fn cancelled_claim_must_not_dispatch_inference() {
+        let root = std::env::temp_dir().join(format!("claim-inference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        store.create_task(&Task { id: "task".into(), version: 1, title: "x".into() }, "created", &[]).unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":root,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            assert!(store.agent_step_with_claim("task", 1, 2, 2, Some(&claim)).unwrap());
+            worker_barrier.wait();
+            worker_barrier.wait();
+            agent_inference(&config, "hello", "hello", DataClass::Public, &Arc::new(AtomicBool::new(false)), SystemTime::now() + Duration::from_secs(60), ("task", 1))
+        });
+        barrier.wait();
+        SqliteStore::open(&root).unwrap().queue_cancel("task", 1).unwrap();
+        barrier.wait();
+        let result = worker.join().unwrap();
+        let accepted = listener.accept().is_ok();
+        let _ = std::fs::remove_dir_all(root);
+        assert!(!accepted, "cancelled claim reached the provider: {result:?}");
+    }
+}
