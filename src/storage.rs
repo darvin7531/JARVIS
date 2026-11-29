@@ -934,6 +934,26 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Offline owner closure; never grants authority or requeues a parked step.
+    pub fn close_tool_proposal(&mut self, id: &str, evidence: &str) -> Result<(), StorageError> {
+        if evidence.trim().is_empty() || evidence.len() > 1024 {
+            return Err(StorageError::OperationFailed);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let proposal: Option<(String, i64, String)> = tx.query_row("SELECT p.task_id, p.revision, CASE WHEN p.status='denied' THEN 'denied' ELSE 'expired' END FROM tool_proposals p JOIN task_queue q ON q.task_id=p.task_id AND q.revision=p.revision AND q.wait_key=p.id AND q.wait_request=p.request JOIN tasks t ON t.id=p.task_id AND t.version=p.revision JOIN agent_runtime r ON r.task_id=p.task_id AND r.revision=p.revision WHERE p.id=?1 AND (p.status='denied' OR (p.status='pending' AND p.expires <= CAST(strftime('%s','now') AS INTEGER))) AND (q.state='waiting_approval' OR (q.state='paused' AND q.paused_from='waiting_approval')) AND q.claim_token IS NULL AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND NOT EXISTS (SELECT 1 FROM agent_runtime x WHERE x.task_id=p.task_id AND x.revision!=p.revision) AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=p.task_id) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending=1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=p.task_id) AND NOT EXISTS (SELECT 1 FROM tool_approvals WHERE id=p.id)", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()?;
+        let (task, revision, reason) = proposal.ok_or(StorageError::OperationFailed)?;
+        if tx.execute("UPDATE agent_runtime SET closed=1 WHERE task_id=?1 AND revision=?2 AND pending=0 AND terminal=0 AND closed=0", params![task, revision])? != 1
+            || tx.execute("UPDATE task_queue SET state='closed', paused_from=NULL WHERE task_id=?1 AND revision=?2", params![task, revision])? != 1 {
+            return Err(StorageError::OperationFailed);
+        }
+        let event = serde_json::json!({"type":"proposal_closed", "proposal":id, "reason":reason, "evidence":evidence}).to_string();
+        tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, event, revision])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Trusted owner only. Waiting never dispatches work or grants tool authority.
     pub fn queue_wait(
         &mut self,
