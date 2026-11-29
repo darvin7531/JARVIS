@@ -216,7 +216,20 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
         "expected one worker with provider subprocess"
     );
     assert_eq!(unsafe { libc::kill(workers[0], libc::SIGKILL) }, 0);
-    // The original supervisor must quarantine the exited worker's uncertain dispatch.
+    // Let the supervisor reap the worker before checking quarantine.
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGCONT) },
+        0
+    );
+    let until = Instant::now() + Duration::from_secs(10);
+    while std::path::Path::new(&format!("/proc/{}", workers[0])).exists() && Instant::now() < until
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !std::path::Path::new(&format!("/proc/{}", workers[0])).exists(),
+        "supervisor did not reap worker"
+    );
     std::thread::sleep(Duration::from_millis(1600));
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let (state, generation, retries): (String, i64, i64) = db.query_row(
