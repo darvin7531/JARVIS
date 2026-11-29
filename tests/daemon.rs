@@ -23,6 +23,9 @@ fn daemon_client_queue_survives_stop_and_restart() {
             )
             .unwrap();
     }
+    store.create_task(&Task { id: "waiting".into(), version: 1, title: "waiting".into() }, "created", &[]).unwrap();
+    store.enqueue_task("waiting", "mock/other").unwrap();
+    store.queue_wait("waiting", 1, "ready", None).unwrap();
     drop(store);
     let socket = root.join("daemon.sock");
     let config = root.join("worker.json");
@@ -69,16 +72,22 @@ fn daemon_client_queue_survives_stop_and_restart() {
         assert!(status.status.success());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&status.stdout).unwrap(),
-            serde_json::json!([["queued", 2]])
+            if pass == 0 { serde_json::json!([["queued", 2], ["waiting_event", 1]]) } else { serde_json::json!([["cancelled", 1], ["paused", 2]]) }
         );
         let inspect = client(&["inspect", "one"]);
         assert!(inspect.status.success());
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&inspect.stdout).unwrap(),
-            serde_json::json!(["queued", 1])
+            if pass == 0 { serde_json::json!(["queued", 1]) } else { serde_json::json!(["paused", 1]) }
         );
         assert!(!client(&["inspect", "missing"]).status.success());
         if pass == 0 {
+            assert!(!client(&["pause", "one", "2", "checkpoint"]).status.success());
+            assert!(client(&["pause", "one", "1", "checkpoint"]).status.success());
+            assert!(client(&["pause", "waiting", "1", "checkpoint"]).status.success());
+            assert!(!client(&["event", "waiting", "1", "ready"]).status.success());
+            assert!(client(&["cancel", "two", "1"]).status.success());
+            assert!(!client(&["resume", "two", "1"]).status.success());
             let mut slow = UnixStream::connect(&socket).unwrap();
             let sender = std::thread::spawn(move || {
                 for _ in 0..10 {
@@ -91,6 +100,13 @@ fn daemon_client_queue_survives_stop_and_restart() {
             std::thread::sleep(Duration::from_millis(600));
             assert!(client(&["ping"]).status.success());
             sender.join().unwrap();
+        } else {
+            assert!(client(&["resume", "one", "1"]).status.success());
+            assert!(client(&["resume", "waiting", "1"]).status.success());
+            assert!(!client(&["event", "waiting", "1", "wrong"]).status.success());
+            assert!(client(&["event", "waiting", "1", "ready"]).status.success());
+            assert!(!client(&["event", "waiting", "1", "ready"]).status.success());
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&client(&["inspect", "waiting"]).stdout).unwrap(), serde_json::json!(["queued", 1]));
         }
         assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
         let until = Instant::now() + Duration::from_secs(5);
@@ -104,16 +120,6 @@ fn daemon_client_queue_survives_stop_and_restart() {
             .success());
         assert!(!socket.exists());
     }
-    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    let count: i64 = db
-        .query_row(
-            "SELECT count(*) FROM task_queue WHERE state='queued'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(count, 2);
-    drop(db);
     std::fs::write(&socket, b"do not unlink").unwrap();
     assert!(!launch().wait().unwrap().success());
     assert_eq!(std::fs::read(&socket).unwrap(), b"do not unlink");
