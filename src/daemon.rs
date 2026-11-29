@@ -284,27 +284,33 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
             .map_err(|_| "socket_bind")?;
         listener.set_nonblocking(true).map_err(|_| "socket_bind")?;
-        let mut child: Option<std::process::Child> = None;
+        let mut children: Vec<std::process::Child> = Vec::new();
         let mut next = Instant::now();
         let loop_result = (|| {
             while !stopped.load(Ordering::Relaxed) {
-                if let Some(worker) = child.as_mut() {
-                    if worker.try_wait().map_err(|_| "worker_failed")?.is_some() {
-                        child = None;
-                        next = Instant::now() + Duration::from_millis(500);
+                let mut i = 0;
+                while i < children.len() {
+                    if children[i].try_wait().map_err(|_| "worker_failed")?.is_some() {
+                        children.swap_remove(i);
+                    } else {
+                        i += 1;
                     }
                 }
-                if child.is_none() && Instant::now() >= next {
-                    child = Some(
-                        Command::new(std::env::current_exe().map_err(|_| "worker_failed")?)
-                            .args(["worker", "--once", "--config"])
-                            .arg(&args[2])
-                            .stdin(Stdio::null())
-                            .stdout(Stdio::null())
-                            .stderr(Stdio::null())
-                            .spawn()
-                            .map_err(|_| "worker_failed")?,
-                    );
+                if Instant::now() >= next {
+                    let capacity = store.task_capacity().map_err(|_| "agent_storage")?;
+                    while children.len() < capacity && !stopped.load(Ordering::Relaxed) {
+                        children.push(
+                            Command::new(std::env::current_exe().map_err(|_| "worker_failed")?)
+                                .args(["worker", "--once", "--config"])
+                                .arg(&args[2])
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn()
+                                .map_err(|_| "worker_failed")?,
+                        );
+                    }
+                    next = Instant::now() + Duration::from_millis(500);
                 }
                 match listener.accept() {
                     Ok((stream, _)) => serve(stream, &mut store),
@@ -316,17 +322,17 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             }
             Ok(())
         })();
-        if let Some(mut worker) = child {
+        for worker in &children {
             unsafe {
                 libc::kill(worker.id() as i32, libc::SIGTERM);
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while worker.try_wait().map_err(|_| "worker_failed")?.is_none()
-                && Instant::now() < deadline
-            {
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        for mut worker in children {
+            while matches!(worker.try_wait(), Ok(None)) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(20));
             }
-            if worker.try_wait().map_err(|_| "worker_failed")?.is_none() {
+            if !matches!(worker.try_wait(), Ok(Some(_))) {
                 let _ = worker.kill();
                 let _ = worker.wait();
             }
