@@ -326,7 +326,7 @@ fn run_worker(case: &str) {
         assert_eq!((approvals, writes), (0, 0));
         drop(db);
         if case != "park" {
-            if case == "resume" {
+            {
                 let socket = root.join("resume.sock");
                 let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["daemon", "--config"])
@@ -344,13 +344,10 @@ fn run_worker(case: &str) {
                 }
                 assert!(socket.exists());
                 std::thread::sleep(Duration::from_millis(700));
-                assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
-                assert!(daemon.wait().unwrap().success());
-                assert!(!socket.exists());
                 use std::io::BufRead;
                 let mut stale = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-                    .args(["agent", "proposal", "--store"])
-                    .arg(&root)
+                    .args(["agent", "proposal", "--socket"])
+                    .arg(&socket)
                     .args(["--id", "write"])
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
@@ -383,10 +380,23 @@ fn run_worker(case: &str) {
                     [&saved],
                 )
                 .unwrap();
+                assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
+                assert!(daemon.wait().unwrap().success());
             }
+            let socket = root.join("resume.sock");
+            let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["daemon", "--config"]).arg(&worker_path)
+                .arg("--socket").arg(&socket)
+                .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()).spawn().unwrap();
+            let until = std::time::Instant::now() + Duration::from_secs(10);
+            while !socket.exists() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            assert!(socket.exists());
             let mut decision = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-                .args(["agent", "proposal", "--store"])
-                .arg(&root)
+                .args(["agent", "proposal", "--socket"])
+                .arg(&socket)
                 .args(["--id", "write"])
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -411,6 +421,8 @@ fn run_worker(case: &str) {
             );
             let shown = String::from_utf8(result.stdout).unwrap();
             assert!(shown.contains("mock/item") && shown.contains("approved"));
+            assert_eq!(unsafe { libc::kill(decision_daemon.id() as i32, libc::SIGTERM) }, 0);
+            assert!(decision_daemon.wait().unwrap().success());
             if case == "resume" {
                 let socket = root.join("resume.sock");
                 for pass in 0..2 {
