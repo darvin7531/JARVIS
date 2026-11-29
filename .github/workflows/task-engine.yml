@@ -15,7 +15,6 @@ jobs:
       - run: cargo test --locked --test provision_reconcile --test reconcile_rollback
       - run: cargo test --locked --test proposal_transport
       - run: cargo test --locked --test proposal_boundary
-      - run: readelf -Ws target/debug/jarvis | grep -E 'send|write|syscall' || true
       - run: cargo test --locked --test daemon_retry
       - run: cargo test --locked --test daemon --test daemon_active_crash
       - run: cargo test --locked --test scheduling_cli

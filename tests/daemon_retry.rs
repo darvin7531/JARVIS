@@ -54,15 +54,9 @@ static void stop_after_send(int fd, ssize_t result) {
         if (f) { fclose(f); for (;;) pause(); }
     }
 }
-ssize_t send(int fd, const void *buf, size_t len, int flags) {
-    ssize_t (*real_send)(int, const void *, size_t, int) = dlsym(RTLD_NEXT, "send");
-    ssize_t result = real_send(fd, buf, len, flags);
-    stop_after_send(fd, result);
-    return result;
-}
-ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sockaddr *addr, socklen_t addrlen) {
-    ssize_t (*real_sendto)(int, const void *, size_t, int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "sendto");
-    ssize_t result = real_sendto(fd, buf, len, flags, addr, addrlen);
+ssize_t write(int fd, const void *buf, size_t len) {
+    ssize_t (*real_write)(int, const void *, size_t) = dlsym(RTLD_NEXT, "write");
+    ssize_t result = real_write(fd, buf, len);
     stop_after_send(fd, result);
     return result;
 }
@@ -99,7 +93,7 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sock
             .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(std::fs::File::create(root.join("daemon.stderr")).unwrap()))
+            .stderr(Stdio::null())
             .spawn()
             .unwrap(),
     );
@@ -112,9 +106,7 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags, const struct sock
             }
             assert!(
                 Instant::now() < deadline,
-                "worker {generation} did not report its claim; queue={:?}; stderr={:?}",
-                db.query_row("SELECT state, claim_generation FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))),
-                std::fs::read_to_string(root.join("daemon.stderr"))
+                "worker {generation} did not report its claim"
             );
             std::thread::sleep(Duration::from_millis(20));
         };
