@@ -125,23 +125,69 @@ fn daemon_worker_killed_after_dispatch_never_replays_and_keeps_resource_isolated
     let before: (String, i64, i64, i64, i64) = db.query_row("SELECT (SELECT state FROM task_queue WHERE task_id='task'), (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT consumed FROM tool_approvals WHERE id='first'), (SELECT count(*) FROM inference_budget WHERE task_id='task' AND pending=1), (SELECT count(*) FROM task_resource_locks WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
     assert_eq!(before, ("running".into(), 1, 1, 1, 1));
     drop(db);
+    // Freeze and wait for the supervisor before identifying the socket-owning child.
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) },
+        0
+    );
+    let mut status = 0;
+    assert_eq!(
+        unsafe { libc::waitpid(daemon.0.id() as i32, &mut status, libc::WUNTRACED) },
+        daemon.0.id() as i32
+    );
+    assert!(libc::WIFSTOPPED(status));
+    let peer = stream.peer_addr().unwrap();
+    let local = stream.local_addr().unwrap();
+    let tcp = std::fs::read_to_string("/proc/net/tcp").unwrap();
+    let connections: Vec<_> = tcp
+        .lines()
+        .filter_map(|line| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            (fields.len() > 9
+                && fields[1] == format!("0100007F:{:04X}", peer.port())
+                && fields[2] == format!("0100007F:{:04X}", local.port())
+                && fields[3] == "01")
+                .then(|| format!("socket:[{}]", fields[9]))
+        })
+        .collect();
+    assert_eq!(
+        connections.len(),
+        1,
+        "expected one live provider connection"
+    );
     let children = std::fs::read_to_string(format!(
         "/proc/{}/task/{}/children",
         daemon.0.id(),
         daemon.0.id()
     ))
     .unwrap();
-    let pids: Vec<i32> = children
+    let workers: Vec<i32> = children
         .split_whitespace()
-        .map(|p| p.parse().unwrap())
+        .filter_map(|pid| {
+            let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).ok()?;
+            let owns_socket = tasks.filter_map(Result::ok).any(|task| {
+                std::fs::read_to_string(task.path().join("children"))
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .any(|child| {
+                        std::fs::read_dir(format!("/proc/{child}/fd")).is_ok_and(|fds| {
+                            fds.filter_map(Result::ok).any(|fd| {
+                                std::fs::read_link(fd.path()).is_ok_and(|target| {
+                                    target == std::path::Path::new(&connections[0])
+                                })
+                            })
+                        })
+                    })
+            });
+            owns_socket.then(|| pid.parse().unwrap())
+        })
         .collect();
-    assert_eq!(pids.len(), 1);
-    // Stop the supervisor before killing the active worker so it cannot replace it.
     assert_eq!(
-        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) },
-        0
+        workers.len(),
+        1,
+        "expected one worker with provider subprocess"
     );
-    assert_eq!(unsafe { libc::kill(pids[0], libc::SIGKILL) }, 0);
+    assert_eq!(unsafe { libc::kill(workers[0], libc::SIGKILL) }, 0);
     daemon.0.kill().unwrap();
     assert_eq!(
         stream.read(&mut bytes).unwrap(),
