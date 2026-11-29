@@ -357,7 +357,24 @@ fn run_worker(case: &str) {
         assert_eq!(proposal.revision, 1);
         assert!(proposal.contract.contains("owner_binding_v1"));
         assert!(store.decide_tool_proposal(&proposal, true).is_ok());
+        assert!(store.decide_tool_proposal(&proposal, true).is_err());
         drop(store);
+        for _ in 0..2 {
+            let resumed = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["worker", "--once", "--config"])
+                .arg(&worker_path)
+                .output()
+                .unwrap();
+            assert!(
+                resumed.status.success(),
+                "{}",
+                String::from_utf8_lossy(&resumed.stderr)
+            );
+        }
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions WHERE approval_id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        assert_eq!(state, ("closed".into(), 0, 0, 2, 1));
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
         return;
     }
