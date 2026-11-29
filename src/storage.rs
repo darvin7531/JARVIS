@@ -420,6 +420,15 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn task_capacity(&self) -> Result<usize, StorageError> {
+        let capacity: i64 = self.db.query_row(
+            "SELECT max_running FROM task_capacity WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        usize::try_from(capacity).map_err(|_| StorageError::OperationFailed)
+    }
+
     /// Claims bypass uncertain inference only for a provably separate resource.
     /// ponytail: settled inference since parking blocks replay; retain resource history to relax this.
     pub fn claim_task(&mut self, task: &str) -> Result<bool, StorageError> {
