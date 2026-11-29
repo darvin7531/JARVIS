@@ -114,6 +114,18 @@ The claim stays running after execution or failure; an owner must reconcile and
 close it using the recovery command before capacity is released. Do not automatically
 retry uncertain work. An external supervisor may invoke `--once` periodically.
 
+### Owner decision on a parked proposal
+
+A trusted operator can run `jarvis agent proposal --store /path/to/store --id ID`.
+The CLI displays the stored task, revision, request, contract and expiry, then
+requires `approve` or `deny` on stdin. Approval atomically matches the displayed
+snapshot and queues the exact request; the worker still requires a current claim
+and broker policy approval. The daemon may be running or restarted afterward.
+The command accesses SQLite directly: it does not authenticate the operator.
+The store, terminal and stdin must be controlled by the trusted owner; UID or
+socket permissions cannot distinguish the owner from another same-UID process.
+Proposal data is plaintext; protect output and use non-secret data.
+
 ### Local daemon (Linux)
 
 Run `jarvis daemon --config worker.json --socket /private/directory/daemon.sock`;

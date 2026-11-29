@@ -109,7 +109,6 @@ struct ApprovalInput {
 }
 
 pub fn approve(path: &OsStr) -> Result<(), &'static str> {
-    use std::os::fd::AsRawFd;
     let input: ApprovalInput =
         serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
     let expires = UNIX_EPOCH
@@ -125,7 +124,59 @@ pub fn approve(path: &OsStr) -> Result<(), &'static str> {
         "store": input.store, "task": input.task, "revision": input.revision, "approval": input.approval,
         "expires_unix": input.expires_unix, "request": input.request,
     });
-    let serialized = serde_json::to_string(&details).map_err(|_| "agent_input")?;
+    if !owner_decision(&details, expires, &cancelled)? {
+        return Err("agent_denied");
+    }
+    let mut store = SqliteStore::open(&input.store).map_err(|_| "agent_storage")?;
+    store
+        .issue_tool_approval_cancellable(
+            &input.approval,
+            &input.task,
+            input.revision,
+            &input.request,
+            expires,
+            Some(&cancelled),
+        )
+        .map_err(|_| "agent_storage")?;
+    Ok(())
+}
+
+pub fn decide_proposal(path: &OsStr, id: &str) -> Result<(), &'static str> {
+    let mut store = SqliteStore::open(std::path::Path::new(path)).map_err(|_| "agent_storage")?;
+    let proposal = store
+        .tool_proposal(id)
+        .map_err(|_| "agent_storage")?
+        .ok_or("agent_input")?;
+    if proposal.status != "pending" {
+        return Err("agent_input");
+    }
+    let expires = UNIX_EPOCH
+        .checked_add(Duration::from_secs(
+            u64::try_from(proposal.expires).map_err(|_| "agent_input")?,
+        ))
+        .ok_or("agent_input")?;
+    let details = serde_json::json!({"id":proposal.id, "task":proposal.task, "revision":proposal.revision, "request":serde_json::from_str::<serde_json::Value>(&proposal.request).map_err(|_| "agent_input")?, "contract":serde_json::from_str::<serde_json::Value>(&proposal.contract).map_err(|_| "agent_input")?, "expires":proposal.expires, "status":proposal.status});
+    let cancelled = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    let approved = owner_decision(&details, expires, &cancelled)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err("cancelled");
+    }
+    store
+        .decide_tool_proposal(&proposal, approved)
+        .map_err(|_| "agent_storage")
+}
+
+fn owner_decision(
+    details: &serde_json::Value,
+    expires: SystemTime,
+    cancelled: &AtomicBool,
+) -> Result<bool, &'static str> {
+    use std::os::fd::AsRawFd;
+    let serialized = serde_json::to_string(details).map_err(|_| "agent_input")?;
     // Escape non-ASCII too, so bidi and other terminal controls cannot mislead.
     let mut safe = String::new();
     for c in serialized.chars() {
@@ -136,7 +187,7 @@ pub fn approve(path: &OsStr) -> Result<(), &'static str> {
         }
     }
     let out = approval_fd(1, true)?;
-    let message = format!("{safe}\nType approve to issue; anything else denies:\n");
+    let message = format!("{safe}\nType approve or deny:\n");
     let mut remaining = message.as_bytes();
     while !remaining.is_empty() {
         approval_ready(out.as_raw_fd(), libc::POLLOUT, expires, &cancelled)?;
@@ -172,21 +223,11 @@ pub fn approve(path: &OsStr) -> Result<(), &'static str> {
         }
         decision.push(byte);
     }
-    if decision != b"approve\n" {
-        return Err("agent_denied");
+    match decision.as_slice() {
+        b"approve\n" => Ok(true),
+        b"deny\n" => Ok(false),
+        _ => Err("agent_denied"),
     }
-    let mut store = SqliteStore::open(&input.store).map_err(|_| "agent_storage")?;
-    store
-        .issue_tool_approval_cancellable(
-            &input.approval,
-            &input.task,
-            input.revision,
-            &input.request,
-            expires,
-            Some(&cancelled),
-        )
-        .map_err(|_| "agent_storage")?;
-    Ok(())
 }
 
 fn approval_fd(fd: i32, output: bool) -> Result<std::fs::File, &'static str> {

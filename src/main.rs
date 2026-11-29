@@ -91,6 +91,21 @@ fn run() -> Result<(), Error> {
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
+        if mode == "proposal" {
+            if args.next().is_none_or(|arg| arg != "--store") {
+                return Err(Error::InvalidArguments);
+            }
+            let store = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|arg| arg != "--id") {
+                return Err(Error::InvalidArguments);
+            }
+            let id = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::decide_proposal(&store, id.to_str().ok_or(Error::InvalidArguments)?)
+                .map_err(Error::Chat);
+        }
         if mode == "reconcile" {
             if args.next().is_none_or(|arg| arg != "--input") {
                 return Err(Error::InvalidArguments);
