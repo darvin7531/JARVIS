@@ -11,6 +11,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
+      - run: cargo test --locked --test active_deadline
       - run: cargo test --locked --test provision_reconcile --test reconcile_rollback
       - run: cargo test --locked --test proposal_transport
       - run: cargo test --locked --test proposal_boundary
