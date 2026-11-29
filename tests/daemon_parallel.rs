@@ -19,12 +19,12 @@ impl Drop for Guard {
         let _ = self.0.wait();
     }
 }
-fn wait_until(mut f: impl FnMut() -> bool) {
+fn wait_until(label: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(25);
     while !f() {
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for daemon state"
+            "timed out waiting for {label}"
         );
         std::thread::yield_now();
     }
@@ -54,7 +54,9 @@ fn empty_queue_does_not_start_workers() {
             .spawn()
             .unwrap(),
     );
-    wait_until(|| socket.exists() || daemon.0.try_wait().unwrap().is_some());
+    wait_until("idle daemon startup", || {
+        socket.exists() || daemon.0.try_wait().unwrap().is_some()
+    });
     assert!(socket.exists(), "daemon failed to start");
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut seen = std::collections::HashSet::new();
@@ -215,13 +217,11 @@ fn exercise_supervisor(kill_daemon: bool) {
     let saved = store.tool_proposal("bwrite").unwrap().unwrap();
     store.decide_tool_proposal(&saved, true).unwrap();
     store.enqueue_task("a", "mock/a").unwrap();
-    store.enqueue_task("same", "mock/a").unwrap();
-    store.enqueue_task("extra", "mock/extra").unwrap();
     drop(store);
     // Keep B queued until A has reached the provider barrier.
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute(
-        "UPDATE task_queue SET state='paused' WHERE task_id IN ('b','extra')",
+        "UPDATE task_queue SET state='paused' WHERE task_id='b'",
         [],
     )
     .unwrap();
@@ -246,19 +246,18 @@ fn exercise_supervisor(kill_daemon: bool) {
         });
     }
     let mut daemon = Guard(daemon_command.spawn().unwrap());
-    ready_rx.recv_timeout(Duration::from_secs(25)).unwrap();
-    // The extra task can fill the other slot, so it must be held until B completes.
-    db.execute(
-        "UPDATE task_queue SET state='paused' WHERE task_id='extra' AND state='queued'",
-        [],
-    )
-    .unwrap();
+    ready_rx
+        .recv_timeout(Duration::from_secs(25))
+        .expect("timed out waiting for A provider barrier");
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.enqueue_task("same", "mock/a").unwrap();
+    drop(store);
     db.execute(
         "UPDATE task_queue SET state='queued' WHERE task_id='b' AND state='paused'",
         [],
     )
     .unwrap();
-    wait_until(|| {
+    wait_until("B completion while A is blocked", || {
         db.query_row(
             "SELECT state='closed' FROM task_queue WHERE task_id='b'",
             [],
@@ -274,16 +273,28 @@ fn exercise_supervisor(kill_daemon: bool) {
         "same-resource claim bypassed the live lock"
     );
     drop(check);
-    db.execute(
-        "UPDATE task_queue SET state='queued' WHERE task_id='extra' AND state='paused'",
-        [],
-    )
-    .unwrap();
+    // Stop the scheduler while seeding the synthetic capacity holder.
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) },
+        0
+    );
+    wait_until("daemon stopped for capacity setup", || {
+        std::fs::read_to_string(format!("/proc/{}/stat", daemon.0.id()))
+            .is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.starts_with('T'))
+            })
+    });
     let mut store = SqliteStore::open(&root).unwrap();
     // Synthetic second claim: pending inference prevents a second provider call.
+    store.enqueue_task("extra", "mock/extra").unwrap();
     assert!(store.claim_task_identity("extra").unwrap().is_some());
     store.enqueue_task("third", "mock/third").unwrap();
     drop(store);
+    assert_eq!(
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGCONT) },
+        0
+    );
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
         let (running, queued): (i64, bool) = db.query_row(
@@ -345,10 +356,11 @@ fn exercise_supervisor(kill_daemon: bool) {
         },
         0
     );
-    wait_until(|| daemon.0.try_wait().unwrap().is_some());
+    wait_until("daemon exit after signal", || daemon.0.try_wait().unwrap().is_some());
     assert_eq!(daemon.0.wait().unwrap().success(), !kill_daemon);
     for pid in children {
         wait_until(
+            "worker exit after daemon shutdown",
             || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
                 Err(_) => true,
                 Ok(stat) => {
@@ -362,6 +374,7 @@ fn exercise_supervisor(kill_daemon: bool) {
     }
     for pid in descendants {
         wait_until(
+            "provider subprocess exit after daemon shutdown",
             || match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
                 Err(_) => true,
                 Ok(stat) => stat
