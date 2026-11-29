@@ -420,7 +420,9 @@ impl SqliteStore {
         if deadline_unix.is_some_and(|d| d <= 0) || !(0..=100).contains(&retry_limit) {
             return Err(StorageError::OperationFailed);
         }
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let changed = tx.execute("UPDATE task_queue SET deadline=?2, foreground=?3, retry_limit=?4 WHERE task_id=?1 AND state='queued' AND NOT EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id=?1)", params![task, deadline_unix, foreground, retry_limit])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
@@ -439,8 +441,15 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let old: i64 = tx.query_row("SELECT max_running FROM task_capacity WHERE id=1", [], |r| r.get(0))?;
-        tx.execute("UPDATE task_capacity SET max_running=?1 WHERE id=1", [capacity])?;
+        let old: i64 = tx.query_row(
+            "SELECT max_running FROM task_capacity WHERE id=1",
+            [],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE task_capacity SET max_running=?1 WHERE id=1",
+            [capacity],
+        )?;
         tx.execute("INSERT INTO budget_audit (kind, old_limit, new_limit, accounted, occurred_at) SELECT 'task_capacity', ?1, ?2, count(*), strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM task_resource_locks", params![old, capacity])?;
         tx.commit()?;
         Ok(())

@@ -32,11 +32,19 @@ fn offline_scheduling_persists_and_refuses_unsafe_recovery() {
     };
     let config = root.join("worker.json");
     let socket = root.join("daemon.sock");
-    std::fs::write(&config, serde_json::json!({"store":root,"owners":[]}).to_string()).unwrap();
+    std::fs::write(
+        &config,
+        serde_json::json!({"store":root,"owners":[]}).to_string(),
+    )
+    .unwrap();
     let launch = || {
         let child = Command::new(env!("CARGO_BIN_EXE_jarvis"))
-            .args(["daemon", "--config"]).arg(&config).arg("--socket").arg(&socket)
-            .spawn().unwrap();
+            .args(["daemon", "--config"])
+            .arg(&config)
+            .arg("--socket")
+            .arg(&socket)
+            .spawn()
+            .unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !socket.exists() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -53,9 +61,16 @@ fn offline_scheduling_persists_and_refuses_unsafe_recovery() {
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute_batch("CREATE TRIGGER reject_capacity_audit BEFORE INSERT ON budget_audit WHEN NEW.kind='task_capacity' BEGIN SELECT RAISE(ABORT, 'audit failed'); END;").unwrap();
     assert!(!run(&["capacity", "2", "--workers-stopped"]));
-    let before: i64 = db.query_row("SELECT max_running FROM task_capacity WHERE id=1", [], |r| r.get(0)).unwrap();
+    let before: i64 = db
+        .query_row(
+            "SELECT max_running FROM task_capacity WHERE id=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_ne!(before, 2);
-    db.execute_batch("DROP TRIGGER reject_capacity_audit").unwrap();
+    db.execute_batch("DROP TRIGGER reject_capacity_audit")
+        .unwrap();
     drop(db);
     assert!(!run(&["capacity", "2"]));
     assert!(!run(&["capacity", "0", "--workers-stopped"]));
@@ -78,11 +93,23 @@ fn offline_scheduling_persists_and_refuses_unsafe_recovery() {
     ]));
     let daemon = launch();
     assert!(Command::new(env!("CARGO_BIN_EXE_jarvis"))
-        .arg("client").arg("--socket").arg(&socket).arg("ping").status().unwrap().success());
+        .arg("client")
+        .arg("--socket")
+        .arg(&socket)
+        .arg("ping")
+        .status()
+        .unwrap()
+        .success());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let persisted: (i64, bool, i64) = db.query_row("SELECT c.max_running, q.foreground, q.retry_limit FROM task_capacity c JOIN task_queue q ON q.task_id='safe' WHERE c.id=1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
     assert_eq!(persisted, (2, true, 1));
-    let audit: (i64, i64, i64) = db.query_row("SELECT old_limit, new_limit, accounted FROM budget_audit WHERE kind='task_capacity'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    let audit: (i64, i64, i64) = db
+        .query_row(
+            "SELECT old_limit, new_limit, accounted FROM budget_audit WHERE kind='task_capacity'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
     assert_eq!(audit, (before, 2, 0));
     drop(db);
     stop(daemon);
