@@ -544,6 +544,8 @@ fn run_owner_inner(
                 &cancelled,
                 expires,
                 (&owner.task, owner.revision),
+                &owner.store,
+                claim,
             ) {
                 Ok(output) => output,
                 Err((error, dispatched)) => {
@@ -1004,6 +1006,8 @@ fn observe(
         cancelled,
         expires,
         (&owner.task, owner.revision),
+        &owner.store,
+        claim,
     )
     .map_err(|(error, _)| error)?;
     #[derive(Deserialize)]
