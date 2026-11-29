@@ -30,6 +30,11 @@ enum RecoveryInput {
         outcome: jarvis::storage::ReconciliationOutcome,
         evidence: String,
     },
+    ProposalClose {
+        store: PathBuf,
+        proposal: String,
+        evidence: String,
+    },
     Close {
         store: PathBuf,
         task: String,
@@ -85,6 +90,12 @@ pub fn recover(path: &OsStr) -> Result<(), &'static str> {
             evidence,
         } => SqliteStore::open(&store)
             .and_then(|mut db| db.reconcile_agent_runtime(&task, revision, outcome, &evidence)),
+        RecoveryInput::ProposalClose {
+            store,
+            proposal,
+            evidence,
+        } => SqliteStore::open(&store)
+            .and_then(|mut db| db.close_tool_proposal(&proposal, &evidence)),
         RecoveryInput::Close {
             store,
             task,
