@@ -486,16 +486,6 @@ fn run_worker(case: &str) {
                     String::from_utf8_lossy(&result.stderr)
                 );
             }
-            if case == "changed_owner" {
-                let mut changed = owner.clone();
-                changed["context"] = json!("changed objective");
-                std::fs::write(&owner_path, changed.to_string()).unwrap();
-            }
-            if case == "changed_contract" {
-                let mut changed = owner.clone();
-                changed["permitted_text"] = json!("changed");
-                std::fs::write(&owner_path, changed.to_string()).unwrap();
-            }
             if case == "resume_disjoint" {
                 let mut store = SqliteStore::open(&root).unwrap();
                 store
@@ -577,6 +567,16 @@ fn run_worker(case: &str) {
                 0
             );
             assert!(decision_daemon.wait().unwrap().success());
+            if case == "changed_owner" {
+                let mut changed = owner.clone();
+                changed["context"] = json!("changed objective");
+                std::fs::write(&owner_path, changed.to_string()).unwrap();
+            }
+            if case == "changed_contract" {
+                let mut changed = owner.clone();
+                changed["permitted_text"] = json!("changed");
+                std::fs::write(&owner_path, changed.to_string()).unwrap();
+            }
             if case == "changed_revision" {
                 let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
                 db.execute("UPDATE tasks SET version=2 WHERE id='task'", [])
