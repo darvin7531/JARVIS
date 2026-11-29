@@ -47,6 +47,11 @@ fn worker_parks_model_proposal_for_owner() {
 }
 
 #[test]
+fn preissued_legacy_approval_cannot_bypass_queued_proposal() {
+    run_worker("legacy");
+}
+
+#[test]
 fn worker_resumes_approved_proposal_after_restart_without_inference() {
     run_worker("resume");
 }
@@ -322,6 +327,14 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
+    if case == "legacy" {
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE id='write' AND status='pending'), (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        assert_eq!(state, ("waiting_approval".into(), 1, 0, 0, 0));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if matches!(
         case,
         "park" | "resume" | "resume_disjoint" | "changed_owner" | "deny"
