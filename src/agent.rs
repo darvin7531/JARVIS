@@ -142,11 +142,7 @@ pub fn approve(path: &OsStr) -> Result<(), &'static str> {
 }
 
 pub fn decide_proposal(path: &OsStr, id: &str) -> Result<(), &'static str> {
-    let mut store = SqliteStore::open(std::path::Path::new(path)).map_err(|_| "agent_storage")?;
-    let proposal = store
-        .tool_proposal(id)
-        .map_err(|_| "agent_storage")?
-        .ok_or("agent_input")?;
+    let proposal = crate::daemon::get_proposal(path, id)?;
     if proposal.status != "pending" {
         return Err("agent_input");
     }
@@ -165,9 +161,7 @@ pub fn decide_proposal(path: &OsStr, id: &str) -> Result<(), &'static str> {
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
-    store
-        .decide_tool_proposal(&proposal, approved)
-        .map_err(|_| "agent_storage")
+    crate::daemon::decide_proposal(path, &proposal, approved)
 }
 
 fn owner_decision(

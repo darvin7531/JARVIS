@@ -1,7 +1,7 @@
-use jarvis::storage::SqliteStore;
+use jarvis::storage::{SqliteStore, ToolProposal};
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     io::{Read, Write},
     os::unix::{
         fs::{MetadataExt, PermissionsExt},
@@ -25,7 +25,7 @@ struct Request {
     resource: String,
 }
 
-fn exchange(stream: &mut UnixStream, request: &Request) -> Result<(), &'static str> {
+fn exchange(stream: &mut UnixStream, request: &Request) -> Result<String, &'static str> {
     stream
         .set_read_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| "socket_io")?;
@@ -38,9 +38,58 @@ fn exchange(stream: &mut UnixStream, request: &Request) -> Result<(), &'static s
         .map_err(|_| "socket_io")?;
     let mut response = String::new();
     stream
-        .take(128)
+        .take(262_145)
         .read_to_string(&mut response)
         .map_err(|_| "socket_io")?;
+    if response == "error" || response.len() > 262_144 {
+        Err("daemon_request_failed")
+    } else {
+        Ok(response)
+    }
+}
+
+fn proposal_request(
+    path: &OsStr,
+    command: &str,
+    task: &str,
+    resource: &str,
+) -> Result<String, &'static str> {
+    let mut stream = UnixStream::connect(path).map_err(|_| "socket_io")?;
+    // Same-UID credentials constrain transport, not owner identity.
+    if !peer_is_owner(&stream) {
+        return Err("socket_io");
+    }
+    exchange(
+        &mut stream,
+        &Request {
+            command: command.into(),
+            task: task.into(),
+            resource: resource.into(),
+        },
+    )
+}
+
+pub fn get_proposal(path: &OsStr, id: &str) -> Result<ToolProposal, &'static str> {
+    let response = proposal_request(path, "proposal_get", id, "")?;
+    serde_json::from_str(&response).map_err(|_| "daemon_request_failed")
+}
+
+pub fn decide_proposal(
+    path: &OsStr,
+    proposal: &ToolProposal,
+    approved: bool,
+) -> Result<(), &'static str> {
+    let snapshot = serde_json::to_string(proposal).map_err(|_| "agent_input")?;
+    let response = proposal_request(
+        path,
+        if approved {
+            "proposal_approve"
+        } else {
+            "proposal_deny"
+        },
+        &proposal.id,
+        &snapshot,
+    )?;
     if response == "ok" {
         Ok(())
     } else {
@@ -48,6 +97,7 @@ fn exchange(stream: &mut UnixStream, request: &Request) -> Result<(), &'static s
     }
 }
 
+// Same UID is a transport check only; it cannot authenticate the trusted owner.
 fn peer_is_owner(stream: &UnixStream) -> bool {
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -83,25 +133,45 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
             Ok(0) => break true,
             Ok(n) => {
                 data.extend_from_slice(&buf[..n]);
-                if data.len() > 4096 {
+                if data.len() > 262_144 {
                     break false;
                 }
             }
             Err(_) => break false,
         }
     };
-    let ok = read
-        && data.len() <= 4096
-        && serde_json::from_slice::<Request>(&data).is_ok_and(|r| match r.command.as_str() {
-            "ping" => r.task.is_empty() && r.resource.is_empty(),
-            "enqueue" => {
-                !r.task.is_empty()
+    let response = if read && data.len() <= 262_144 {
+        serde_json::from_slice::<Request>(&data)
+            .ok()
+            .and_then(|r| match r.command.as_str() {
+                "ping" if r.task.is_empty() && r.resource.is_empty() => Some("ok".into()),
+                "enqueue" => (!r.task.is_empty()
                     && !r.resource.is_empty()
-                    && store.enqueue_task(&r.task, &r.resource).is_ok()
-            }
-            _ => false,
-        });
-    let _ = stream.write_all(if ok { b"ok" } else { b"error" });
+                    && store.enqueue_task(&r.task, &r.resource).is_ok())
+                .then(|| "ok".into()),
+                "proposal_get" if !r.task.is_empty() && r.resource.is_empty() => store
+                    .tool_proposal(&r.task)
+                    .ok()
+                    .flatten()
+                    .and_then(|p| serde_json::to_string(&p).ok()),
+                "proposal_approve" | "proposal_deny" => {
+                    serde_json::from_str::<ToolProposal>(&r.resource)
+                        .ok()
+                        .and_then(|p| {
+                            (p.id == r.task
+                                && store
+                                    .decide_tool_proposal(&p, r.command == "proposal_approve")
+                                    .is_ok())
+                            .then(|| "ok".into())
+                        })
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| "error".into())
+    } else {
+        "error".into()
+    };
+    let _ = stream.write_all(response.as_bytes());
 }
 
 pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
@@ -116,14 +186,19 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             ),
             _ => return Err("invalid_arguments"),
         };
-        return exchange(
+        let response = exchange(
             &mut stream,
             &Request {
                 command: command.into(),
                 task: task.into(),
                 resource: resource.into(),
             },
-        );
+        )?;
+        return if response == "ok" {
+            Ok(())
+        } else {
+            Err("daemon_request_failed")
+        };
     }
     if args.len() != 5 || args[0] != "daemon" || args[1] != "--config" || args[3] != "--socket" {
         return Err("invalid_arguments");
