@@ -125,6 +125,7 @@ fn running_worker_stops_on_expiry_or_cancellation() {
         assert_eq!((locks, pending, writes), (1, 1, 0));
         let _ = daemon.0.kill();
         let _ = daemon.0.wait();
+        eprintln!("[DEBUG-deadline] worker stderr: {}", std::fs::read_to_string(root.join("diagnostic.log")).unwrap_or_default());
         drop(db);
         drop(stream);
         std::fs::remove_dir_all(root).unwrap();
