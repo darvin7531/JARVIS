@@ -90,7 +90,7 @@ fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
 #[test]
 fn missing_runtime_cannot_escape_guard_by_revision() {
     use jarvis::storage::ReconciliationOutcome;
-    for legacy in [true, false] {
+    for legacy in [false, true] {
         let root = std::env::temp_dir().join(format!(
             "jarvis-guard-revision-{}-{legacy}",
             std::process::id()
