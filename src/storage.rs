@@ -2979,6 +2979,45 @@ mod backup_tests {
     }
 
     #[test]
+    fn recovery_preserves_quarantined_legacy_running_claim_and_lock() {
+        let root =
+            std::env::temp_dir().join(format!("jarvis-legacy-running-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root.join("source")).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "resource").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        // A legacy restored database may retain its original claim token.
+        store
+            .db
+            .execute(
+                "INSERT INTO task_restore_quarantine (task_id) VALUES ('task')",
+                [],
+            )
+            .unwrap();
+        assert!(!store.recover_exited_worker(&claim).unwrap());
+        assert!(!store.recover_task("task").unwrap());
+        let state: (String, i64) = store.db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(state, ("running".into(), 1));
+        store
+            .close_recovered_task("task", RecoveryOutcome::Succeeded, "owner evidence")
+            .unwrap();
+        assert!(!store.claim_task("task").unwrap());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn backup_revokes_running_claim_without_releasing_resource() {
         let root = std::env::temp_dir().join(format!("jarvis-backup-claim-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

@@ -12,6 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --lib storage::backup_tests::recovery_preserves_quarantined_legacy_running_claim_and_lock -- --exact
       - run: cargo test --locked --lib storage::backup_tests::backup_quarantines_all_parked_states -- --exact
       - run: cargo test --locked --lib storage::backup_tests::restored_unqueued_task_cannot_replay_after_marker_reconciliation -- --exact
       - run: cargo test --locked --lib storage::backup_tests::restored_queued_task_cannot_replay_after_marker_reconciliation -- --exact
