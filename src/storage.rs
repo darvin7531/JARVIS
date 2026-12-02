@@ -2729,6 +2729,23 @@ mod backup_tests {
     }
 
     #[test]
+    fn restored_unqueued_task_cannot_replay_after_marker_reconciliation() {
+        let root = std::env::temp_dir().join(format!("jarvis-backup-unqueued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut source = SqliteStore::create(&root.join("source")).unwrap();
+        source.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        source.backup(&root.join("snapshot")).unwrap();
+        source.enqueue_task("task", "resource").unwrap();
+        assert!(source.claim_task("task").unwrap());
+        let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        restored.db.execute("DELETE FROM inference_budget WHERE id=-1", []).unwrap();
+        assert!(restored.enqueue_task("task", "resource").is_err(), "snapshot task was admitted after original claimed it");
+        drop(restored);
+        drop(source);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn restored_queued_task_cannot_replay_after_marker_reconciliation() {
         let root =
             std::env::temp_dir().join(format!("jarvis-backup-queued-{}", std::process::id()));
