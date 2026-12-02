@@ -599,24 +599,34 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
     assert_eq!(locks, 0);
     drop(writer);
     drop(store);
-    let barrier = Arc::new(Barrier::new(3));
-    let handles: Vec<_> = ["one", "two"]
-        .into_iter()
-        .map(|id| {
-            let dir = dir.clone();
-            let barrier = barrier.clone();
-            std::thread::spawn(move || {
-                let mut store = SqliteStore::open(&dir).unwrap();
-                barrier.wait();
-                (id, store.claim_task(id))
+    let mut results = Vec::new();
+    for _ in 0..10 {
+        let barrier = Arc::new(Barrier::new(3));
+        let handles: Vec<_> = ["one", "two"]
+            .into_iter()
+            .map(|id| {
+                let dir = dir.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    let mut store = SqliteStore::open(&dir).unwrap();
+                    barrier.wait();
+                    (id, store.claim_task(id))
+                })
             })
-        })
-        .collect();
-    barrier.wait();
-    let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+            .collect();
+        barrier.wait();
+        results = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        if !results
+            .iter()
+            .all(|(_, result)| matches!(result, Err(jarvis::storage::StorageError::Busy)))
+        {
+            break;
+        }
+    }
+    assert!(results.iter().any(|(_, result)| matches!(result, Ok(true))));
     let mut store = SqliteStore::open(&dir).unwrap();
     assert_eq!(store.task_capacity().unwrap(), 1);
-    // Retry only Busy, once, after both competing transactions have finished.
+    // Retry only Busy, once, after at least one concurrent claim succeeded.
     let wins = results
         .into_iter()
         .map(|(id, result)| match result {

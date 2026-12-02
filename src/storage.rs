@@ -2341,6 +2341,78 @@ mod backup_tests {
     use std::{sync::mpsc, time::Duration};
 
     #[test]
+    fn concurrent_capacity_claims_wait_on_the_same_writer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Instant;
+        static BLOCKED: AtomicUsize = AtomicUsize::new(0);
+        BLOCKED.store(0, Ordering::Seqcst);
+        let root =
+            std::env::temp_dir().join(format!("jarvis-capacity-contention-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut setup = SqliteStore::create(&root).unwrap();
+        for id in ["one", "two"] {
+            setup
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: id.into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            setup.enqueue_task(id, id).unwrap();
+        }
+        drop(setup);
+        let mut one = SqliteStore::open(&root).unwrap();
+        let mut two = SqliteStore::open(&root).unwrap();
+        for store in [&mut one, &mut two] {
+            store
+                .db
+                .busy_handler(Some(|attempt| {
+                    if attempt == 0 {
+                        BLOCKED.fetch_add(1, Ordering::SeqCst);
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                    attempt < 10_000
+                }))
+                .unwrap();
+        }
+        let lock = Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let first = std::thread::spawn(move || one.claim_task("one"));
+        let second = std::thread::spawn(move || two.claim_task("two"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while BLOCKED.load(Ordering::SeqCst) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let blocked = BLOCKED.load(Ordering::SeqCst);
+        lock.execute_batch("ROLLBACK").unwrap();
+        let results = [
+            first.join().unwrap().unwrap(),
+            second.join().unwrap().unwrap(),
+        ];
+        assert_eq!(
+            blocked, 2,
+            "both claims must overlap at the SQLite writer lock"
+        );
+        assert_eq!(results.iter().filter(|won| **won).count(), 1);
+        drop(lock);
+        let store = SqliteStore::open(&root).unwrap();
+        assert_eq!(store.task_capacity().unwrap(), 1);
+        let count: i64 = store
+            .db
+            .query_row("SELECT count(*) FROM task_resource_locks", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn claim_rechecks_approval_after_waiting_for_write_lock() {
         use crate::tool_policy::ToolRequest;
         use std::sync::atomic::{AtomicBool, Ordering};
