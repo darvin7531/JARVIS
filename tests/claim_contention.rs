@@ -48,7 +48,9 @@ fn claim_waits_for_reader_blocking_commit() {
         .unwrap();
     store.enqueue_task("task", "resource").unwrap();
     let reader = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    reader.execute_batch("BEGIN; SELECT * FROM task_queue;").unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM task_queue;")
+        .unwrap();
     let probe = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     probe.busy_timeout(Duration::ZERO).unwrap();
     let worker = std::thread::spawn(move || store.claim_task("task"));
@@ -65,6 +67,44 @@ fn claim_waits_for_reader_blocking_commit() {
     assert!(worker.join().unwrap().unwrap());
     drop(probe);
     drop(reader);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn claim_fails_closed_when_reader_never_releases() {
+    let root = std::env::temp_dir().join(format!("claim-reader-timeout-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "task".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "resource").unwrap();
+    let reader = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    reader
+        .execute_batch("BEGIN; SELECT * FROM task_queue;")
+        .unwrap();
+    let start = Instant::now();
+    assert!(matches!(
+        store.claim_task("task"),
+        Err(jarvis::storage::StorageError::Busy)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(5));
+    reader.execute_batch("COMMIT").unwrap();
+    let (state, locks): (String, i64) = reader.query_row(
+        "SELECT state, (SELECT count(*) FROM task_resource_locks) FROM task_queue WHERE task_id='task'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!((state.as_str(), locks), ("queued", 0));
+    drop(reader);
+    drop(store);
     std::fs::remove_dir_all(root).unwrap();
 }
 
