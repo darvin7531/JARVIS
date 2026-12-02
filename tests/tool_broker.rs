@@ -419,6 +419,16 @@ fn backup_does_not_revive_pending_approval() {
     store.backup(&snapshot).unwrap();
     let mut original = Broker::with_approval(contract(), store, "one".into(), "task".into(), 1);
     assert_eq!(original.call(&request()), Ok("hello".into()));
+    let mut restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
+    let db = rusqlite::Connection::open(snapshot.join("jarvis.sqlite3")).unwrap();
+    let consumed: i64 = db.query_row("SELECT consumed FROM tool_approvals WHERE id='one'", [], |r| r.get(0)).unwrap();
+    assert_eq!(consumed, 0);
+    assert!(restored.issue_tool_approval("another", "task", 1, &request(), SystemTime::now() + Duration::from_secs(60)).is_err());
+    restored.reconcile_restore_marker(0, 0, 1, "verified original execution").unwrap();
+    let consumed: i64 = db.query_row("SELECT consumed FROM tool_approvals WHERE id='one'", [], |r| r.get(0)).unwrap();
+    assert_eq!(consumed, 0);
+    assert!(restored.issue_tool_approval("another", "task", 1, &request(), SystemTime::now() + Duration::from_secs(60)).is_err());
+    drop(restored);
     let restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
     let mut replay = Broker::with_approval(contract(), restored, "one".into(), "task".into(), 1);
     assert_eq!(replay.call(&request()), Err(BrokerError::Denied));
@@ -466,16 +476,17 @@ fn restored_tool_budget_includes_omitted_calls() {
     let snapshot = path.join("snapshot");
     store.backup(&snapshot).unwrap();
     let mut restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
+    restored.create_task(&jarvis::storage::Task { id: "fresh".into(), version: 1, title: "fresh".into() }, "created", &[]).unwrap();
     restored
         .issue_tool_approval(
             "one",
-            "task",
+            "fresh",
             1,
             &request(),
             SystemTime::now() + Duration::from_secs(60),
         )
         .unwrap();
-    let mut blocked = Broker::with_approval(contract(), restored, "one".into(), "task".into(), 1);
+    let mut blocked = Broker::with_approval(contract(), restored, "one".into(), "fresh".into(), 1);
     assert_eq!(blocked.call(&request()), Err(BrokerError::Denied));
     let db = rusqlite::Connection::open(snapshot.join("jarvis.sqlite3")).unwrap();
     db.execute_batch("BEGIN EXCLUSIVE; UPDATE tool_budget SET used = 1 WHERE id = 1; UPDATE inference_budget SET tokens = 5, pending = 0 WHERE id = -1; COMMIT;").unwrap();

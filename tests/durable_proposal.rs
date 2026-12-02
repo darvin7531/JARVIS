@@ -184,22 +184,51 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(store.decide_tool_proposal(&expiring, true).is_err());
+    store
+        .create_tool_proposal("pending-current", "task", 2, &request(), &contract(), expires)
+        .unwrap();
     let backup = dir.join("backup");
     let _ = std::fs::remove_dir_all(&backup);
     store.backup(&backup).unwrap();
     let mut restored = SqliteStore::open(&backup).unwrap();
-    assert_eq!(restored.tool_proposal("one").unwrap().unwrap().status, "approved");
-    assert_eq!(restored.tool_proposal("deny").unwrap().unwrap().status, "denied");
-    let pending = restored.tool_proposal("stale").unwrap().unwrap();
+    assert_eq!(
+        restored.tool_proposal("one").unwrap().unwrap().status,
+        "approved"
+    );
+    assert_eq!(
+        restored.tool_proposal("deny").unwrap().unwrap().status,
+        "denied"
+    );
+    assert_eq!(
+        restored.tool_proposal("stale").unwrap().unwrap().status,
+        "pending"
+    );
+    let pending = restored.tool_proposal("pending-current").unwrap().unwrap();
     assert_eq!(pending.status, "pending");
     assert!(restored.decide_tool_proposal(&pending, true).is_err());
     assert!(restored.decide_tool_proposal(&pending, false).is_err());
-    assert!(restored.create_tool_proposal("new", "task", 2, &request(), &contract(), expires).is_err());
+    assert!(restored
+        .create_tool_proposal("new", "task", 2, &request(), &contract(), expires)
+        .is_err());
     restored.reconcile_restore_marker(0, 0, 0, "verified").unwrap();
     assert!(restored.decide_tool_proposal(&pending, true).is_err());
-    assert!(restored.create_tool_proposal("new", "task", 2, &request(), &contract(), expires).is_err());
-    restored.create_task(&Task { id: "fresh".into(), version: 1, title: "fresh".into() }, "created", &[]).unwrap();
-    restored.create_tool_proposal("fresh-proposal", "fresh", 1, &request(), &contract(), expires).unwrap();
+    assert!(restored
+        .create_tool_proposal("new", "task", 2, &request(), &contract(), expires)
+        .is_err());
+    restored
+        .create_task(
+            &Task {
+                id: "fresh".into(),
+                version: 1,
+                title: "fresh".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    restored
+        .create_tool_proposal("fresh-proposal", "fresh", 1, &request(), &contract(), expires)
+        .unwrap();
     let fresh = restored.tool_proposal("fresh-proposal").unwrap().unwrap();
     restored.decide_tool_proposal(&fresh, true).unwrap();
     drop(restored);

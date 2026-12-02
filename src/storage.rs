@@ -912,7 +912,7 @@ impl SqliteStore {
         if request.len() > 65536 || contract.len() > 65536 {
             return Err(StorageError::OperationFailed);
         }
-        let changed = self.db.execute("INSERT INTO tool_proposals (id, task_id, revision, request, contract, expires, status) SELECT ?1, id, version, ?4, ?5, ?6, 'pending' FROM tasks WHERE id=?2 AND version=?3 AND ?6 > CAST(strftime('%s','now') AS INTEGER)", params![id, task, revision, request, contract, expires])?;
+        let changed = self.db.execute("INSERT INTO tool_proposals (id, task_id, revision, request, contract, expires, status) SELECT ?1, id, version, ?4, ?5, ?6, 'pending' FROM tasks WHERE id=?2 AND version=?3 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?2) AND ?6 > CAST(strftime('%s','now') AS INTEGER)", params![id, task, revision, request, contract, expires])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -1092,7 +1092,7 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let changed = tx.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4) AND (NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3) OR EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3 AND revision=?4 AND state='waiting_approval' AND wait_key=?2 AND wait_request=?5 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))))", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
+        let changed = tx.execute("UPDATE tool_proposals SET status=?1 WHERE id=?2 AND task_id=?3 AND revision=?4 AND request=?5 AND contract=?6 AND expires=?7 AND status='pending' AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?3) AND expires > CAST(strftime('%s','now') AS INTEGER) AND EXISTS (SELECT 1 FROM tasks WHERE id=?3 AND version=?4) AND (NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3) OR EXISTS (SELECT 1 FROM task_queue WHERE task_id=?3 AND revision=?4 AND state='waiting_approval' AND wait_key=?2 AND wait_request=?5 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))))", params![status, proposal.id, proposal.task, proposal.revision, proposal.request, proposal.contract, proposal.expires])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -1281,7 +1281,7 @@ impl SqliteStore {
         {
             return Err(StorageError::OperationFailed);
         }
-        let changed = tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT ?1, id, version, ?4, ?5 FROM tasks WHERE id = ?2 AND version = ?3", params![id, task, revision, request, expires])?;
+        let changed = tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT ?1, id, version, ?4, ?5 FROM tasks WHERE id = ?2 AND version = ?3 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id, task, revision, request, expires])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -1364,7 +1364,6 @@ impl SqliteStore {
             {
                 return Err(StorageError::OperationFailed);
             }
-            tx.execute("UPDATE tool_approvals SET consumed=1 WHERE consumed=0", [])?;
         }
         if tx.execute("UPDATE inference_budget SET tokens=?1, pending=0 WHERE id=?2 AND tokens=?3 AND pending=1", params![charge, id, expected])? != 1 {
             return Err(StorageError::OperationFailed);
@@ -2170,7 +2169,7 @@ impl SqliteStore {
                     }
                 }
                 // A snapshot cannot establish how much was spent after it was taken.
-                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; INSERT OR IGNORE INTO task_restore_quarantine SELECT id FROM tasks; COMMIT;")?;
+                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; INSERT OR IGNORE INTO task_restore_quarantine SELECT id FROM tasks; COMMIT;")?;
             }
             std::fs::File::open(temporary.join("jarvis.sqlite3"))
                 .and_then(|file| file.sync_all())
