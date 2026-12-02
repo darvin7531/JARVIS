@@ -2660,6 +2660,11 @@ mod backup_tests {
         let root = std::env::temp_dir().join(format!("jarvis-fresh-lock-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut store = SqliteStore::create(&root).unwrap();
+        // Exercise the blocked-read expiry path in rollback-journal mode.
+        store
+            .db
+            .pragma_update(None, "journal_mode", "DELETE")
+            .unwrap();
         let expiry = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
