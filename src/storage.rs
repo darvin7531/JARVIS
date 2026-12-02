@@ -2831,6 +2831,7 @@ mod backup_tests {
             restored.enqueue_task("task", "resource").is_err(),
             "snapshot task was admitted after original claimed it"
         );
+        assert!(restored.update_task(&Task { id: "task".into(), version: 2, title: "revised".into() }, "revised").is_err(), "snapshot task revision changed");
         drop(restored);
         drop(source);
         std::fs::remove_dir_all(root).unwrap();
