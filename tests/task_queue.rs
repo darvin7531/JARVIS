@@ -584,19 +584,25 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
     store.queue_cancel("background", 1).unwrap();
     drop(store);
     let barrier = Arc::new(Barrier::new(3));
+    let start = Arc::new(Barrier::new(3));
     let handles: Vec<_> = ["one", "two"]
         .into_iter()
         .map(|id| {
             let dir = dir.clone();
             let barrier = barrier.clone();
+            let start = start.clone();
             std::thread::spawn(move || {
                 let mut store = SqliteStore::open(&dir).unwrap();
                 barrier.wait();
+                start.wait();
                 store.claim_task(id).unwrap()
             })
         })
         .collect();
     barrier.wait();
+    let writer = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    start.wait();
     let wins = handles
         .into_iter()
         .map(|h| h.join().unwrap())
