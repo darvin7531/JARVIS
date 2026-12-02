@@ -359,6 +359,7 @@ fn run_worker(case: &str) {
         }
         child.wait_with_output().unwrap()
     };
+    eprintln!("worker status: {}; stdout: {}; stderr: {}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
     server.join().unwrap();
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
