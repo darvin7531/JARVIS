@@ -565,8 +565,11 @@ fn run_worker(case: &str) {
             }
             let socket = root.join("resume.sock");
             let decision_config = root.join("decision-worker.json");
-            std::fs::write(&decision_config, json!({"store": root, "owners": []}).to_string())
-                .unwrap();
+            std::fs::write(
+                &decision_config,
+                json!({"store": root, "owners": []}).to_string(),
+            )
+            .unwrap();
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["daemon", "--config"])
                 .arg(&decision_config)
