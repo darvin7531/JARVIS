@@ -70,6 +70,10 @@ fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
             assert!(!store.agent_step(id, 1, 2, 2).unwrap());
         }
     }
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let progress: (i64, i64, i64) = db.query_row("SELECT steps, failures, pending FROM agent_runtime WHERE task_id='started' AND revision=1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(progress, (1, 0, 1));
+    drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     store
         .create_task(
@@ -126,6 +130,18 @@ fn missing_runtime_cannot_escape_guard_by_revision() {
         store
             .reconcile_agent_runtime("task", 1, ReconciliationOutcome::Failed, "owner evidence")
             .unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM agent_runtime WHERE task_id='task'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
         assert!(!store.agent_step("task", 1, 3, 2).unwrap());
         store.update_task(&revised, "revised").unwrap();
         assert!(store.agent_step("task", 2, 3, 2).unwrap());
