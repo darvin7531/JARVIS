@@ -8,7 +8,9 @@ fn diagnostic(root: &std::path::Path) -> Vec<String> {
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter_map(|value| value.get("error")?.as_str().map(str::to_owned))
-        .filter(|value| value.len() <= 64 && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .filter(|value| {
+            value.len() <= 64 && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
         .collect()
 }
 
@@ -334,7 +336,8 @@ fn run_worker(case: &str) {
             }
             assert!(
                 std::time::Instant::now() < until,
-                "daemon did not complete task: {state}; errors={:?}", diagnostic(&root)
+                "daemon did not complete task: {state}; errors={:?}",
+                diagnostic(&root)
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -639,7 +642,8 @@ fn run_worker(case: &str) {
                         }
                         assert!(
                             std::time::Instant::now() < until,
-                            "daemon pass {pass}: {state}; errors={:?}", diagnostic(&root)
+                            "daemon pass {pass}: {state}; errors={:?}",
+                            diagnostic(&root)
                         );
                         std::thread::sleep(Duration::from_millis(20));
                     }

@@ -14,7 +14,9 @@ fn diagnostic(root: &std::path::Path) -> Vec<String> {
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter_map(|value| value.get("error")?.as_str().map(str::to_owned))
-        .filter(|value| value.len() <= 64 && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .filter(|value| {
+            value.len() <= 64 && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+        })
         .collect()
 }
 impl Drop for Guard {

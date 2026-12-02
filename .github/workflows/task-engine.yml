@@ -17,10 +17,16 @@ jobs:
           cargo test --locked --features ci-diagnostics --test active_deadline & a=$!
           cargo test --locked --features ci-diagnostics --test scheduler_worker & b=$!
           cargo test --locked --features ci-diagnostics --test scheduler_worker & c=$!
+          cargo test --locked --features ci-diagnostics --test active_deadline & d=$!
+          cargo test --locked --features ci-diagnostics --test scheduler_worker & e=$!
+          cargo test --locked --features ci-diagnostics --test scheduler_worker & f=$!
           result=0
           wait "$a" || result=1
           wait "$b" || result=1
           wait "$c" || result=1
+          wait "$d" || result=1
+          wait "$e" || result=1
+          wait "$f" || result=1
           exit "$result"
       - run: cargo test --locked --features ci-diagnostics --test active_deadline
       - run: cargo test --locked --test provision_reconcile --test reconcile_rollback
