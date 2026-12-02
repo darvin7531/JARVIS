@@ -2064,8 +2064,8 @@ impl SqliteStore {
             .create(&temporary)
             .map_err(|_| StorageError::OperationFailed)?;
         let result = (|| {
-            // WAL readers can otherwise take a snapshot while an exclusive writer is active.
-            // Release before the online backup so concurrent commits remain supported.
+            // Admission check only: the online backup permits later concurrent commits.
+            // SQLite restarts its copy when another connection changes the source.
             self.db.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")?;
             {
                 let mut destination = Connection::open(temporary.join("jarvis.sqlite3"))?;
@@ -2088,7 +2088,7 @@ impl SqliteStore {
                     }
                 }
                 // A snapshot cannot establish how much was spent after it was taken.
-                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; COMMIT;")?;
+                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; COMMIT;")?;
             }
             std::fs::File::open(temporary.join("jarvis.sqlite3"))
                 .and_then(|file| file.sync_all())
