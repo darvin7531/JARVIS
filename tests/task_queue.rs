@@ -592,7 +592,10 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
             std::thread::spawn(move || {
                 let mut store = SqliteStore::open(&dir).unwrap();
                 barrier.wait();
-                store.claim_task(id).unwrap()
+                let start = std::time::Instant::now();
+                let result = store.claim_task(id);
+                eprintln!("[claim-diag] task={id} elapsed={:?} result={result:?}", start.elapsed());
+                result.unwrap()
             })
         })
         .collect();
@@ -615,6 +618,29 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
         .unwrap();
     assert!(store.claim_task(&remaining).unwrap());
     drop(db);
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn claim_busy_with_held_writer_diagnostic() {
+    use jarvis::storage::StorageError;
+    use std::time::Instant;
+    let dir = std::env::temp_dir().join(format!("jarvis-claim-busy-diag-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut store = SqliteStore::create(&dir).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "task".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "resource").unwrap();
+    let lock = Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let mode: String = lock.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    let result = store.claim_task("task");
+    eprintln!("[claim-diag] held_writer mode={mode} elapsed={:?} result={result:?}", start.elapsed());
+    lock.execute_batch("ROLLBACK").unwrap();
+    assert!(matches!(result, Err(StorageError::Busy)));
+    assert!(store.claim_task("task").unwrap());
+    drop(lock);
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }

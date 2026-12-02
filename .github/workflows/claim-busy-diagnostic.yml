@@ -1,0 +1,24 @@
+name: Claim busy diagnostic
+on:
+  push:
+    branches: [diagnostic/claim-busy-1202]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - name: Controlled held writer
+        run: cargo test --locked --test task_queue claim_busy_with_held_writer_diagnostic -- --nocapture
+      - name: Repeated full suite with claim timing
+        run: |
+          for i in $(seq 1 30); do
+            echo "[claim-diag] iteration=$i"
+            cargo test --locked --test task_queue -- --nocapture || exit $?
+          done
