@@ -257,7 +257,11 @@ fn claim_authorized(
     revision: i64,
     claim: Option<&WorkerClaim>,
 ) -> Result<bool, StorageError> {
-    if db.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", [task], |r| r.get(0))? {
+    if db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)",
+        [task],
+        |r| r.get(0),
+    )? {
         return Ok(false);
     }
     let queued: bool = db.query_row(
@@ -526,7 +530,11 @@ impl SqliteStore {
         task: &str,
         needs_inference: bool,
     ) -> Result<bool, StorageError> {
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", [task], |r| r.get(0))? {
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)",
+            [task],
+            |r| r.get(0),
+        )? {
             return Ok(false);
         }
         if needs_inference
@@ -1163,7 +1171,11 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", [task], |r| r.get(0))? {
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)",
+            [task],
+            |r| r.get(0),
+        )? {
             return Err(StorageError::ReconciliationRequired);
         }
         let now = i64::try_from(
@@ -2749,11 +2761,22 @@ mod backup_tests {
 
     #[test]
     fn backup_marks_every_task_without_changing_queue_state() {
-        let root = std::env::temp_dir().join(format!("jarvis-backup-markers-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jarvis-backup-markers-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut source = SqliteStore::create(&root.join("source")).unwrap();
         for id in ["unqueued", "queued"] {
-            source.create_task(&Task { id: id.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+            source
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
         }
         source.enqueue_task("queued", "resource").unwrap();
         source.backup(&root.join("snapshot")).unwrap();
@@ -2761,11 +2784,19 @@ mod backup_tests {
         let source = SqliteStore::open(&root.join("source")).unwrap();
         let restored = SqliteStore::open(&root.join("snapshot")).unwrap();
         let count = |store: &SqliteStore| -> i64 {
-            store.db.query_row("SELECT count(*) FROM task_restore_quarantine", [], |r| r.get(0)).unwrap()
+            store
+                .db
+                .query_row("SELECT count(*) FROM task_restore_quarantine", [], |r| {
+                    r.get(0)
+                })
+                .unwrap()
         };
         assert_eq!(count(&source), 0);
         assert_eq!(count(&restored), 2);
-        assert_eq!(restored.queue_inspect("queued").unwrap().unwrap().0, "queued");
+        assert_eq!(
+            restored.queue_inspect("queued").unwrap().unwrap().0,
+            "queued"
+        );
         drop(restored);
         drop(source);
         std::fs::remove_dir_all(root).unwrap();
@@ -2773,16 +2804,33 @@ mod backup_tests {
 
     #[test]
     fn restored_unqueued_task_cannot_replay_after_marker_reconciliation() {
-        let root = std::env::temp_dir().join(format!("jarvis-backup-unqueued-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jarvis-backup-unqueued-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut source = SqliteStore::create(&root.join("source")).unwrap();
-        source.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        source
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         source.backup(&root.join("snapshot")).unwrap();
         source.enqueue_task("task", "resource").unwrap();
         assert!(source.claim_task("task").unwrap());
         let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
-        restored.db.execute("DELETE FROM inference_budget WHERE id=-1", []).unwrap();
-        assert!(restored.enqueue_task("task", "resource").is_err(), "snapshot task was admitted after original claimed it");
+        restored
+            .db
+            .execute("DELETE FROM inference_budget WHERE id=-1", [])
+            .unwrap();
+        assert!(
+            restored.enqueue_task("task", "resource").is_err(),
+            "snapshot task was admitted after original claimed it"
+        );
         drop(restored);
         drop(source);
         std::fs::remove_dir_all(root).unwrap();

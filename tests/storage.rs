@@ -133,7 +133,17 @@ fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
     let root = std::env::temp_dir().join(format!("jarvis-legacy-snapshot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let mut store = SqliteStore::create(&root).unwrap();
-    store.create_task(&Task { id: "old".into(), version: 1, title: "old".into() }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "old".into(),
+                version: 1,
+                title: "old".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute_batch("DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
@@ -142,7 +152,13 @@ fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
     assert!(store.enqueue_task("old", "resource").is_err());
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    let count: i64 = db.query_row("SELECT count(*) FROM task_restore_quarantine WHERE task_id='old'", [], |r| r.get(0)).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM task_restore_quarantine WHERE task_id='old'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(count, 1);
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
