@@ -18,6 +18,12 @@ jobs:
       - run: cargo test --locked --test daemon --test daemon_active_crash
       - run: cargo test --locked --test scheduling_cli
       - run: cargo test --locked --test daemon_retry
+      - name: Repeat parallel regression
+        run: |
+          for i in $(seq 1 100); do
+            echo "iteration $i"
+            cargo test --locked --test daemon_parallel blocked_inference_allows_only_disjoint_approved_work_and_shutdown_reaps_workers -- --nocapture || exit $?
+          done
       - run: cargo test --locked --test daemon_parallel
       - run: cargo test --locked --test durable_proposal
       - run: cargo test --locked --test proposal_closure
