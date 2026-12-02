@@ -830,6 +830,13 @@ impl SqliteStore {
             )?;
         }
         tx.commit()?;
+        let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+        if mode != "wal" {
+            let mode: String = db.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+            if mode != "wal" {
+                return Err(StorageError::OperationFailed);
+            }
+        }
         Ok(Self { db })
     }
 
