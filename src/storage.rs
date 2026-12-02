@@ -2716,6 +2716,42 @@ mod backup_tests {
     }
 
     #[test]
+    fn backup_revokes_running_claim_without_releasing_resource() {
+        let root = std::env::temp_dir().join(format!("jarvis-backup-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root.join("source")).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "resource").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        assert!(store
+            .worker_claim_matches("task", 1, "resource", &claim)
+            .unwrap());
+        store.backup(&root.join("snapshot")).unwrap();
+        let restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        assert!(!restored
+            .worker_claim_matches("task", 1, "resource", &claim)
+            .unwrap());
+        let state: (String, i64) = restored.db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(state, ("running".into(), 1));
+        assert!(store
+            .worker_claim_matches("task", 1, "resource", &claim)
+            .unwrap());
+        drop(restored);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn wal_backup_restores_complete_history_after_mid_backup_commits() {
         let root = std::env::temp_dir().join(format!("jarvis-wal-steps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
