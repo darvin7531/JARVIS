@@ -487,9 +487,24 @@ impl SqliteStore {
         task: &str,
         needs_inference: bool,
     ) -> Result<Option<WorkerClaim>, StorageError> {
-        let tx = self
-            .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // EXCLUSIVE obtains the commit lock before evaluating time-sensitive authority.
+        // Retry only transaction acquisition, never an ambiguous commit.
+        let mut attempts = 0;
+        let tx = loop {
+            match rusqlite::Transaction::new_unchecked(
+                &self.db,
+                rusqlite::TransactionBehavior::Exclusive,
+            ) {
+                Ok(tx) => break tx,
+                Err(rusqlite::Error::SqliteFailure(ref error, _))
+                    if error.code == rusqlite::ErrorCode::DatabaseBusy && attempts < 9 =>
+                {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
         if needs_inference
             && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)",
