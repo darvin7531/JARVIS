@@ -149,6 +149,42 @@ fn run_worker(case: &str) {
         drop(db);
         store = SqliteStore::open(&root).unwrap();
         assert!(store.claim_inference_task("guarded").unwrap().is_none());
+        drop(store);
+        let input = root.join("reconcile.json");
+        std::fs::write(&input, json!({"operation":"agent", "store":root, "task":"guarded", "revision":1, "outcome":"failed", "evidence":"owner evidence"}).to_string()).unwrap();
+        let mut reconcile = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["agent", "reconcile", "--input"])
+            .arg(input)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        reconcile
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"reconcile\n")
+            .unwrap();
+        let result = reconcile.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        store = SqliteStore::open(&root).unwrap();
+        assert!(store
+            .update_task(
+                &Task {
+                    id: "guarded".into(),
+                    version: 2,
+                    title: "revised".into()
+                },
+                "owner revision"
+            )
+            .is_err());
+        assert!(store.enqueue_task("guarded", "mock/guarded").is_err());
+        assert!(store.claim_inference_task("guarded").unwrap().is_none());
     }
     store
         .create_task(
@@ -388,27 +424,22 @@ fn run_worker(case: &str) {
         let state: (String, String, i64) = db.query_row("SELECT (SELECT state FROM task_queue WHERE task_id='guarded'), (SELECT state FROM task_queue WHERE task_id='task'), (SELECT count(*) FROM task_resource_locks WHERE task_id='guarded')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
         assert_eq!(state, ("queued".into(), "waiting_approval".into(), 0));
         drop(db);
-        let mut store = SqliteStore::open(&root).unwrap();
-        store
-            .reconcile_agent_runtime(
-                "guarded",
-                1,
-                jarvis::storage::ReconciliationOutcome::Failed,
-                "owner evidence",
-            )
-            .unwrap();
-        assert!(store.claim_inference_task("guarded").unwrap().is_none());
-        store
-            .update_task(
-                &Task {
-                    id: "guarded".into(),
-                    version: 2,
-                    title: "revised".into(),
-                },
-                "owner revision",
-            )
-            .unwrap();
-        drop(store);
+        for _ in 0..2 {
+            let restarted = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["worker", "--once", "--config"])
+                .arg(&worker_path)
+                .output()
+                .unwrap();
+            assert!(
+                restarted.status.success(),
+                "{}",
+                String::from_utf8_lossy(&restarted.stderr)
+            );
+        }
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='guarded' AND state='queued' AND revision=1), (SELECT count(*) FROM agent_admission_guard WHERE task_id='guarded' AND closed=1), (SELECT count(*) FROM inference_budget WHERE task_id='guarded'), (SELECT count(*) FROM inference_budget WHERE task_id='task')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(state, (1, 1, 0, 1));
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
         return;
     }
