@@ -655,9 +655,9 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        // Backups revoke the claim token; snapshot-local evidence cannot prove no later dispatch.
+        // Quarantine also covers legacy snapshots whose claim token was not revoked.
         let revoked: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_queue WHERE task_id=?1 AND state='running' AND claim_token IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) OR EXISTS(SELECT 1 FROM task_queue WHERE task_id=?1 AND state='running' AND claim_token IS NULL)",
             [task],
             |r| r.get(0),
         )?;
