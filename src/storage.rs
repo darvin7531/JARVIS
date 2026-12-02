@@ -57,6 +57,7 @@ pub enum RecoveryOutcome {
 
 const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, request TEXT NOT NULL, contract TEXT NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')));";
 const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
+const RESTORE_QUARANTINE_SCHEMA: &str = "CREATE TABLE task_restore_quarantine (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id));";
 
 const MIGRATE_QUEUE_CLOSED: &str = "CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'closed')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_locks; DROP TABLE saved_queue; UPDATE task_queue SET state='closed' WHERE state='cancelled' AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=task_queue.task_id AND CASE WHEN json_valid(e.event) THEN json_extract(e.event, '$.type')='task_recovery_closed' ELSE 0 END);";
 
@@ -193,6 +194,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 25 {
         expected.execute_batch("ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT;")?;
     }
+    if version >= 26 {
+        expected.execute_batch(RESTORE_QUARANTINE_SCHEMA)?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -253,6 +257,9 @@ fn claim_authorized(
     revision: i64,
     claim: Option<&WorkerClaim>,
 ) -> Result<bool, StorageError> {
+    if db.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", [task], |r| r.get(0))? {
+        return Ok(false);
+    }
     let queued: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM task_queue WHERE task_id = ?1)",
         [task],
@@ -419,7 +426,7 @@ impl SqliteStore {
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {
-        let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource, revision) SELECT id, 'queued', ?2, version FROM tasks WHERE id = ?1 AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource])?;
+        let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource, revision) SELECT id, 'queued', ?2, version FROM tasks WHERE id = ?1 AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -519,6 +526,9 @@ impl SqliteStore {
         task: &str,
         needs_inference: bool,
     ) -> Result<bool, StorageError> {
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", [task], |r| r.get(0))? {
+            return Ok(false);
+        }
         if needs_inference
             && tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)",
@@ -670,7 +680,7 @@ impl SqliteStore {
         if !independent_tool_pending(&tx, task)? {
             return Err(StorageError::OperationFailed);
         }
-        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
+        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state IN ('queued','waiting_event','waiting_approval','paused') AND EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=q.task_id)) OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
         if !safe {
             return Err(StorageError::OperationFailed);
         }
@@ -728,7 +738,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=25).contains(&version) {
+        if !(0..=26).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -834,6 +844,10 @@ impl SqliteStore {
             tx.execute_batch(
                 "ALTER TABLE tool_proposals ADD COLUMN approval_id TEXT; PRAGMA user_version = 25;",
             )?;
+        }
+        if version < 26 {
+            tx.execute_batch(RESTORE_QUARANTINE_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 26)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -1147,6 +1161,9 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", [task], |r| r.get(0))? {
+            return Err(StorageError::ReconciliationRequired);
+        }
         let now = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1181,7 +1198,7 @@ impl SqliteStore {
 
     /// Restores the previous wait, never a running claim or automatic execution.
     pub fn queue_resume(&mut self, task: &str, revision: i64) -> Result<(), StorageError> {
-        let changed = self.db.execute("UPDATE task_queue SET state=paused_from, paused_from=NULL WHERE task_id=?1 AND revision=?2 AND state='paused' AND paused_from IN ('queued','waiting_event','waiting_approval') AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2)", params![task, revision])?;
+        let changed = self.db.execute("UPDATE task_queue SET state=paused_from, paused_from=NULL WHERE task_id=?1 AND revision=?2 AND state='paused' AND paused_from IN ('queued','waiting_event','waiting_approval') AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)", params![task, revision])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
@@ -2101,7 +2118,7 @@ impl SqliteStore {
                     }
                 }
                 // A snapshot cannot establish how much was spent after it was taken.
-                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; UPDATE task_queue SET state = 'cancelled', paused_from = NULL WHERE state IN ('queued', 'waiting_event', 'waiting_approval', 'paused'); COMMIT;")?;
+                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; INSERT OR IGNORE INTO task_restore_quarantine SELECT id FROM tasks; COMMIT;")?;
             }
             std::fs::File::open(temporary.join("jarvis.sqlite3"))
                 .and_then(|file| file.sync_all())
@@ -2725,6 +2742,30 @@ mod backup_tests {
             !worker.join().unwrap().unwrap(),
             "expired approval was accepted"
         );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_marks_every_task_without_changing_queue_state() {
+        let root = std::env::temp_dir().join(format!("jarvis-backup-markers-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut source = SqliteStore::create(&root.join("source")).unwrap();
+        for id in ["unqueued", "queued"] {
+            source.create_task(&Task { id: id.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        }
+        source.enqueue_task("queued", "resource").unwrap();
+        source.backup(&root.join("snapshot")).unwrap();
+        drop(source);
+        let source = SqliteStore::open(&root.join("source")).unwrap();
+        let restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        let count = |store: &SqliteStore| -> i64 {
+            store.db.query_row("SELECT count(*) FROM task_restore_quarantine", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(count(&source), 0);
+        assert_eq!(count(&restored), 2);
+        assert_eq!(restored.queue_inspect("queued").unwrap().unwrap().0, "queued");
+        drop(restored);
+        drop(source);
         std::fs::remove_dir_all(root).unwrap();
     }
 
