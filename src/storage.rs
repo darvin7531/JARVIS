@@ -562,9 +562,10 @@ impl SqliteStore {
         task: &str,
         needs_inference: bool,
     ) -> Result<Option<WorkerClaim>, StorageError> {
-        let tx = self
-            .db
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let started = std::time::Instant::now();
+        let tx_result = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate);
+        if task == "one" || task == "two" { eprintln!("[claim-independent] task={task} begin_elapsed={:?} begin_ok={}", started.elapsed(), tx_result.is_ok()); }
+        let tx = tx_result?;
         let foreground: bool = tx.query_row(
             "SELECT coalesce((SELECT foreground FROM task_queue WHERE task_id=?1), 0)",
             [task],

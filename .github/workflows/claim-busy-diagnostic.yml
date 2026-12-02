@@ -1,7 +1,7 @@
 name: Claim busy diagnostic
 on:
   push:
-    branches: [diagnostic/claim-busy-1202]
+    branches: [diagnostic/independent-claim-1202]
   workflow_dispatch:
 permissions:
   contents: read
