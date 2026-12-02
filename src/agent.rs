@@ -481,10 +481,17 @@ fn run_owner_inner(
                 stopped.recv_timeout(Duration::from_millis(100)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) {
-                if !store
-                    .worker_claim_matches(&task, revision, &resource, &claim)
-                    .unwrap_or(false)
-                {
+                let result = store.worker_claim_matches(&task, revision, &resource, &claim);
+                if !matches!(result, Ok(true)) {
+                    if cfg!(feature = "ci-diagnostics") {
+                        let code = match result {
+                            Ok(false) => "watch_claim_invalid",
+                            Err(jarvis::storage::StorageError::Busy) => "watch_storage_busy",
+                            Err(_) => "watch_storage_error",
+                            Ok(true) => unreachable!(),
+                        };
+                        eprintln!("{{\"error\":\"{code}\"}}");
+                    }
                     cancelled.store(true, Ordering::Relaxed);
                     break;
                 }
