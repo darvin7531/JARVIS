@@ -2806,6 +2806,9 @@ mod backup_tests {
         }
         source.backup(&root.join("snapshot")).unwrap();
         let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        for state in ["queued", "waiting_event", "waiting_approval", "paused"] {
+            assert_eq!(restored.queue_inspect(state).unwrap().unwrap().0, state);
+        }
         restored
             .db
             .execute("DELETE FROM inference_budget WHERE id=-1", [])
