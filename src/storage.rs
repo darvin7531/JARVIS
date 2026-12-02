@@ -2730,7 +2730,8 @@ mod backup_tests {
 
     #[test]
     fn restored_queued_task_cannot_replay_after_marker_reconciliation() {
-        let root = std::env::temp_dir().join(format!("jarvis-backup-queued-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jarvis-backup-queued-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut source = SqliteStore::create(&root.join("source")).unwrap();
         source
@@ -2767,7 +2768,8 @@ mod backup_tests {
 
     #[test]
     fn backup_quarantines_all_parked_states() {
-        let root = std::env::temp_dir().join(format!("jarvis-backup-parked-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jarvis-backup-parked-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut source = SqliteStore::create(&root.join("source")).unwrap();
         for state in ["queued", "waiting_event", "waiting_approval", "paused"] {
