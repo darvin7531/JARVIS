@@ -481,10 +481,9 @@ fn run_owner_inner(
                 stopped.recv_timeout(Duration::from_millis(100)),
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout)
             ) {
-                if !store
-                    .worker_claim_matches(&task, revision, &resource, &claim)
-                    .unwrap_or(false)
-                {
+                let checked = store.worker_claim_matches(&task, revision, &resource, &claim);
+                if !matches!(checked, Ok(true)) {
+                    eprintln!("[DEBUG-deadline] claim watch: {checked:?}");
                     cancelled.store(true, Ordering::Relaxed);
                     break;
                 }

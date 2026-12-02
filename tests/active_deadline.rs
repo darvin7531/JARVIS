@@ -18,6 +18,7 @@ impl Drop for Guard {
 #[test]
 fn running_worker_stops_on_expiry_or_cancellation() {
     for cancel in [false, true] {
+        eprintln!("[DEBUG-deadline] phase cancel={cancel}");
         let root =
             std::env::temp_dir().join(format!("active-deadline-{}-{cancel}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
