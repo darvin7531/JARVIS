@@ -440,8 +440,6 @@ fn run_worker(case: &str) {
         let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='guarded' AND state='queued' AND revision=1), (SELECT count(*) FROM agent_admission_guard WHERE task_id='guarded' AND closed=1), (SELECT count(*) FROM inference_budget WHERE task_id='guarded'), (SELECT count(*) FROM inference_budget WHERE task_id='task')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(state, (1, 1, 0, 1));
         drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-        return;
     }
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -477,6 +475,7 @@ fn run_worker(case: &str) {
     if matches!(
         case,
         "success"
+            | "guarded_foreground"
             | "isolation"
             | "daemon"
             | "park"
@@ -646,6 +645,7 @@ fn run_worker(case: &str) {
                     if matches!(
                         case,
                         "success"
+                            | "guarded_foreground"
                             | "isolation"
                             | "daemon"
                             | "resume"
@@ -696,7 +696,12 @@ fn run_worker(case: &str) {
             }
             if matches!(
                 case,
-                "success" | "isolation" | "daemon" | "resume" | "resume_disjoint"
+                "success"
+                    | "guarded_foreground"
+                    | "isolation"
+                    | "daemon"
+                    | "resume"
+                    | "resume_disjoint"
             ) {
                 let socket = root.join("resume.sock");
                 for pass in 0..2 {
@@ -749,9 +754,18 @@ fn run_worker(case: &str) {
             }
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            if case == "guarded_foreground" {
+                let original: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM inference_budget WHERE task_id='guarded'), (SELECT count(*) FROM task_resource_locks WHERE task_id='guarded') FROM task_queue WHERE task_id='guarded'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+                assert_eq!(original, ("queued".into(), 0, 0));
+            }
             if matches!(
                 case,
-                "success" | "isolation" | "daemon" | "resume" | "resume_disjoint"
+                "success"
+                    | "guarded_foreground"
+                    | "isolation"
+                    | "daemon"
+                    | "resume"
+                    | "resume_disjoint"
             ) {
                 assert_eq!(
                     state,
