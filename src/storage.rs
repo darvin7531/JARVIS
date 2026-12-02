@@ -2737,10 +2737,19 @@ mod backup_tests {
             .worker_claim_matches("task", 1, "resource", &claim)
             .unwrap());
         store.backup(&root.join("snapshot")).unwrap();
-        let restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        assert!(store
+            .agent_step_with_claim("task", 1, 3, 2, Some(&claim))
+            .unwrap());
+        let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
         assert!(!restored
             .worker_claim_matches("task", 1, "resource", &claim)
             .unwrap());
+        // Owner clears the workspace-wide restore marker after accounting for omitted work.
+        restored.db.execute("DELETE FROM inference_budget WHERE id = -1", []).unwrap();
+        drop(restored);
+        let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        assert!(!restored.recover_exited_worker(&claim).unwrap());
+        assert!(!restored.recover_task("task").unwrap());
         let state: (String, i64) = restored.db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, ("running".into(), 1));
         assert!(store
