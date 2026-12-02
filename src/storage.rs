@@ -58,6 +58,7 @@ pub enum RecoveryOutcome {
 const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, request TEXT NOT NULL, contract TEXT NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')));";
 const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
 const RESTORE_QUARANTINE_SCHEMA: &str = "CREATE TABLE task_restore_quarantine (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id));";
+const MIGRATE_RESTORE_ACCOUNTING: &str = "CREATE TABLE new_tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0)); INSERT INTO new_tool_budget SELECT * FROM tool_budget; DROP TABLE tool_budget; ALTER TABLE new_tool_budget RENAME TO tool_budget; ALTER TABLE task_restore_quarantine ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1));";
 
 const MIGRATE_QUEUE_CLOSED: &str = "CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'closed')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_locks; DROP TABLE saved_queue; UPDATE task_queue SET state='closed' WHERE state='cancelled' AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=task_queue.task_id AND CASE WHEN json_valid(e.event) THEN json_extract(e.event, '$.type')='task_recovery_closed' ELSE 0 END);";
 
@@ -196,6 +197,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     }
     if version >= 26 {
         expected.execute_batch(RESTORE_QUARANTINE_SCHEMA)?;
+    }
+    if version >= 27 {
+        expected.execute_batch(MIGRATE_RESTORE_ACCOUNTING)?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
@@ -688,12 +692,13 @@ impl SqliteStore {
         if !independent_tool_pending(&tx, task)? {
             return Err(StorageError::OperationFailed);
         }
-        let safe: bool = tx.query_row("SELECT (EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state IN ('queued','waiting_event','waiting_approval','paused') AND EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=q.task_id)) OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) OR (EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) AND NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?1) AND NOT EXISTS (SELECT 1 FROM events WHERE task_id=?1 AND json_valid(event) AND json_extract(event, '$.type')='task_recovery_closed'))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
+        let safe: bool = tx.query_row("SELECT (EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state IN ('queued','waiting_event','waiting_approval','paused') AND EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=q.task_id)) OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) OR (EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?1 AND closed=0) AND NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?1))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
         if !safe {
             return Err(StorageError::OperationFailed);
         }
         let event = serde_json::json!({"type":"task_recovery_closed", "outcome":outcome, "evidence":evidence}).to_string();
         tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT id, ?2, coalesce((SELECT revision FROM task_queue WHERE task_id=id), version), strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM tasks WHERE id = ?1", params![task, event])?;
+        tx.execute("UPDATE task_restore_quarantine SET closed=1 WHERE task_id=?1", [task])?;
         tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
         tx.execute(
             "UPDATE task_queue SET state = 'closed', claim_token = NULL WHERE task_id = ?1",
@@ -746,7 +751,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=26).contains(&version) {
+        if !(0..=27).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -858,6 +863,10 @@ impl SqliteStore {
             // Legacy snapshots with an outstanding restore marker must not regain task authority.
             tx.execute_batch("INSERT INTO task_restore_quarantine SELECT id FROM tasks WHERE EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1);")?;
             tx.pragma_update(None, "user_version", 26)?;
+        }
+        if version < 27 {
+            tx.execute_batch(MIGRATE_RESTORE_ACCOUNTING)?;
+            tx.pragma_update(None, "user_version", 27)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -1358,7 +1367,7 @@ impl SqliteStore {
         if id == -1
             && omitted_tool_calls > 0
             && tx.execute(
-                "UPDATE tool_budget SET used=used+?1 WHERE id=1 AND ?1 <= call_limit-used",
+                "UPDATE tool_budget SET used=used+?1 WHERE id=1 AND used <= 9223372036854775807-?1",
                 [omitted_tool_calls],
             )? != 1
         {
@@ -2168,7 +2177,7 @@ impl SqliteStore {
                     }
                 }
                 // A snapshot cannot establish how much was spent after it was taken.
-                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; INSERT OR IGNORE INTO task_restore_quarantine SELECT id FROM tasks; COMMIT;")?;
+                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; INSERT OR IGNORE INTO task_restore_quarantine (task_id) SELECT id FROM tasks; COMMIT;")?;
             }
             std::fs::File::open(temporary.join("jarvis.sqlite3"))
                 .and_then(|file| file.sync_all())
