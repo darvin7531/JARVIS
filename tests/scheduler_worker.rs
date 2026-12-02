@@ -366,6 +366,11 @@ fn run_worker(case: &str) {
         )
         .unwrap();
         drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
+        assert!(!store.claim_task("task").unwrap());
+        assert!(store.claim_task_identity("task").unwrap().is_none());
+        assert!(store.claim_inference_task("task").unwrap().is_none());
+        drop(store);
         let socket = root.join("legacy.sock");
         let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
             .args(["daemon", "--config"])
@@ -559,9 +564,12 @@ fn run_worker(case: &str) {
                 }
             }
             let socket = root.join("resume.sock");
+            let decision_config = root.join("decision-worker.json");
+            std::fs::write(&decision_config, json!({"store": root, "owners": []}).to_string())
+                .unwrap();
             let mut decision_daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["daemon", "--config"])
-                .arg(&worker_path)
+                .arg(&decision_config)
                 .arg("--socket")
                 .arg(&socket)
                 .stdin(std::process::Stdio::null())
@@ -637,14 +645,45 @@ fn run_worker(case: &str) {
                 case,
                 "changed_owner" | "changed_contract" | "changed_revision"
             ) {
-                let _ = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                let generation: i64 = db
+                    .query_row(
+                        "SELECT claim_generation FROM task_queue WHERE task_id='task' AND state='queued'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                drop(db);
+                let result = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                     .args(["worker", "--once", "--config"])
                     .arg(&worker_path)
                     .output()
                     .unwrap();
                 let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                if case != "changed_revision" {
+                    assert!(!result.status.success());
+                    assert!(String::from_utf8_lossy(&result.stderr).contains("agent_storage"));
+                    let claimed: i64 = db
+                        .query_row(
+                            "SELECT claim_generation FROM task_queue WHERE task_id='task' AND state='running'",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    assert_eq!(claimed, generation + 1);
+                }
                 let state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT consumed FROM tool_approvals WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='write'))", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
                 assert_eq!(state, (0, 0, 0));
+                drop(db);
+                let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["worker", "--once", "--config"])
+                    .arg(&worker_path)
+                    .output()
+                    .unwrap();
+                assert!(retry.status.success());
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                let after: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT consumed FROM tool_approvals WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='write'))", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+                assert_eq!(after, state);
                 drop(db);
                 std::fs::remove_dir_all(root).unwrap();
                 return;
