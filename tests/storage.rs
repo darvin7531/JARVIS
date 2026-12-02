@@ -28,6 +28,57 @@ fn checkpoint_words_in_audit_do_not_control_agent_admission() {
 }
 
 #[test]
+fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
+    let root = std::env::temp_dir().join(format!("jarvis-legacy-agent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    for id in ["legacy", "ambiguous", "started"] {
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                if id == "ambiguous" {
+                    "checkpoint"
+                } else {
+                    "created"
+                },
+                &[],
+            )
+            .unwrap();
+    }
+    assert!(store.agent_step("started", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("DROP TABLE legacy_agent_guard; PRAGMA user_version=27;")
+        .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let mut store = SqliteStore::open(&root).unwrap();
+        for id in ["legacy", "ambiguous", "started"] {
+            assert!(!store.agent_step(id, 1, 2, 2).unwrap());
+        }
+    }
+    let mut store = SqliteStore::open(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "new".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "checkpoint",
+            &[],
+        )
+        .unwrap();
+    assert!(store.agent_step("new", 1, 2, 2).unwrap());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
     let root = std::env::temp_dir().join(format!("jarvis-claim-writer-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -173,7 +224,7 @@ fn settled_legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
         .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 0); PRAGMA user_version=25;").unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE legacy_agent_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 0); PRAGMA user_version=25;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.enqueue_task("old", "resource").is_err());
@@ -200,7 +251,7 @@ fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
         .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE legacy_agent_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.enqueue_task("old", "resource").is_err());
@@ -297,7 +348,7 @@ fn opens_existing_schema_idempotently() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 27);
+    assert_eq!(version, 28);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -540,7 +591,7 @@ fn migrates_v1_database_forward_without_losing_records() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 27);
+    assert_eq!(version, 28);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
