@@ -257,7 +257,7 @@ fn claim_authorized(
     if claim.task != task {
         return Ok(false);
     }
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id=q.task_id AND r.revision=q.revision AND r.resource IS NOT NULL AND r.resource != q.resource) AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id=q.task_id AND r.revision=q.revision AND r.resource IS NOT q.resource) AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
 }
 
 fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
