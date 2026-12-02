@@ -3,9 +3,11 @@ use serde_json::json;
 use std::process::Command;
 
 fn diagnostic(root: &std::path::Path) -> Vec<String> {
-    std::fs::read_to_string(root.join("diagnostic.log"))
-        .unwrap_or_default()
-        .lines()
+    error_codes(&std::fs::read_to_string(root.join("diagnostic.log")).unwrap_or_default())
+}
+
+fn error_codes(log: &str) -> Vec<String> {
+    log.lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter_map(|value| value.get("error")?.as_str().map(str::to_owned))
         .filter(|value| {
@@ -359,7 +361,12 @@ fn run_worker(case: &str) {
         }
         child.wait_with_output().unwrap()
     };
-    server.join().unwrap();
+    assert!(
+        server.join().is_ok(),
+        "worker exit={}; errors={:?}",
+        output.status,
+        error_codes(&String::from_utf8_lossy(&output.stderr))
+    );
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE id='write' AND status='pending'), (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
