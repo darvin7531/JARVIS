@@ -2064,13 +2064,21 @@ impl SqliteStore {
             .create(&temporary)
             .map_err(|_| StorageError::OperationFailed)?;
         let result = (|| {
-            // Admission check only: the online backup permits later concurrent commits.
-            // SQLite restarts its copy when another connection changes the source.
-            self.db.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")?;
             {
                 let mut destination = Connection::open(temporary.join("jarvis.sqlite3"))?;
                 destination.busy_timeout(std::time::Duration::from_millis(100))?;
                 {
+                    // A separate connection owns the write reservation: the backup source
+                    // connection must remain readable for SQLite's online backup API.
+                    let source_path = self.db.path().ok_or(StorageError::OperationFailed)?;
+                    let mut lock = Connection::open_with_flags(
+                        source_path,
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+                    )?;
+                    lock.busy_timeout(std::time::Duration::from_millis(100))?;
+                    let _reservation = lock.transaction_with_behavior(
+                        rusqlite::TransactionBehavior::Immediate,
+                    )?;
                     let backup = rusqlite::backup::Backup::new(&self.db, &mut destination)?;
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
                     loop {
