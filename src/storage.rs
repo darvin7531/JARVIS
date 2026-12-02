@@ -1,6 +1,19 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fmt, path::Path};
 
+#[derive(serde::Serialize)]
+pub struct QueueDiagnosis {
+    state: String,
+    revision: Option<i64>,
+    paused_from: Option<String>,
+    has_checkpoint: bool,
+    has_wait: bool,
+    has_resource_lock: bool,
+    deadline: Option<i64>,
+    retry_limit: i64,
+    claim_generation: i64,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Task {
     pub id: String,
@@ -384,6 +397,25 @@ impl SqliteStore {
             )
             .optional()?)
     }
+    /// Expose scheduling metadata, never checkpoint contents or approval requests.
+    pub fn queue_diagnose(&self, task: &str) -> Result<Option<QueueDiagnosis>, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT q.state, q.revision, q.paused_from, q.checkpoint IS NOT NULL, q.wait_key IS NOT NULL, EXISTS(SELECT 1 FROM task_resource_locks l WHERE l.task_id=q.task_id), q.deadline, q.retry_limit, q.claim_generation FROM task_queue q WHERE q.task_id=?1",
+            [task],
+            |row| Ok(QueueDiagnosis {
+                state: row.get(0)?,
+                revision: row.get(1)?,
+                paused_from: row.get(2)?,
+                has_checkpoint: row.get(3)?,
+                has_wait: row.get(4)?,
+                has_resource_lock: row.get(5)?,
+                deadline: row.get(6)?,
+                retry_limit: row.get(7)?,
+                claim_generation: row.get(8)?,
+            }),
+        ).optional()?)
+    }
+
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {

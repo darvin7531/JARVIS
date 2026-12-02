@@ -158,6 +158,11 @@ fn serve(mut stream: UnixStream, store: &mut SqliteStore) {
                     .queue_status()
                     .ok()
                     .and_then(|status| serde_json::to_string(&status).ok()),
+                "diagnose" if !r.task.is_empty() && r.resource.is_empty() => store
+                    .queue_diagnose(&r.task)
+                    .ok()
+                    .flatten()
+                    .and_then(|state| serde_json::to_string(&state).ok()),
                 "inspect" if !r.task.is_empty() && r.resource.is_empty() => store
                     .queue_inspect(&r.task)
                     .ok()
@@ -234,7 +239,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
         let (task, resource) = match (command, args.len()) {
             ("ping", 4) => ("", ""),
             ("status", 4) => ("", ""),
-            ("inspect", 5) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
+            ("inspect" | "diagnose", 5) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
             ("resume" | "cancel", 6) => (args[4].to_str().ok_or("invalid_arguments")?, ""),
             ("pause" | "event" | "wait", 7) => (
                 args[4].to_str().ok_or("invalid_arguments")?,
@@ -255,7 +260,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                 revision,
             },
         )?;
-        if matches!(command, "status" | "inspect") {
+        if matches!(command, "status" | "inspect" | "diagnose") {
             println!("{response}");
             return Ok(());
         }
