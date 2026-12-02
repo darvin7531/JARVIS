@@ -20,7 +20,9 @@ fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
     let claim = store.claim_task_identity("task").unwrap().unwrap();
     let writer = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     writer
-        .execute_batch("BEGIN EXCLUSIVE; UPDATE task_queue SET state='cancelled' WHERE task_id='task';")
+        .execute_batch(
+            "BEGIN EXCLUSIVE; UPDATE task_queue SET state='cancelled' WHERE task_id='task';",
+        )
         .unwrap();
     assert!(store
         .worker_claim_matches("task", 1, "mock/item", &claim)
