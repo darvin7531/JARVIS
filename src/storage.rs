@@ -1310,7 +1310,7 @@ impl SqliteStore {
         Ok(rows)
     }
 
-    /// Owner-attested offline settlement; restore markers require separate recovery.
+    /// Offline owner settlement; marker -1 includes all omitted post-snapshot usage.
     pub fn reconcile_inference(
         &mut self,
         id: i64,
@@ -1320,7 +1320,7 @@ impl SqliteStore {
     ) -> Result<(), StorageError> {
         let expected = i64::try_from(expected).map_err(|_| StorageError::OperationFailed)?;
         let charge = i64::try_from(charge).map_err(|_| StorageError::OperationFailed)?;
-        if id <= 0 || charge < expected || evidence.trim().is_empty() || evidence.len() > 1024 {
+        if (id <= 0 && id != -1) || charge < expected || evidence.trim().is_empty() || evidence.len() > 1024 {
             return Err(StorageError::OperationFailed);
         }
         let tx = self
