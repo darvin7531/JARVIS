@@ -2064,6 +2064,9 @@ impl SqliteStore {
             .create(&temporary)
             .map_err(|_| StorageError::OperationFailed)?;
         let result = (|| {
+            // WAL readers can otherwise take a snapshot while an exclusive writer is active.
+            // Release before the online backup so concurrent commits remain supported.
+            self.db.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")?;
             {
                 let mut destination = Connection::open(temporary.join("jarvis.sqlite3"))?;
                 destination.busy_timeout(std::time::Duration::from_millis(100))?;
