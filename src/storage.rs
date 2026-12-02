@@ -2778,7 +2778,7 @@ mod backup_tests {
     }
 
     #[test]
-    fn wal_backup_restores_complete_history_after_mid_backup_commits() {
+    fn wal_backup_excludes_writers_during_copy_and_restores_history() {
         let root = std::env::temp_dir().join(format!("jarvis-wal-steps-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let source = root.join("source");
@@ -2817,16 +2817,26 @@ mod backup_tests {
             done_tx.send(()).unwrap();
         });
         let mut started = false;
+        let probe = Connection::open(source.join("jarvis.sqlite3")).unwrap();
+        probe.busy_timeout(Duration::ZERO).unwrap();
         store
             .backup_with_step(&snapshot, || {
                 if !started {
                     started = true;
-                    start_tx.send(()).unwrap();
-                    done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+                    let version: i64 = probe
+                        .query_row("SELECT version FROM tasks WHERE id = 'wal'", [], |r| r.get(0))
+                        .unwrap();
+                    assert_eq!(version, 1, "ordinary WAL readers must remain available");
+                    assert!(probe.execute_batch("BEGIN IMMEDIATE").is_err(), "writer acquired lock during copy");
                 }
             })
             .unwrap();
+        assert_eq!(SqliteStore::open(&snapshot).unwrap().task("wal").unwrap().unwrap().version, 1);
+        start_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         writer.join().unwrap();
+        let snapshot = root.join("snapshot-after-writes");
+        store.backup(&snapshot).unwrap();
         assert!(
             started,
             "backup must perform an incomplete step before the commits"
