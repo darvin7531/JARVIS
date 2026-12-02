@@ -422,42 +422,42 @@ fn backup_does_not_revive_pending_approval() {
     let mut restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
     let db = rusqlite::Connection::open(snapshot.join("jarvis.sqlite3")).unwrap();
     let consumed: i64 = db
-       .query_row(
-           "SELECT consumed FROM tool_approvals WHERE id='one'",
-           [],
-           |r| r.get(0),
-       )
-       .unwrap();
+        .query_row(
+            "SELECT consumed FROM tool_approvals WHERE id='one'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(consumed, 0);
     assert!(restored
-       .issue_tool_approval(
-           "another",
-           "task",
-           1,
-           &request(),
-           SystemTime::now() + Duration::from_secs(60)
-       )
-       .is_err());
+        .issue_tool_approval(
+            "another",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60)
+        )
+        .is_err());
     restored
-       .reconcile_restore_marker(0, 0, 1, "verified original execution")
-       .unwrap();
+        .reconcile_restore_marker(0, 0, 1, "verified original execution")
+        .unwrap();
     let consumed: i64 = db
-       .query_row(
-           "SELECT consumed FROM tool_approvals WHERE id='one'",
-           [],
-           |r| r.get(0),
-       )
-       .unwrap();
+        .query_row(
+            "SELECT consumed FROM tool_approvals WHERE id='one'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(consumed, 0);
     assert!(restored
-       .issue_tool_approval(
-           "another",
-           "task",
-           1,
-           &request(),
-           SystemTime::now() + Duration::from_secs(60)
-       )
-       .is_err());
+        .issue_tool_approval(
+            "another",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60)
+        )
+        .is_err());
     drop(restored);
     let restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
     let mut replay = Broker::with_approval(contract(), restored, "one".into(), "task".into(), 1);
@@ -507,16 +507,16 @@ fn restored_tool_budget_includes_omitted_calls() {
     store.backup(&snapshot).unwrap();
     let mut restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
     restored
-       .create_task(
-           &jarvis::storage::Task {
-               id: "fresh".into(),
-               version: 1,
-               title: "fresh".into(),
-           },
-           "created",
-           &[],
-       )
-       .unwrap();
+        .create_task(
+            &jarvis::storage::Task {
+                id: "fresh".into(),
+                version: 1,
+                title: "fresh".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     restored
         .issue_tool_approval(
             "one",
