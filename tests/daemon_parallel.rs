@@ -267,7 +267,10 @@ fn exercise_supervisor(kill_daemon: bool) {
         "same-resource claim bypassed the live lock"
     );
     drop(check);
-    // Stop the scheduler while seeding the synthetic capacity holder.
+    // Hold the writer lock before stopping the scheduler so it cannot be
+    // frozen while owning that lock; waiting remains bounded and fail-closed.
+    db.busy_timeout(Duration::from_secs(2)).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
     assert_eq!(
         unsafe { libc::kill(daemon.0.id() as i32, libc::SIGSTOP) },
         0
@@ -278,6 +281,7 @@ fn exercise_supervisor(kill_daemon: bool) {
                 .is_some_and(|(_, rest)| rest.starts_with('T'))
         })
     });
+    db.execute_batch("COMMIT").unwrap();
     let mut store = SqliteStore::open(&root).unwrap();
     // Synthetic second claim: pending inference prevents a second provider call.
     store.enqueue_task("extra", "mock/extra").unwrap();
