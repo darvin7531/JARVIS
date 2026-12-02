@@ -670,7 +670,7 @@ impl SqliteStore {
         if !independent_tool_pending(&tx, task)? {
             return Err(StorageError::OperationFailed);
         }
-        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id = q.task_id AND l.resource = q.resource WHERE q.task_id = ?1 AND q.state IN ('running', 'cancelled')) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
+        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
         if !safe {
             return Err(StorageError::OperationFailed);
         }
@@ -2101,7 +2101,7 @@ impl SqliteStore {
                     }
                 }
                 // A snapshot cannot establish how much was spent after it was taken.
-                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; COMMIT;")?;
+                destination.execute_batch("BEGIN IMMEDIATE; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1) ON CONFLICT(id) DO UPDATE SET pending = 1; UPDATE tool_approvals SET consumed = 1 WHERE consumed = 0; UPDATE tool_proposals SET status = 'denied' WHERE status != 'denied'; UPDATE task_queue SET claim_token = NULL WHERE claim_token IS NOT NULL; UPDATE task_queue SET state = 'cancelled', paused_from = NULL WHERE state IN ('queued', 'waiting_event', 'waiting_approval', 'paused'); COMMIT;")?;
             }
             std::fs::File::open(temporary.join("jarvis.sqlite3"))
                 .and_then(|file| file.sync_all())
@@ -2733,15 +2733,72 @@ mod backup_tests {
         let root = std::env::temp_dir().join(format!("jarvis-backup-queued-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut source = SqliteStore::create(&root.join("source")).unwrap();
-        source.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        source
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         source.enqueue_task("task", "resource").unwrap();
         source.backup(&root.join("snapshot")).unwrap();
         assert!(source.claim_task("task").unwrap());
         let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
-        restored.db.execute("DELETE FROM inference_budget WHERE id=-1", []).unwrap();
-        assert!(!restored.claim_task("task").unwrap(), "snapshot task replayed");
-        restored.close_recovered_task("task", RecoveryOutcome::Succeeded, "owner evidence").unwrap();
+        restored
+            .db
+            .execute("DELETE FROM inference_budget WHERE id=-1", [])
+            .unwrap();
+        assert!(
+            !restored.claim_task("task").unwrap(),
+            "snapshot task replayed"
+        );
+        restored
+            .close_recovered_task("task", RecoveryOutcome::Succeeded, "owner evidence")
+            .unwrap();
         assert!(!restored.claim_task("task").unwrap());
+        drop(restored);
+        drop(source);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn backup_quarantines_all_parked_states() {
+        let root = std::env::temp_dir().join(format!("jarvis-backup-parked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut source = SqliteStore::create(&root.join("source")).unwrap();
+        for state in ["queued", "waiting_event", "waiting_approval", "paused"] {
+            source
+                .create_task(
+                    &Task {
+                        id: state.into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            source.enqueue_task(state, state).unwrap();
+            source.db.execute("UPDATE task_queue SET state=?2, paused_from='queued', wait_key='event' WHERE task_id=?1", params![state, state]).unwrap();
+        }
+        source.backup(&root.join("snapshot")).unwrap();
+        let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        restored
+            .db
+            .execute("DELETE FROM inference_budget WHERE id=-1", [])
+            .unwrap();
+        for state in ["queued", "waiting_event", "waiting_approval", "paused"] {
+            assert!(restored.queue_signal(state, 1, "event").is_err());
+            assert!(restored.queue_resume(state, 1).is_err());
+            assert!(!restored.claim_task(state).unwrap());
+            restored
+                .close_recovered_task(state, RecoveryOutcome::Failed, "owner evidence")
+                .unwrap();
+        }
         drop(restored);
         drop(source);
         std::fs::remove_dir_all(root).unwrap();
