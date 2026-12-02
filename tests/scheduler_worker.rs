@@ -37,6 +37,11 @@ fn independent_worker_completes_with_unknown_other_resource() {
 }
 
 #[test]
+fn fresh_worker_completes_with_disjoint_unsettled_runtime() {
+    run_worker("isolation_runtime");
+}
+
+#[test]
 fn daemon_schedules_approved_agent() {
     run_worker("daemon");
 }
@@ -111,7 +116,7 @@ fn run_worker(case: &str) {
         } else {
             "approved"
         },
-        case == "success" || case == "isolation" || case == "daemon",
+        case == "success" || case == "isolation" || case == "isolation_runtime" || case == "daemon",
         "owner-context-sentinel-produce-a-JSON-proposal",
         "approved",
     );
@@ -144,6 +149,7 @@ fn run_worker(case: &str) {
         case,
         "success"
             | "isolation"
+            | "isolation_runtime"
             | "daemon"
             | "park"
             | "resume"
@@ -163,6 +169,13 @@ fn run_worker(case: &str) {
         .unwrap();
     if case != "daemon" {
         store.enqueue_task("task", "mock/item").unwrap();
+    }
+    if case == "isolation_runtime" {
+        store.set_task_capacity(2).unwrap();
+        store.create_task(&Task { id: "unknown".into(), version: 1, title: "unknown".into() }, "created", &[]).unwrap();
+        store.enqueue_task("unknown", "mock/other").unwrap();
+        let claim = store.claim_task_identity("unknown").unwrap().unwrap();
+        assert!(store.agent_step_with_claim("unknown", 1, 2, 2, Some(&claim)).unwrap());
     }
     if case == "isolation" {
         store.set_task_capacity(2).unwrap();
@@ -382,6 +395,7 @@ fn run_worker(case: &str) {
         case,
         "success"
             | "isolation"
+            | "isolation_runtime"
             | "daemon"
             | "park"
             | "resume"
