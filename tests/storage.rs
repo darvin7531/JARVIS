@@ -2,8 +2,10 @@ use jarvis::storage::{SqliteStore, Task};
 
 #[test]
 fn checkpoint_words_in_audit_do_not_control_agent_admission() {
-    let root =
-        std::env::temp_dir().join(format!("jarvis-checkpoint-authority-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!(
+        "jarvis-checkpoint-authority-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let mut store = SqliteStore::create(&root).unwrap();
     store
