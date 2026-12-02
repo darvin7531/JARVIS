@@ -688,12 +688,12 @@ impl SqliteStore {
         if !independent_tool_pending(&tx, task)? {
             return Err(StorageError::OperationFailed);
         }
-        let safe: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state IN ('queued','waiting_event','waiting_approval','paused') AND EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=q.task_id)) OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
+        let safe: bool = tx.query_row("SELECT (EXISTS(SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state = 'cancelled' OR (q.state IN ('queued','waiting_event','waiting_approval','paused') AND EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=q.task_id)) OR (q.state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))) OR (EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) AND NOT EXISTS (SELECT 1 FROM task_queue WHERE task_id=?1) AND NOT EXISTS (SELECT 1 FROM events WHERE task_id=?1 AND json_valid(event) AND json_extract(event, '$.type')='task_recovery_closed'))) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND closed = 0)", [task], |r| r.get(0))?;
         if !safe {
             return Err(StorageError::OperationFailed);
         }
         let event = serde_json::json!({"type":"task_recovery_closed", "outcome":outcome, "evidence":evidence}).to_string();
-        tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT task_id, ?2, revision, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM task_queue WHERE task_id = ?1", params![task, event])?;
+        tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT id, ?2, coalesce((SELECT revision FROM task_queue WHERE task_id=id), version), strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM tasks WHERE id = ?1", params![task, event])?;
         tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
         tx.execute(
             "UPDATE task_queue SET state = 'closed', claim_token = NULL WHERE task_id = ?1",
@@ -1310,7 +1310,7 @@ impl SqliteStore {
         Ok(rows)
     }
 
-    /// Offline owner settlement; marker -1 includes all omitted post-snapshot usage.
+    /// Offline owner settlement for an ordinary reservation.
     pub fn reconcile_inference(
         &mut self,
         id: i64,
@@ -1318,16 +1318,49 @@ impl SqliteStore {
         charge: u64,
         evidence: &str,
     ) -> Result<(), StorageError> {
+        if id <= 0 {
+            return Err(StorageError::OperationFailed);
+        }
+        self.reconcile_inference_row(id, expected, charge, 0, evidence)
+    }
+
+    /// Offline owner attestation of omitted usage, in addition to the snapshot.
+    pub fn reconcile_restore_marker(
+        &mut self,
+        expected: u64,
+        charge: u64,
+        omitted_tool_calls: u64,
+        evidence: &str,
+    ) -> Result<(), StorageError> {
+        self.reconcile_inference_row(-1, expected, charge, omitted_tool_calls, evidence)
+    }
+
+    fn reconcile_inference_row(
+        &mut self,
+        id: i64,
+        expected: u64,
+        charge: u64,
+        omitted_tool_calls: u64,
+        evidence: &str,
+    ) -> Result<(), StorageError> {
         let expected = i64::try_from(expected).map_err(|_| StorageError::OperationFailed)?;
         let charge = i64::try_from(charge).map_err(|_| StorageError::OperationFailed)?;
-        if (id <= 0 && id != -1) || charge < expected || evidence.trim().is_empty() || evidence.len() > 1024 {
+        let omitted_tool_calls =
+            i64::try_from(omitted_tool_calls).map_err(|_| StorageError::OperationFailed)?;
+        if charge < expected || evidence.trim().is_empty() || evidence.len() > 1024 {
             return Err(StorageError::OperationFailed);
         }
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let (task, revision): (Option<String>, Option<i64>) = tx.query_row("SELECT task_id, revision FROM inference_budget WHERE id=?1 AND pending=1 AND tokens=?2", params![id, expected], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        let kind = serde_json::json!({"type":"inference_reconciliation", "id":id, "task_id":task, "revision":revision, "evidence":evidence}).to_string();
+        let kind = serde_json::json!({"type":"inference_reconciliation", "id":id, "task_id":task, "revision":revision, "omitted_tool_calls":omitted_tool_calls, "evidence":evidence}).to_string();
+        if id == -1 {
+            if omitted_tool_calls > 0 && tx.execute("UPDATE tool_budget SET used=used+?1 WHERE id=1 AND ?1 <= call_limit-used", [omitted_tool_calls])? != 1 {
+                return Err(StorageError::OperationFailed);
+            }
+            tx.execute("UPDATE tool_approvals SET consumed=1 WHERE consumed=0", [])?;
+        }
         if tx.execute("UPDATE inference_budget SET tokens=?1, pending=0 WHERE id=?2 AND tokens=?3 AND pending=1", params![charge, id, expected])? != 1 {
             return Err(StorageError::OperationFailed);
         }

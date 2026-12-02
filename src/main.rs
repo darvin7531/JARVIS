@@ -150,7 +150,7 @@ fn run() -> Result<(), Error> {
     if args.peek().is_some_and(|arg| arg == "budget") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
-        if mode == "inspect" || mode == "reconcile" {
+        if mode == "inspect" || mode == "reconcile" || mode == "reconcile-restore" {
             if args.next().is_none_or(|a| a != "--workspace") {
                 return Err(Error::InvalidArguments);
             }
@@ -193,6 +193,16 @@ fn run() -> Result<(), Error> {
                 .next()
                 .and_then(|a| a.to_str()?.parse::<u64>().ok())
                 .ok_or(Error::InvalidArguments)?;
+            let omitted_tool_calls = if mode == "reconcile-restore" {
+                if args.next().is_none_or(|a| a != "--omitted-tool-calls") {
+                    return Err(Error::InvalidArguments);
+                }
+                args.next()
+                    .and_then(|a| a.to_str()?.parse::<u64>().ok())
+                    .ok_or(Error::InvalidArguments)?
+            } else {
+                0
+            };
             if args.next().is_none_or(|a| a != "--evidence") {
                 return Err(Error::InvalidArguments);
             }
@@ -202,14 +212,16 @@ fn run() -> Result<(), Error> {
             }
             let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
                 .map_err(|_| Error::Chat("storage_failed"))?;
-            store
-                .reconcile_inference(
-                    id,
-                    expected,
-                    charge,
-                    evidence.to_str().ok_or(Error::InvalidArguments)?,
-                )
-                .map_err(|_| Error::Chat("reconciliation_failed"))?;
+            let evidence = evidence.to_str().ok_or(Error::InvalidArguments)?;
+            if mode == "reconcile-restore" {
+                if id != -1 {
+                    return Err(Error::InvalidArguments);
+                }
+                store.reconcile_restore_marker(expected, charge, omitted_tool_calls, evidence)
+            } else {
+                store.reconcile_inference(id, expected, charge, evidence)
+            }
+            .map_err(|_| Error::Chat("reconciliation_failed"))?;
             return Ok(());
         }
         if mode != "update" || args.next().is_none_or(|a| a != "--workspace") {
