@@ -129,6 +129,19 @@ fn daemon_client_queue_survives_stop_and_restart() {
             assert!(client(&["ping"]).status.success());
             sender.join().unwrap();
         } else {
+            let diagnosis = client(&["diagnose", "waiting"]);
+            assert!(
+                diagnosis.status.success(),
+                "{}",
+                String::from_utf8_lossy(&diagnosis.stderr)
+            );
+            let diagnosis: serde_json::Value = serde_json::from_slice(&diagnosis.stdout).unwrap();
+            assert_eq!(diagnosis["state"], "paused");
+            assert_eq!(diagnosis["paused_from"], "waiting_event");
+            assert_eq!(diagnosis["revision"], 1);
+            assert_eq!(diagnosis["has_checkpoint"], true);
+            assert_eq!(diagnosis["has_wait"], true);
+            assert_eq!(diagnosis["has_resource_lock"], false);
             assert!(client(&["resume", "one", "1"]).status.success());
             assert!(client(&["resume", "waiting", "1"]).status.success());
             assert!(!client(&["event", "waiting", "1", "wrong"]).status.success());
