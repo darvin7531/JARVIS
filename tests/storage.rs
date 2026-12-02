@@ -1071,6 +1071,48 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
 }
 
 #[test]
+fn restore_marker_audit_failure_rolls_back_all_charges() {
+    let root = std::env::temp_dir().join(format!("jarvis-restore-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut source = SqliteStore::create(&root.join("source")).unwrap();
+    source.provision_tool_budget(5).unwrap();
+    source.backup(&root.join("snapshot")).unwrap();
+    drop(source);
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_restore_audit BEFORE INSERT ON budget_audit BEGIN SELECT RAISE(ABORT, 'audit failed'); END;").unwrap();
+    assert!(restored
+        .reconcile_restore_marker(0, 20, 3, "offline records")
+        .is_err());
+    db.execute_batch("DROP TRIGGER reject_restore_audit;")
+        .unwrap();
+    drop(db);
+    drop(restored);
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let marker: (i64, i64) = db
+        .query_row(
+            "SELECT tokens, pending FROM inference_budget WHERE id=-1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let used: i64 = db
+        .query_row("SELECT used FROM tool_budget WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    let audits: i64 = db
+        .query_row("SELECT count(*) FROM budget_audit", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(marker, (0, 1));
+    assert_eq!(used, 0);
+    assert_eq!(audits, 0);
+    assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
+    drop(db);
+    drop(restored);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn owner_closes_unqueued_restored_task_without_replay() {
     use jarvis::storage::RecoveryOutcome;
     let root = std::env::temp_dir().join(format!("jarvis-unqueued-close-{}", std::process::id()));

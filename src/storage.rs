@@ -1379,6 +1379,11 @@ impl SqliteStore {
         if tx.execute("UPDATE inference_budget SET tokens=?1, pending=0 WHERE id=?2 AND tokens=?3 AND pending=1", params![charge, id, expected])? != 1 {
             return Err(StorageError::OperationFailed);
         }
+        // CI RED mutation: simulate committing charges before audit failure.
+        if id == -1 {
+            tx.commit()?;
+            return Err(StorageError::OperationFailed);
+        }
         tx.execute("INSERT INTO budget_audit (kind, old_limit, new_limit, accounted, occurred_at) VALUES (?1, ?2, ?3, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![kind, expected, charge])?;
         tx.commit()?;
         Ok(())
