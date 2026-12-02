@@ -74,7 +74,7 @@ fn v24_approved_parked_proposal_does_not_reuse_legacy_approval() {
 
     // v24 used the proposal ID as the matching approval ID and had no approval_id column.
     let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("CREATE TABLE legacy_tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO legacy_tool_budget SELECT * FROM tool_budget; DROP TABLE tool_budget; ALTER TABLE legacy_tool_budget RENAME TO tool_budget; DROP TABLE task_restore_quarantine; UPDATE tool_approvals SET id='proposal' WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='proposal'); ALTER TABLE tool_proposals DROP COLUMN approval_id; PRAGMA user_version=24;").unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE task_restore_quarantine; UPDATE tool_approvals SET id='proposal' WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='proposal'); ALTER TABLE tool_proposals DROP COLUMN approval_id; PRAGMA user_version=24;").unwrap();
     let legacy: (String, String, i64, String, i64, i64) = db.query_row("SELECT id, task_id, revision, request, expires, consumed FROM tool_approvals WHERE id='proposal'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))).unwrap();
     assert_eq!(
         legacy,
