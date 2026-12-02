@@ -58,7 +58,7 @@ pub enum RecoveryOutcome {
 const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, request TEXT NOT NULL, contract TEXT NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')));";
 const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
 const RESTORE_QUARANTINE_SCHEMA: &str = "CREATE TABLE task_restore_quarantine (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id));";
-const LEGACY_AGENT_GUARD_SCHEMA: &str = "CREATE TABLE legacy_agent_guard (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, PRIMARY KEY(task_id, revision));";
+const AGENT_ADMISSION_GUARD_SCHEMA: &str = "CREATE TABLE agent_admission_guard (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, PRIMARY KEY(task_id, revision));";
 const MIGRATE_RESTORE_ACCOUNTING: &str = "CREATE TABLE new_tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0)); INSERT INTO new_tool_budget SELECT * FROM tool_budget; DROP TABLE tool_budget; ALTER TABLE new_tool_budget RENAME TO tool_budget; ALTER TABLE task_restore_quarantine ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1));";
 
 const MIGRATE_QUEUE_CLOSED: &str = "CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'closed')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_locks; DROP TABLE saved_queue; UPDATE task_queue SET state='closed' WHERE state='cancelled' AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=task_queue.task_id AND CASE WHEN json_valid(e.event) THEN json_extract(e.event, '$.type')='task_recovery_closed' ELSE 0 END);";
@@ -203,7 +203,7 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
         expected.execute_batch(MIGRATE_RESTORE_ACCOUNTING)?;
     }
     if version >= 28 {
-        expected.execute_batch(LEGACY_AGENT_GUARD_SCHEMA)?;
+        expected.execute_batch(AGENT_ADMISSION_GUARD_SCHEMA)?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
@@ -876,9 +876,9 @@ impl SqliteStore {
             tx.pragma_update(None, "user_version", 27)?;
         }
         if version < 28 {
-            tx.execute_batch(LEGACY_AGENT_GUARD_SCHEMA)?;
+            tx.execute_batch(AGENT_ADMISSION_GUARD_SCHEMA)?;
             // Legacy audit text cannot prove whether a runtime was started.
-            tx.execute_batch("INSERT INTO legacy_agent_guard SELECT id, version FROM tasks WHERE NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id=tasks.id AND revision=tasks.version);")?;
+            tx.execute_batch("INSERT INTO agent_admission_guard SELECT id, version FROM tasks;")?;
             tx.pragma_update(None, "user_version", 28)?;
         }
         tx.commit()?;
@@ -1974,9 +1974,10 @@ impl SqliteStore {
         if unclaimed {
             return Ok(false);
         }
-        tx.execute("INSERT OR IGNORE INTO agent_runtime (task_id, revision, max_steps, max_failures, steps, failures, pending, terminal) SELECT id, version, ?3, ?4, 0, 0, 0, 0 FROM tasks WHERE id = ?1 AND version = ?2 AND NOT EXISTS (SELECT 1 FROM legacy_agent_guard WHERE task_id = ?1 AND revision = ?2)", params![task, revision, steps, failures])?;
+        tx.execute("INSERT OR IGNORE INTO agent_runtime (task_id, revision, max_steps, max_failures, steps, failures, pending, terminal) SELECT id, version, ?3, ?4, 0, 0, 0, 0 FROM tasks WHERE id = ?1 AND version = ?2 AND NOT EXISTS (SELECT 1 FROM agent_admission_guard WHERE task_id = ?1 AND revision = ?2)", params![task, revision, steps, failures])?;
         let changed = tx.execute("UPDATE agent_runtime SET steps = steps + 1, pending = 1 WHERE task_id = ?1 AND revision = ?2 AND max_steps = ?3 AND max_failures = ?4 AND steps < max_steps AND failures < max_failures AND pending = 0 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, steps, failures])?;
         if changed == 1 {
+            tx.execute("INSERT OR IGNORE INTO agent_admission_guard (task_id, revision) VALUES (?1, ?2)", params![task, revision])?;
             tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, '{\"type\":\"checkpoint\",\"status\":\"thinking\"}', ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, revision])?;
         }
         tx.commit()?;
