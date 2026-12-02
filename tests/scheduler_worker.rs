@@ -62,6 +62,11 @@ fn daemon_resumes_approved_proposal_with_disjoint_pending_inference() {
 }
 
 #[test]
+fn daemon_rejects_approved_legacy_unattributed_runtime() {
+    run_worker("legacy_unattributed");
+}
+
+#[test]
 fn worker_rejects_changed_owner_context_after_approval() {
     run_worker("changed_owner");
 }
@@ -148,6 +153,7 @@ fn run_worker(case: &str) {
             | "park"
             | "resume"
             | "resume_disjoint"
+            | "legacy_unattributed"
             | "changed_owner"
             | "changed_contract"
             | "changed_revision"
@@ -347,6 +353,45 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
+    if case == "legacy_unattributed" {
+        assert!(output.status.success());
+        let mut store = SqliteStore::open(&root).unwrap();
+        let proposal = store.tool_proposal("write").unwrap().unwrap();
+        store.decide_tool_proposal(&proposal, true).unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute(
+            "UPDATE agent_runtime SET resource=NULL WHERE task_id='task'",
+            [],
+        )
+        .unwrap();
+        drop(db);
+        let socket = root.join("legacy.sock");
+        let mut daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["daemon", "--config"])
+            .arg(&worker_path)
+            .arg("--socket")
+            .arg(&socket)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !socket.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(socket.exists());
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(unsafe { libc::kill(daemon.id() as i32, libc::SIGTERM) }, 0);
+        assert!(daemon.wait().unwrap().success());
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT consumed FROM tool_approvals WHERE id=(SELECT approval_id FROM tool_proposals WHERE id='write'))", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(state, (0, 0, 0));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE id='write' AND status='pending'), (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
@@ -386,6 +431,7 @@ fn run_worker(case: &str) {
             | "park"
             | "resume"
             | "resume_disjoint"
+            | "legacy_unattributed"
             | "changed_owner"
             | "changed_contract"
             | "changed_revision"
