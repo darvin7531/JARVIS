@@ -146,7 +146,7 @@ fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
         .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
+    db.execute_batch("CREATE TABLE legacy_tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO legacy_tool_budget SELECT * FROM tool_budget; DROP TABLE tool_budget; ALTER TABLE legacy_tool_budget RENAME TO tool_budget; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.enqueue_task("old", "resource").is_err());
@@ -243,7 +243,7 @@ fn opens_existing_schema_idempotently() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -486,7 +486,7 @@ fn migrates_v1_database_forward_without_losing_records() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
