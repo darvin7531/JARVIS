@@ -378,6 +378,40 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
+    if case == "guarded_foreground" {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, String, i64) = db.query_row("SELECT (SELECT state FROM task_queue WHERE task_id='guarded'), (SELECT state FROM task_queue WHERE task_id='task'), (SELECT count(*) FROM task_resource_locks WHERE task_id='guarded')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(state, ("queued".into(), "waiting_approval".into(), 0));
+        drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
+        store
+            .reconcile_agent_runtime(
+                "guarded",
+                1,
+                jarvis::storage::ReconciliationOutcome::Failed,
+                "owner evidence",
+            )
+            .unwrap();
+        assert!(store.claim_inference_task("guarded").unwrap().is_none());
+        store
+            .update_task(
+                &Task {
+                    id: "guarded".into(),
+                    version: 2,
+                    title: "revised".into(),
+                },
+                "owner revision",
+            )
+            .unwrap();
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE id='write' AND status='pending'), (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();

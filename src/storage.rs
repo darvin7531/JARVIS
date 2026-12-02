@@ -543,7 +543,7 @@ impl SqliteStore {
         needs_inference: bool,
     ) -> Result<bool, StorageError> {
         if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1)",
+            "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) OR EXISTS(SELECT 1 FROM agent_admission_guard g JOIN task_queue q ON q.task_id=g.task_id AND q.revision=g.revision WHERE g.task_id=?1 AND (g.closed=1 OR NOT EXISTS(SELECT 1 FROM agent_runtime r WHERE r.task_id=g.task_id AND r.revision=g.revision AND r.closed=0 AND r.terminal=0)))",
             [task],
             |r| r.get(0),
         )? {
