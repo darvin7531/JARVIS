@@ -378,7 +378,11 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                             .env("JARVIS_CLAIM_FD", fd.to_string())
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
-                            .stderr(Stdio::null())
+                            .stderr(if cfg!(feature = "ci-diagnostics") {
+                                Stdio::inherit()
+                            } else {
+                                Stdio::null()
+                            })
                             .spawn()
                             .map_err(|_| "worker_failed")?;
                         children.push((child, receiver, None));

@@ -11,7 +11,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
-      - run: cargo test --locked --test active_deadline
+      - name: Concurrent synthetic worker diagnostics
+        run: |
+          cargo test --locked --features ci-diagnostics --test active_deadline --test scheduler_worker --no-run
+          cargo test --locked --features ci-diagnostics --test active_deadline & a=$!
+          cargo test --locked --features ci-diagnostics --test scheduler_worker & b=$!
+          cargo test --locked --features ci-diagnostics --test scheduler_worker & c=$!
+          result=0
+          wait "$a" || result=1
+          wait "$b" || result=1
+          wait "$c" || result=1
+          exit "$result"
+      - run: cargo test --locked --features ci-diagnostics --test active_deadline
       - run: cargo test --locked --test provision_reconcile --test reconcile_rollback
       - run: cargo test --locked --test proposal_transport
       - run: cargo test --locked --test proposal_boundary
@@ -25,4 +36,4 @@ jobs:
       - run: cargo test --locked --test queue_bypass
       - run: cargo test --locked --bin jarvis queued_mock_agent_requires_current_claim
       - run: cargo test --locked --test task_queue
-      - run: cargo test --locked --test scheduler_worker
+      - run: cargo test --locked --features ci-diagnostics --test scheduler_worker

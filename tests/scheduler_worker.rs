@@ -2,6 +2,16 @@ use jarvis::storage::SqliteStore;
 use serde_json::json;
 use std::process::Command;
 
+fn diagnostic(root: &std::path::Path) -> Vec<String> {
+    std::fs::read_to_string(root.join("diagnostic.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|value| value.get("error")?.as_str().map(str::to_owned))
+        .filter(|value| value.len() <= 64 && value.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'))
+        .collect()
+}
+
 #[test]
 fn worker_accepts_explicit_owner_configuration_when_queue_is_empty() {
     let path = std::env::temp_dir().join(format!("jarvis-worker-empty-{}", std::process::id()));
@@ -293,7 +303,7 @@ fn run_worker(case: &str) {
             .arg("--socket")
             .arg(&socket)
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(std::fs::File::create(root.join("diagnostic.log")).unwrap())
             .spawn()
             .unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(10);
@@ -324,7 +334,7 @@ fn run_worker(case: &str) {
             }
             assert!(
                 std::time::Instant::now() < until,
-                "daemon did not complete task: {state}"
+                "daemon did not complete task: {state}; errors={:?}", diagnostic(&root)
             );
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -611,7 +621,7 @@ fn run_worker(case: &str) {
                         .arg(&socket)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
+                        .stderr(std::fs::File::create(root.join("diagnostic.log")).unwrap())
                         .spawn()
                         .unwrap();
                     let until = std::time::Instant::now() + Duration::from_secs(15);
@@ -629,7 +639,7 @@ fn run_worker(case: &str) {
                         }
                         assert!(
                             std::time::Instant::now() < until,
-                            "daemon pass {pass}: {state}"
+                            "daemon pass {pass}: {state}; errors={:?}", diagnostic(&root)
                         );
                         std::thread::sleep(Duration::from_millis(20));
                     }
