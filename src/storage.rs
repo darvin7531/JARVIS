@@ -633,7 +633,13 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        if !independent_tool_pending(&tx, task)? {
+        // Backups revoke the claim token; snapshot-local evidence cannot prove no later dispatch.
+        let revoked: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_queue WHERE task_id=?1 AND state='running' AND claim_token IS NULL)",
+            [task],
+            |r| r.get(0),
+        )?;
+        if revoked || !independent_tool_pending(&tx, task)? {
             return Ok(false);
         }
         let changed = tx.execute("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed=0 AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", [task])?;
@@ -2740,18 +2746,29 @@ mod backup_tests {
         assert!(store
             .agent_step_with_claim("task", 1, 3, 2, Some(&claim))
             .unwrap());
-        let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+        let restored = SqliteStore::open(&root.join("snapshot")).unwrap();
         assert!(!restored
             .worker_claim_matches("task", 1, "resource", &claim)
             .unwrap());
         // Owner clears the workspace-wide restore marker after accounting for omitted work.
-        restored.db.execute("DELETE FROM inference_budget WHERE id = -1", []).unwrap();
+        restored
+            .db
+            .execute("DELETE FROM inference_budget WHERE id = -1", [])
+            .unwrap();
         drop(restored);
         let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
         assert!(!restored.recover_exited_worker(&claim).unwrap());
         assert!(!restored.recover_task("task").unwrap());
         let state: (String, i64) = restored.db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!(state, ("running".into(), 1));
+        restored
+            .close_recovered_task("task", RecoveryOutcome::Succeeded, "owner evidence")
+            .unwrap();
+        assert!(!restored.recover_task("task").unwrap());
+        assert!(!restored.claim_task("task").unwrap());
+        assert!(!restored
+            .worker_claim_matches("task", 1, "resource", &claim)
+            .unwrap());
         assert!(store
             .worker_claim_matches("task", 1, "resource", &claim)
             .unwrap());
