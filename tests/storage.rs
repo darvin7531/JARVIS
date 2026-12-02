@@ -1,5 +1,55 @@
 use jarvis::storage::{SqliteStore, Task};
 
+#[test]
+fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
+    let root = std::env::temp_dir().join(format!("jarvis-claim-writer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    let writer = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    writer
+        .execute_batch("BEGIN EXCLUSIVE; UPDATE task_queue SET state='cancelled' WHERE task_id='task';")
+        .unwrap();
+    assert!(store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    writer
+        .execute_batch("UPDATE task_queue SET deadline=CAST(strftime('%s','now') AS INTEGER)+2 WHERE task_id='task'; BEGIN EXCLUSIVE;")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    writer
+        .execute_batch("ROLLBACK; UPDATE task_queue SET deadline=NULL WHERE task_id='task';")
+        .unwrap();
+    writer
+        .execute_batch("BEGIN EXCLUSIVE; UPDATE task_queue SET state='cancelled' WHERE task_id='task'; COMMIT;")
+        .unwrap();
+    assert!(!store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    drop(writer);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn private_dir(path: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
