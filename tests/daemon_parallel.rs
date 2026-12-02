@@ -278,7 +278,13 @@ fn exercise_supervisor(kill_daemon: bool) {
                 .is_some_and(|(_, rest)| rest.starts_with('T'))
         })
     });
-    let mut store = SqliteStore::open(&root).unwrap();
+    let mut store = SqliteStore::open(&root).unwrap_or_else(|e| {
+        eprintln!("[parallel-debug] open while stopped: {e:?}, daemon pid={}", daemon.0.id());
+        eprintln!("[parallel-debug] locks: {}", std::fs::read_to_string("/proc/locks").unwrap_or_default());
+        unsafe { libc::kill(daemon.0.id() as i32, libc::SIGCONT); }
+        eprintln!("[parallel-debug] open after resume: {:?}", SqliteStore::open(&root).map(|_| ()));
+        panic!("open failed while daemon stopped: {e:?}");
+    });
     // Synthetic second claim: pending inference prevents a second provider call.
     store.enqueue_task("extra", "mock/extra").unwrap();
     assert!(store.claim_task_identity("extra").unwrap().is_some());
