@@ -1030,8 +1030,13 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();
     assert_eq!(used, 6);
+    let limit: i64 = db
+        .query_row("SELECT call_limit FROM tool_budget", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(limit, 5);
     drop(db);
     let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    assert!(restored.update_budget("tool", 5, 6).is_ok());
     assert!(restored.reserve_tokens(100, 76).unwrap().is_none());
     assert!(restored.reserve_tokens(100, 75).unwrap().is_some());
     drop(restored);
