@@ -1080,6 +1080,9 @@ fn restore_marker_audit_failure_rolls_back_all_charges() {
     drop(source);
     let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
     let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let audits_before: i64 = db
+        .query_row("SELECT count(*) FROM budget_audit", [], |r| r.get(0))
+        .unwrap();
     db.execute_batch("CREATE TRIGGER reject_restore_audit BEFORE INSERT ON budget_audit BEGIN SELECT RAISE(ABORT, 'audit failed'); END;").unwrap();
     assert!(restored
         .reconcile_restore_marker(0, 20, 3, "offline records")
@@ -1105,7 +1108,7 @@ fn restore_marker_audit_failure_rolls_back_all_charges() {
         .unwrap();
     assert_eq!(marker, (0, 1));
     assert_eq!(used, 0);
-    assert_eq!(audits, 0);
+    assert_eq!(audits, audits_before);
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
     drop(db);
     drop(restored);
