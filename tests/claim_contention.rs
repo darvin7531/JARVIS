@@ -32,6 +32,43 @@ fn opening_current_store_does_not_require_a_writer_lock() {
 }
 
 #[test]
+fn claim_waits_for_reader_blocking_commit() {
+    let root = std::env::temp_dir().join(format!("claim-reader-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "task".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "resource").unwrap();
+    let reader = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    reader.execute_batch("BEGIN; SELECT * FROM task_queue;").unwrap();
+    let probe = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    let worker = std::thread::spawn(move || store.claim_task("task"));
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK;") {
+            Ok(()) if Instant::now() < until => std::thread::sleep(Duration::from_millis(1)),
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy => break,
+            other => panic!("writer did not acquire reservation: {other:?}"),
+        }
+    }
+    std::thread::sleep(Duration::from_millis(350));
+    reader.execute_batch("COMMIT").unwrap();
+    assert!(worker.join().unwrap().unwrap());
+    drop(probe);
+    drop(reader);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_fails_closed_on_exclusive_sqlite_lock() {
     for cancel in [false] {
         let root =
