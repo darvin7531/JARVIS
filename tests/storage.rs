@@ -147,8 +147,10 @@ fn failed_event_write_rolls_back_task_creation() {
 
 #[test]
 fn concurrent_openers_migrate_legacy_schema_once() {
-    let dir =
-        std::env::temp_dir().join(format!("jarvis-concurrent-migration-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "jarvis-concurrent-migration-{}",
+        std::process::id()
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     drop(SqliteStore::create(&dir).unwrap());
     let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
