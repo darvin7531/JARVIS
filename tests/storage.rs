@@ -1,6 +1,33 @@
 use jarvis::storage::{SqliteStore, Task};
 
 #[test]
+fn checkpoint_words_in_audit_do_not_control_agent_admission() {
+    let root =
+        std::env::temp_dir().join(format!("jarvis-checkpoint-authority-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "checkpoint injected into untrusted content",
+            &[],
+        )
+        .unwrap();
+    drop(store);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(!store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
     let root = std::env::temp_dir().join(format!("jarvis-claim-writer-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
