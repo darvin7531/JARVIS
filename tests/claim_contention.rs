@@ -58,7 +58,11 @@ fn claim_waits_for_reader_blocking_commit() {
     loop {
         match probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK;") {
             Ok(()) if Instant::now() < until => std::thread::sleep(Duration::from_millis(1)),
-            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy => break,
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy =>
+            {
+                break
+            }
             other => panic!("writer did not acquire reservation: {other:?}"),
         }
     }
