@@ -32,6 +32,11 @@ fn worker_claims_and_runs_approved_agent() {
 }
 
 #[test]
+fn guarded_foreground_does_not_starve_worker() {
+    run_worker("guarded_foreground");
+}
+
+#[test]
 fn independent_worker_completes_with_unknown_other_resource() {
     run_worker("isolation");
 }
@@ -111,7 +116,10 @@ fn run_worker(case: &str) {
         } else {
             "approved"
         },
-        case == "success" || case == "isolation" || case == "daemon",
+        case == "success"
+            || case == "isolation"
+            || case == "daemon"
+            || case == "guarded_foreground",
         "owner-context-sentinel-produce-a-JSON-proposal",
         "approved",
     );
@@ -120,6 +128,28 @@ fn run_worker(case: &str) {
         std::process::id()
     ));
     let mut store = SqliteStore::create(&root).unwrap();
+    if case == "guarded_foreground" {
+        store
+            .create_task(
+                &Task {
+                    id: "guarded".into(),
+                    version: 1,
+                    title: "guarded".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("guarded", "mock/guarded").unwrap();
+        store.set_task_policy("guarded", None, true, 3).unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+            .unwrap();
+        drop(db);
+        store = SqliteStore::open(&root).unwrap();
+        assert!(store.claim_inference_task("guarded").unwrap().is_none());
+    }
     store
         .create_task(
             &Task {
@@ -143,6 +173,7 @@ fn run_worker(case: &str) {
     if !matches!(
         case,
         "success"
+            | "guarded_foreground"
             | "isolation"
             | "daemon"
             | "park"
