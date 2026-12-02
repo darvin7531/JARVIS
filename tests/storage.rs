@@ -88,6 +88,53 @@ fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
 }
 
 #[test]
+fn missing_runtime_cannot_escape_guard_by_revision() {
+    use jarvis::storage::ReconciliationOutcome;
+    for legacy in [true, false] {
+        let root = std::env::temp_dir().join(format!(
+            "jarvis-guard-revision-{}-{legacy}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        let task = Task {
+            id: "task".into(),
+            version: 1,
+            title: "original".into(),
+        };
+        store.create_task(&task, "created", &[]).unwrap();
+        if !legacy {
+            assert!(store.agent_step("task", 1, 3, 2).unwrap());
+        }
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        if legacy {
+            db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+                .unwrap();
+        } else {
+            db.execute("DELETE FROM agent_runtime WHERE task_id='task'", [])
+                .unwrap();
+        }
+        drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
+        let revised = Task { version: 2, ..task };
+        assert!(store.update_task(&revised, "revised").is_err());
+        assert!(!store.agent_step("task", 2, 3, 2).unwrap());
+        assert!(store
+            .reconcile_agent_runtime("task", 1, ReconciliationOutcome::Unknown, "evidence")
+            .is_err());
+        store
+            .reconcile_agent_runtime("task", 1, ReconciliationOutcome::Failed, "owner evidence")
+            .unwrap();
+        assert!(!store.agent_step("task", 1, 3, 2).unwrap());
+        store.update_task(&revised, "revised").unwrap();
+        assert!(store.agent_step("task", 2, 3, 2).unwrap());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
     let root = std::env::temp_dir().join(format!("jarvis-claim-writer-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
