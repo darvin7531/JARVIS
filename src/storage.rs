@@ -847,6 +847,8 @@ impl SqliteStore {
         }
         if version < 26 {
             tx.execute_batch(RESTORE_QUARANTINE_SCHEMA)?;
+            // Legacy snapshots with an outstanding restore marker must not regain task authority.
+            tx.execute_batch("INSERT INTO task_restore_quarantine SELECT id FROM tasks WHERE EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1);")?;
             tx.pragma_update(None, "user_version", 26)?;
         }
         tx.commit()?;

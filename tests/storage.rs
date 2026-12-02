@@ -129,6 +129,26 @@ fn rejects_unknown_future_schema_without_changing_it() {
 }
 
 #[test]
+fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
+    let root = std::env::temp_dir().join(format!("jarvis-legacy-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "old".into(), version: 1, title: "old".into() }, "created", &[]).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.enqueue_task("old", "resource").is_err());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let count: i64 = db.query_row("SELECT count(*) FROM task_restore_quarantine WHERE task_id='old'", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 1);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn backup_restores_a_consistent_workspace() {
     let root = std::env::temp_dir().join(format!("jarvis-backup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
@@ -207,7 +227,7 @@ fn opens_existing_schema_idempotently() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 25);
+    assert_eq!(version, 26);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -450,7 +470,7 @@ fn migrates_v1_database_forward_without_losing_records() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 25);
+    assert_eq!(version, 26);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
