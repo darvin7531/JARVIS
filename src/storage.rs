@@ -59,6 +59,7 @@ const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY 
 const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
 const RESTORE_QUARANTINE_SCHEMA: &str = "CREATE TABLE task_restore_quarantine (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id));";
 const AGENT_ADMISSION_GUARD_SCHEMA: &str = "CREATE TABLE agent_admission_guard (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, PRIMARY KEY(task_id, revision));";
+const MIGRATE_AGENT_GUARD: &str = "ALTER TABLE agent_admission_guard ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1));";
 const MIGRATE_RESTORE_ACCOUNTING: &str = "CREATE TABLE new_tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0)); INSERT INTO new_tool_budget SELECT * FROM tool_budget; DROP TABLE tool_budget; ALTER TABLE new_tool_budget RENAME TO tool_budget; ALTER TABLE task_restore_quarantine ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1));";
 
 const MIGRATE_QUEUE_CLOSED: &str = "CREATE TEMP TABLE saved_queue AS SELECT * FROM task_queue; CREATE TEMP TABLE saved_locks AS SELECT * FROM task_resource_locks; DROP TABLE task_resource_locks; DROP TABLE task_queue; CREATE TABLE task_queue (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), state TEXT NOT NULL CHECK(state IN ('queued', 'running', 'waiting_approval', 'waiting_event', 'paused', 'cancelled', 'closed')), resource TEXT NOT NULL CHECK(length(resource) > 0), revision INTEGER, wait_key TEXT, wait_request TEXT, checkpoint TEXT, paused_from TEXT, claim_budget_id INTEGER, deadline INTEGER, foreground INTEGER NOT NULL DEFAULT 0 CHECK(foreground IN (0, 1)), retry_limit INTEGER NOT NULL DEFAULT 3 CHECK(retry_limit >= 0 AND retry_limit <= 100), claim_generation INTEGER NOT NULL DEFAULT 0, claim_token BLOB); INSERT INTO task_queue SELECT * FROM saved_queue; CREATE TABLE task_resource_locks (resource TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL UNIQUE REFERENCES task_queue(task_id)); INSERT INTO task_resource_locks SELECT * FROM saved_locks; DROP TABLE saved_locks; DROP TABLE saved_queue; UPDATE task_queue SET state='closed' WHERE state='cancelled' AND EXISTS (SELECT 1 FROM events e WHERE e.task_id=task_queue.task_id AND CASE WHEN json_valid(e.event) THEN json_extract(e.event, '$.type')='task_recovery_closed' ELSE 0 END);";
@@ -204,6 +205,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     }
     if version >= 28 {
         expected.execute_batch(AGENT_ADMISSION_GUARD_SCHEMA)?;
+    }
+    if version >= 29 {
+        expected.execute_batch(MIGRATE_AGENT_GUARD)?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
@@ -758,7 +762,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=28).contains(&version) {
+        if !(0..=29).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -880,6 +884,11 @@ impl SqliteStore {
             // Legacy audit text cannot prove whether a runtime was started.
             tx.execute_batch("INSERT INTO agent_admission_guard SELECT id, version FROM tasks;")?;
             tx.pragma_update(None, "user_version", 28)?;
+        }
+        if version < 29 {
+            tx.execute_batch(MIGRATE_AGENT_GUARD)?;
+            tx.execute_batch("UPDATE agent_admission_guard SET closed = 1 WHERE EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = agent_admission_guard.task_id AND r.revision = agent_admission_guard.revision AND r.closed = 1);")?;
+            tx.pragma_update(None, "user_version", 29)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -1855,7 +1864,7 @@ impl SqliteStore {
             .ok_or(StorageError::OperationFailed)?;
         let tx = self.db.transaction()?;
         let changed = tx.execute(
-            "UPDATE tasks SET version = ?1, title = ?2 WHERE id = ?3 AND version = ?4 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?3) AND NOT EXISTS (SELECT 1 FROM tool_executions e JOIN tool_approvals a ON a.id = e.approval_id WHERE e.pending = 1 AND a.task_id = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?3 AND closed = 0)",
+            "UPDATE tasks SET version = ?1, title = ?2 WHERE id = ?3 AND version = ?4 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?3) AND NOT EXISTS (SELECT 1 FROM tool_executions e JOIN tool_approvals a ON a.id = e.approval_id WHERE e.pending = 1 AND a.task_id = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?3 AND closed = 0) AND NOT EXISTS (SELECT 1 FROM agent_admission_guard g WHERE g.task_id = ?3 AND g.closed = 0 AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = g.task_id AND r.revision = g.revision AND r.closed = 1))",
             params![task.version, task.title, task.id, previous],
         )?;
         if changed != 1 {
@@ -1901,9 +1910,18 @@ impl SqliteStore {
             "UPDATE agent_runtime SET closed = 1 WHERE task_id = ?1 AND revision = ?2 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2) AND NOT EXISTS (SELECT 1 FROM tool_executions e JOIN tool_approvals a ON a.id = e.approval_id WHERE a.task_id = ?1 AND e.pending = 1)",
             params![task, revision],
         )?;
+        let changed = if changed == 0 {
+            tx.execute("UPDATE agent_admission_guard SET closed = 1 WHERE task_id = ?1 AND revision = ?2 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1 AND revision = ?2) AND NOT EXISTS (SELECT 1 FROM tool_executions e JOIN tool_approvals a ON a.id = e.approval_id WHERE a.task_id = ?1 AND e.pending = 1)", params![task, revision])?
+        } else {
+            changed
+        };
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
+        tx.execute(
+            "UPDATE agent_admission_guard SET closed = 1 WHERE task_id = ?1 AND revision = ?2",
+            params![task, revision],
+        )?;
         let event = serde_json::json!({"type": "agent_runtime_reconciliation", "outcome": outcome, "evidence": evidence}).to_string();
         tx.execute(
             "INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
