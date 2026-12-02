@@ -146,6 +146,41 @@ fn failed_event_write_rolls_back_task_creation() {
 }
 
 #[test]
+fn concurrent_openers_migrate_legacy_schema_once() {
+    let dir =
+        std::env::temp_dir().join(format!("jarvis-concurrent-migration-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(SqliteStore::create(&dir).unwrap());
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("ALTER TABLE tool_proposals DROP COLUMN approval_id; PRAGMA user_version=24;")
+        .unwrap();
+    drop(db);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+    let threads: Vec<_> = (0..2)
+        .map(|_| {
+            let dir = dir.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                SqliteStore::open(&dir).map(drop)
+            })
+        })
+        .collect();
+    barrier.wait();
+    for thread in threads {
+        thread.join().unwrap().unwrap();
+    }
+    let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 25);
+    drop(db);
+    drop(SqliteStore::open(&dir).unwrap());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn opens_existing_schema_idempotently() {
     let dir = std::env::temp_dir().join(format!("jarvis-migration-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
