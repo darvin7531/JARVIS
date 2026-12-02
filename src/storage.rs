@@ -2345,7 +2345,7 @@ mod backup_tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::time::Instant;
         static BLOCKED: AtomicUsize = AtomicUsize::new(0);
-        BLOCKED.store(0, Ordering::Seqcst);
+        BLOCKED.store(0, Ordering::SeqCst);
         let root =
             std::env::temp_dir().join(format!("jarvis-capacity-contention-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
