@@ -198,6 +198,8 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
     let _ = std::fs::remove_dir_all(&backup);
     store.backup(&backup).unwrap();
     let mut restored = SqliteStore::open(&backup).unwrap();
+    // A restore quarantines authority; it must not invent an owner denial.
+    // The historical approval and pending decision remain factual but unusable.
     assert_eq!(
         restored.tool_proposal("one").unwrap().unwrap().status,
         "approved"
@@ -221,9 +223,27 @@ fn proposal_survives_restart_and_decision_is_bound_and_single_use() {
         .reconcile_restore_marker(0, 0, 0, "verified")
         .unwrap();
     assert!(restored.decide_tool_proposal(&pending, true).is_err());
+    assert!(restored.decide_tool_proposal(&pending, false).is_err());
+    assert!(restored.decide_tool_proposal(&stale, true).is_err());
     assert!(restored
         .create_tool_proposal("new", "task", 2, &request(), &contract(), expires)
         .is_err());
+    drop(restored);
+    let mut restored = SqliteStore::open(&backup).unwrap();
+    assert_eq!(
+        restored.tool_proposal("one").unwrap().unwrap().status,
+        "approved"
+    );
+    assert_eq!(
+        restored.tool_proposal("stale").unwrap().unwrap().status,
+        "pending"
+    );
+    assert_eq!(
+        restored.tool_proposal("deny").unwrap().unwrap().status,
+        "denied"
+    );
+    assert!(restored.decide_tool_proposal(&pending, true).is_err());
+    assert!(restored.decide_tool_proposal(&pending, false).is_err());
     restored
         .create_task(
             &Task {

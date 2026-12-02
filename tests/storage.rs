@@ -1044,7 +1044,12 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
     assert!(restored.settle_tokens(-1, 0).is_err());
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
-    // The owner accounts for work omitted from the snapshot without refunding it.
+    // Reconcile through the audited owner API rather than bypassing it with SQL;
+    // snapshot usage and omitted usage must both remain charged after reopen.
+    assert!(restored
+        .reconcile_restore_marker(1, 20, 6, "wrong expected marker")
+        .is_err());
+    assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
     assert!(restored
         .reconcile_restore_marker(0, 20, 6, "offline usage records")
         .is_ok());
@@ -1053,6 +1058,16 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
         .is_err());
     drop(restored);
     let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let marker: (i64, i64) = db
+        .query_row(
+            "SELECT tokens, pending FROM inference_budget WHERE id=-1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(marker, (20, 0));
+    let audits: i64 = db.query_row("SELECT count(*) FROM budget_audit WHERE json_valid(kind) AND json_extract(kind, '$.id')=-1 AND json_extract(kind, '$.omitted_tool_calls')=6 AND json_extract(kind, '$.evidence')='offline usage records' AND old_limit=0 AND new_limit=20", [], |r| r.get(0)).unwrap();
+    assert_eq!(audits, 1);
     let used: i64 = db
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();
