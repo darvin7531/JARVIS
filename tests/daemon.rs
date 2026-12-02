@@ -142,6 +142,11 @@ fn daemon_client_queue_survives_stop_and_restart() {
             assert_eq!(diagnosis["has_checkpoint"], true);
             assert_eq!(diagnosis["has_wait"], true);
             assert_eq!(diagnosis["has_resource_lock"], false);
+            assert_eq!(diagnosis.as_object().unwrap().len(), 9);
+            assert_eq!(diagnosis["deadline"], serde_json::Value::Null);
+            assert_eq!(diagnosis["retry_limit"], 3);
+            assert_eq!(diagnosis["claim_generation"], 0);
+            assert!(!client(&["diagnose", "missing"]).status.success());
             assert!(client(&["resume", "one", "1"]).status.success());
             assert!(client(&["resume", "waiting", "1"]).status.success());
             assert!(!client(&["event", "waiting", "1", "wrong"]).status.success());
