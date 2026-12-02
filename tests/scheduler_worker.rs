@@ -32,6 +32,11 @@ fn worker_claims_and_runs_approved_agent() {
 }
 
 #[test]
+fn guarded_foreground_does_not_starve_worker() {
+    run_worker("guarded_foreground");
+}
+
+#[test]
 fn independent_worker_completes_with_unknown_other_resource() {
     run_worker("isolation");
 }
@@ -111,7 +116,10 @@ fn run_worker(case: &str) {
         } else {
             "approved"
         },
-        case == "success" || case == "isolation" || case == "daemon",
+        case == "success"
+            || case == "isolation"
+            || case == "daemon"
+            || case == "guarded_foreground",
         "owner-context-sentinel-produce-a-JSON-proposal",
         "approved",
     );
@@ -120,6 +128,64 @@ fn run_worker(case: &str) {
         std::process::id()
     ));
     let mut store = SqliteStore::create(&root).unwrap();
+    if case == "guarded_foreground" {
+        store
+            .create_task(
+                &Task {
+                    id: "guarded".into(),
+                    version: 1,
+                    title: "guarded".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("guarded", "mock/guarded").unwrap();
+        store.set_task_policy("guarded", None, true, 3).unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+            .unwrap();
+        drop(db);
+        store = SqliteStore::open(&root).unwrap();
+        assert!(store.claim_inference_task("guarded").unwrap().is_none());
+        drop(store);
+        let input = root.join("reconcile.json");
+        std::fs::write(&input, json!({"operation":"agent", "store":root, "task":"guarded", "revision":1, "outcome":"failed", "evidence":"owner evidence"}).to_string()).unwrap();
+        let mut reconcile = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["agent", "reconcile", "--input"])
+            .arg(input)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        reconcile
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"reconcile\n")
+            .unwrap();
+        let result = reconcile.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        store = SqliteStore::open(&root).unwrap();
+        assert!(store
+            .update_task(
+                &Task {
+                    id: "guarded".into(),
+                    version: 2,
+                    title: "revised".into()
+                },
+                "owner revision"
+            )
+            .is_err());
+        assert!(store.enqueue_task("guarded", "mock/guarded").is_err());
+        assert!(store.claim_inference_task("guarded").unwrap().is_none());
+    }
     store
         .create_task(
             &Task {
@@ -143,6 +209,7 @@ fn run_worker(case: &str) {
     if !matches!(
         case,
         "success"
+            | "guarded_foreground"
             | "isolation"
             | "daemon"
             | "park"
@@ -347,6 +414,33 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
+    if case == "guarded_foreground" {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, String, i64) = db.query_row("SELECT (SELECT state FROM task_queue WHERE task_id='guarded'), (SELECT state FROM task_queue WHERE task_id='task'), (SELECT count(*) FROM task_resource_locks WHERE task_id='guarded')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(state, ("queued".into(), "waiting_approval".into(), 0));
+        drop(db);
+        for _ in 0..2 {
+            let restarted = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["worker", "--once", "--config"])
+                .arg(&worker_path)
+                .output()
+                .unwrap();
+            assert!(
+                restarted.status.success(),
+                "{}",
+                String::from_utf8_lossy(&restarted.stderr)
+            );
+        }
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='guarded' AND state='queued' AND revision=1), (SELECT count(*) FROM agent_admission_guard WHERE task_id='guarded' AND closed=1), (SELECT count(*) FROM inference_budget WHERE task_id='guarded'), (SELECT count(*) FROM inference_budget WHERE task_id='task')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        assert_eq!(state, (1, 1, 0, 1));
+        drop(db);
+    }
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_proposals WHERE id='write' AND status='pending'), (SELECT consumed FROM tool_approvals WHERE id='write'), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
@@ -381,6 +475,7 @@ fn run_worker(case: &str) {
     if matches!(
         case,
         "success"
+            | "guarded_foreground"
             | "isolation"
             | "daemon"
             | "park"
@@ -550,6 +645,7 @@ fn run_worker(case: &str) {
                     if matches!(
                         case,
                         "success"
+                            | "guarded_foreground"
                             | "isolation"
                             | "daemon"
                             | "resume"
@@ -600,7 +696,12 @@ fn run_worker(case: &str) {
             }
             if matches!(
                 case,
-                "success" | "isolation" | "daemon" | "resume" | "resume_disjoint"
+                "success"
+                    | "guarded_foreground"
+                    | "isolation"
+                    | "daemon"
+                    | "resume"
+                    | "resume_disjoint"
             ) {
                 let socket = root.join("resume.sock");
                 for pass in 0..2 {
@@ -653,9 +754,18 @@ fn run_worker(case: &str) {
             }
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM inference_budget WHERE id>0), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            if case == "guarded_foreground" {
+                let original: (String, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM inference_budget WHERE task_id='guarded'), (SELECT count(*) FROM task_resource_locks WHERE task_id='guarded') FROM task_queue WHERE task_id='guarded'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+                assert_eq!(original, ("queued".into(), 0, 0));
+            }
             if matches!(
                 case,
-                "success" | "isolation" | "daemon" | "resume" | "resume_disjoint"
+                "success"
+                    | "guarded_foreground"
+                    | "isolation"
+                    | "daemon"
+                    | "resume"
+                    | "resume_disjoint"
             ) {
                 assert_eq!(
                     state,
