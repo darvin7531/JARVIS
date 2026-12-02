@@ -1797,7 +1797,7 @@ impl SqliteStore {
             .ok_or(StorageError::OperationFailed)?;
         let tx = self.db.transaction()?;
         let changed = tx.execute(
-            "UPDATE tasks SET version = ?1, title = ?2 WHERE id = ?3 AND version = ?4 AND NOT EXISTS (SELECT 1 FROM tool_executions e JOIN tool_approvals a ON a.id = e.approval_id WHERE e.pending = 1 AND a.task_id = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?3 AND closed = 0)",
+            "UPDATE tasks SET version = ?1, title = ?2 WHERE id = ?3 AND version = ?4 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?3) AND NOT EXISTS (SELECT 1 FROM tool_executions e JOIN tool_approvals a ON a.id = e.approval_id WHERE e.pending = 1 AND a.task_id = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?3 AND closed = 0)",
             params![task.version, task.title, task.id, previous],
         )?;
         if changed != 1 {
@@ -2831,7 +2831,19 @@ mod backup_tests {
             restored.enqueue_task("task", "resource").is_err(),
             "snapshot task was admitted after original claimed it"
         );
-        assert!(restored.update_task(&Task { id: "task".into(), version: 2, title: "revised".into() }, "revised").is_err(), "snapshot task revision changed");
+        assert!(
+            restored
+                .update_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 2,
+                        title: "revised".into(),
+                    },
+                    "revised",
+                )
+                .is_err(),
+            "snapshot task revision changed"
+        );
         drop(restored);
         drop(source);
         std::fs::remove_dir_all(root).unwrap();
