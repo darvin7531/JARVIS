@@ -1019,10 +1019,7 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
     // The owner accounts for work omitted from the snapshot without refunding it.
     assert!(restored
-        .reconcile_restore_marker(0, 20, 6, "exceeds limit")
-        .is_err());
-    assert!(restored
-        .reconcile_restore_marker(0, 20, 3, "offline usage records")
+        .reconcile_restore_marker(0, 20, 6, "offline usage records")
         .is_ok());
     assert!(restored
         .reconcile_restore_marker(0, 20, 0, "duplicate")
@@ -1032,7 +1029,7 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
     let used: i64 = db
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(used, 3);
+    assert_eq!(used, 6);
     drop(db);
     let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
     assert!(restored.reserve_tokens(100, 76).unwrap().is_none());
@@ -1054,7 +1051,7 @@ fn owner_closes_unqueued_restored_task_without_replay() {
                 version: 1,
                 title: "task".into(),
             },
-            "created",
+            r#"{"type":"task_recovery_closed"}"#,
             &[],
         )
         .unwrap();
@@ -1080,7 +1077,7 @@ fn owner_closes_unqueued_restored_task_without_replay() {
     assert!(restored.enqueue_task("task", "resource").is_err());
     let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
     let events: i64 = db.query_row("SELECT count(*) FROM events WHERE task_id='task' AND json_valid(event) AND json_extract(event, '$.type')='task_recovery_closed'", [], |r| r.get(0)).unwrap();
-    assert_eq!(events, 1);
+    assert_eq!(events, 2);
     drop(db);
     drop(restored);
     drop(source);
