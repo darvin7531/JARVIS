@@ -129,6 +129,33 @@ fn rejects_unknown_future_schema_without_changing_it() {
 }
 
 #[test]
+fn settled_legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
+    let root = std::env::temp_dir().join(format!("jarvis-settled-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "old".into(),
+                version: 1,
+                title: "old".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 0); PRAGMA user_version=25;").unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.enqueue_task("old", "resource").is_err());
+    assert_eq!(store.events("old").unwrap(), ["created"]);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
     let root = std::env::temp_dir().join(format!("jarvis-legacy-snapshot-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
