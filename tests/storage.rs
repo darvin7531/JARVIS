@@ -1029,7 +1029,9 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
         .is_err());
     drop(restored);
     let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
-    let used: i64 = db.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+    let used: i64 = db
+        .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(used, 3);
     drop(db);
     let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();

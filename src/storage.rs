@@ -1356,7 +1356,12 @@ impl SqliteStore {
         let (task, revision): (Option<String>, Option<i64>) = tx.query_row("SELECT task_id, revision FROM inference_budget WHERE id=?1 AND pending=1 AND tokens=?2", params![id, expected], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let kind = serde_json::json!({"type":"inference_reconciliation", "id":id, "task_id":task, "revision":revision, "omitted_tool_calls":omitted_tool_calls, "evidence":evidence}).to_string();
         if id == -1 {
-            if omitted_tool_calls > 0 && tx.execute("UPDATE tool_budget SET used=used+?1 WHERE id=1 AND ?1 <= call_limit-used", [omitted_tool_calls])? != 1 {
+            if omitted_tool_calls > 0
+                && tx.execute(
+                    "UPDATE tool_budget SET used=used+?1 WHERE id=1 AND ?1 <= call_limit-used",
+                    [omitted_tool_calls],
+                )? != 1
+            {
                 return Err(StorageError::OperationFailed);
             }
             tx.execute("UPDATE tool_approvals SET consumed=1 WHERE consumed=0", [])?;

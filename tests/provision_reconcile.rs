@@ -71,6 +71,36 @@ fn provision_and_reconcile_survive_restart_without_refund_or_replay() {
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.reserve_tokens(100, 61).unwrap().is_none());
+    let snapshot = root.join("snapshot");
+    store.backup(&snapshot).unwrap();
     drop(store);
+    let snapshot_path = snapshot.to_str().unwrap();
+    let restore = || {
+        run(&[
+            "budget",
+            "reconcile-restore",
+            "--workspace",
+            snapshot_path,
+            "--id",
+            "-1",
+            "--expected",
+            "0",
+            "--charge",
+            "10",
+            "--omitted-tool-calls",
+            "2",
+            "--evidence",
+            "record",
+            "--workers-stopped",
+        ])
+    };
+    assert!(restore().status.success());
+    assert!(!restore().status.success());
+    let db = Connection::open(snapshot.join("jarvis.sqlite3")).unwrap();
+    let used: i64 = db
+        .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(used, 2);
+    drop(db);
     fs::remove_dir_all(root).unwrap();
 }
