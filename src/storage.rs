@@ -656,8 +656,18 @@ impl SqliteStore {
     fn initialize(mut db: Connection, creating: bool) -> Result<Self, StorageError> {
         db.busy_timeout(std::time::Duration::from_millis(100))?;
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let read_only_open = !creating && current == 25;
+        let behavior = if read_only_open {
+            rusqlite::TransactionBehavior::Deferred
+        } else {
+            rusqlite::TransactionBehavior::Immediate
+        };
+        let tx = db.transaction_with_behavior(behavior)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if read_only_open && version != 25 {
+            return Err(StorageError::UnsupportedSchema);
+        }
         if !(0..=25).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
