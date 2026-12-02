@@ -360,6 +360,11 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     eprintln!("worker status: {}; stdout: {}; stderr: {}", output.status, String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    if case == "isolation_runtime" {
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, i64, i64, i64) = db.query_row("SELECT state, (SELECT count(*) FROM task_resource_locks WHERE task_id='task'), (SELECT count(*) FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM inference_budget WHERE task_id='task') FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+        eprintln!("diagnostic task state, lock, runtime, budget: {state:?}");
+    }
     server.join().unwrap();
     if case == "legacy" {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
