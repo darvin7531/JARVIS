@@ -52,6 +52,31 @@ fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+#[test]
+fn claim_read_rejects_task_revision_changed_after_claim() {
+    let root = std::env::temp_dir().join(format!("jarvis-claim-revision-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    let mut task = Task {
+        id: "task".into(),
+        version: 1,
+        title: "test".into(),
+    };
+    store.create_task(&task, "created", &[]).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    assert!(store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    task.version = 2;
+    store.update_task(&task, "updated").unwrap();
+    assert!(!store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn private_dir(path: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
