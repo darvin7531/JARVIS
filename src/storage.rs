@@ -270,7 +270,7 @@ fn claim_authorized(
     claim: Option<&WorkerClaim>,
 ) -> Result<bool, StorageError> {
     if db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) OR EXISTS(SELECT 1 FROM agent_admission_guard g WHERE g.task_id=?1 AND g.revision=?2 AND (g.closed=1 OR NOT EXISTS(SELECT 1 FROM agent_runtime r WHERE r.task_id=g.task_id AND r.revision=g.revision AND r.closed=0)))",
+        "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) OR EXISTS(SELECT 1 FROM agent_admission_guard g WHERE g.task_id=?1 AND g.revision=?2 AND (g.closed=1 OR NOT EXISTS(SELECT 1 FROM agent_runtime r WHERE r.task_id=g.task_id AND r.revision=g.revision AND r.closed=0 AND r.terminal=0)))",
         params![task, revision],
         |r| r.get(0),
     )? {
