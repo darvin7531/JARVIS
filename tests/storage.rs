@@ -1026,3 +1026,31 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
     drop(restored);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn owner_closes_unqueued_restored_task_without_replay() {
+    use jarvis::storage::RecoveryOutcome;
+    let root = std::env::temp_dir().join(format!("jarvis-unqueued-close-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut source = SqliteStore::create(&root.join("source")).unwrap();
+    source.create_task(&Task { id: "task".into(), version: 1, title: "task".into() }, "created", &[]).unwrap();
+    source.backup(&root.join("snapshot")).unwrap();
+    source.enqueue_task("task", "resource").unwrap();
+    assert!(source.claim_task("task").unwrap());
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    assert!(restored.close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence").is_err());
+    restored.reconcile_inference(-1, 0, 7, "omitted usage").unwrap();
+    restored.close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence").unwrap();
+    assert!(restored.close_recovered_task("task", RecoveryOutcome::Succeeded, "again").is_err());
+    assert!(restored.enqueue_task("task", "resource").is_err());
+    drop(restored);
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    assert!(restored.enqueue_task("task", "resource").is_err());
+    let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let events: i64 = db.query_row("SELECT count(*) FROM events WHERE task_id='task' AND json_valid(event) AND json_extract(event, '$.type')='task_recovery_closed'", [], |r| r.get(0)).unwrap();
+    assert_eq!(events, 1);
+    drop(db);
+    drop(restored);
+    drop(source);
+    std::fs::remove_dir_all(root).unwrap();
+}
