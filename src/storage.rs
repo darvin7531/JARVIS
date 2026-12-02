@@ -2076,9 +2076,8 @@ impl SqliteStore {
                         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
                     )?;
                     lock.busy_timeout(std::time::Duration::from_millis(100))?;
-                    let _reservation = lock.transaction_with_behavior(
-                        rusqlite::TransactionBehavior::Immediate,
-                    )?;
+                    let _reservation =
+                        lock.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
                     let backup = rusqlite::backup::Backup::new(&self.db, &mut destination)?;
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
                     loop {
@@ -2806,14 +2805,27 @@ mod backup_tests {
                 if !started {
                     started = true;
                     let version: i64 = probe
-                        .query_row("SELECT version FROM tasks WHERE id = 'wal'", [], |r| r.get(0))
+                        .query_row("SELECT version FROM tasks WHERE id = 'wal'", [], |r| {
+                            r.get(0)
+                        })
                         .unwrap();
                     assert_eq!(version, 1, "ordinary WAL readers must remain available");
-                    assert!(probe.execute_batch("BEGIN IMMEDIATE").is_err(), "writer acquired lock during copy");
+                    assert!(
+                        probe.execute_batch("BEGIN IMMEDIATE").is_err(),
+                        "writer acquired lock during copy"
+                    );
                 }
             })
             .unwrap();
-        assert_eq!(SqliteStore::open(&snapshot).unwrap().task("wal").unwrap().unwrap().version, 1);
+        assert_eq!(
+            SqliteStore::open(&snapshot)
+                .unwrap()
+                .task("wal")
+                .unwrap()
+                .unwrap()
+                .version,
+            1
+        );
         start_tx.send(()).unwrap();
         done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
         writer.join().unwrap();
