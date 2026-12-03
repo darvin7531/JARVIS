@@ -999,44 +999,35 @@ fn observe_inner(
         return Err("agent_input");
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-    if !store
-        .agent_step_with_claim(
+    // ponytail: fixed tracer requires a fresh runtime; use atomic multi-step
+    // accounting before allowing it to continue a partially used runtime.
+    let admitted = if script.is_some() {
+        store.fresh_agent_step_with_claim(
             &owner.task,
             owner.revision,
             owner.max_steps,
             owner.max_failures,
             claim,
         )
-        .map_err(|e| {
-            if matches!(e, jarvis::storage::StorageError::ReconciliationRequired) {
-                "agent_reconciliation_required"
-            } else {
-                "agent_storage"
-            }
-        })?
-    {
+    } else {
+        store.agent_step_with_claim(
+            &owner.task,
+            owner.revision,
+            owner.max_steps,
+            owner.max_failures,
+            claim,
+        )
+    };
+    if !admitted.map_err(|e| {
+        if matches!(e, jarvis::storage::StorageError::ReconciliationRequired) {
+            "agent_reconciliation_required"
+        } else {
+            "agent_storage"
+        }
+    })? {
         return Err("agent_steps");
     }
     drop(store);
-    if script.is_some() {
-        // ponytail: only a fresh runtime can reserve this fixed two-decision
-        // tracer; use atomic multi-step accounting before supporting continuation.
-        let db = rusqlite::Connection::open_with_flags(
-            owner.store.join("jarvis.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .map_err(|_| "agent_storage")?;
-        let steps: i64 = db
-            .query_row(
-                "SELECT steps FROM agent_runtime WHERE task_id=?1 AND revision=?2 AND pending=1",
-                rusqlite::params![owner.task, owner.revision],
-                |row| row.get(0),
-            )
-            .map_err(|_| "agent_storage")?;
-        if steps != 1 {
-            return Err("agent_steps");
-        }
-    }
     let mock_decision = |index: usize, prompt: &str| -> Result<String, &'static str> {
         let text = script.ok_or("agent_input")?[index].to_string();
         let provider = MockProvider::new(&text);

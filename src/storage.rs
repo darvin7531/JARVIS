@@ -1950,6 +1950,29 @@ impl SqliteStore {
         failures: u32,
         claim: Option<&WorkerClaim>,
     ) -> Result<bool, StorageError> {
+        self.agent_step_inner(task, revision, steps, failures, claim, false)
+    }
+
+    pub fn fresh_agent_step_with_claim(
+        &mut self,
+        task: &str,
+        revision: i64,
+        steps: u32,
+        failures: u32,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        self.agent_step_inner(task, revision, steps, failures, claim, true)
+    }
+
+    fn agent_step_inner(
+        &mut self,
+        task: &str,
+        revision: i64,
+        steps: u32,
+        failures: u32,
+        claim: Option<&WorkerClaim>,
+        fresh: bool,
+    ) -> Result<bool, StorageError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1990,6 +2013,15 @@ impl SqliteStore {
         }
         let unclaimed: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM task_queue q WHERE q.task_id = ?1 AND (q.state != 'running' OR q.revision IS NOT ?2 OR NOT EXISTS (SELECT 1 FROM task_resource_locks l WHERE l.task_id = q.task_id AND l.resource = q.resource)))", params![task, revision], |row| row.get(0))?;
         if unclaimed {
+            return Ok(false);
+        }
+        if fresh
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_runtime WHERE task_id=?1 AND revision=?2)",
+                params![task, revision],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
             return Ok(false);
         }
         tx.execute("INSERT OR IGNORE INTO agent_runtime (task_id, revision, max_steps, max_failures, steps, failures, pending, terminal) SELECT id, version, ?3, ?4, 0, 0, 0, 0 FROM tasks WHERE id = ?1 AND version = ?2 AND NOT EXISTS (SELECT 1 FROM agent_admission_guard WHERE task_id = ?1 AND revision = ?2)", params![task, revision, steps, failures])?;
@@ -2408,6 +2440,45 @@ mod backup_tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fresh_agent_admission_rechecks_after_writer_contention() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        BLOCKED.store(false, Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("jarvis-fresh-step-lock-{}", std::process::id()));
+        let mut setup = SqliteStore::create(&root).unwrap();
+        setup.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        assert!(setup.agent_step("task", 1, 3, 1).unwrap());
+        setup.finish_agent_step("task", 1, false, false).unwrap();
+        drop(setup);
+        let mut contender = SqliteStore::open(&root).unwrap();
+        contender.db.busy_handler(Some(|attempt| {
+            BLOCKED.store(true, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(1));
+            attempt < 10_000
+        })).unwrap();
+        let lock = Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE; UPDATE agent_runtime SET steps=steps+1 WHERE task_id='task'; INSERT INTO events(task_id,event,revision,occurred_at) VALUES ('task','writer marker',1,'test');").unwrap();
+        let before: (i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        let worker = std::thread::spawn(move || contender.fresh_agent_step_with_claim("task", 1, 3, 1, None));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !BLOCKED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let blocked = BLOCKED.load(Ordering::SeqCst);
+        lock.execute_batch("COMMIT").unwrap();
+        assert!(!worker.join().unwrap().unwrap());
+        assert!(blocked, "fresh admission must wait for the writer");
+        let after: (i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        assert_eq!(before, after);
+        drop(lock);
+        let mut store = SqliteStore::open(&root).unwrap();
+        assert!(store.agent_step("task", 1, 3, 1).unwrap(), "ordinary continuation remains available");
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

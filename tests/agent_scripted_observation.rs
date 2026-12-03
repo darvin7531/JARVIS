@@ -78,9 +78,9 @@ fn scripted_read_then_claim_requires_independent_verification() {
                 .unwrap();
             assert_eq!(state, (1, 0));
             prior_snapshot = Some(db.query_row(
-                "SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events),(SELECT used FROM tool_budget) FROM agent_runtime WHERE task_id='task'",
+                "SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events),(SELECT used FROM tool_budget),closed,max_steps,max_failures,(SELECT count(*) FROM agent_admission_guard) FROM agent_runtime WHERE task_id='task'",
                 [],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?)),
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?, r.get::<_, i64>(6)?, r.get::<_, i64>(7)?, r.get::<_, i64>(8)?, r.get::<_, i64>(9)?)),
             ).unwrap());
         }
         std::fs::write(&owner_path, owner.to_string()).unwrap();
@@ -105,11 +105,11 @@ fn scripted_read_then_claim_requires_independent_verification() {
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         if case == "prior_step" {
-            let state: (i64, i64, i64, i64, i64, i64) = db
+            let state: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = db
                 .query_row(
-                    "SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events),(SELECT used FROM tool_budget) FROM agent_runtime WHERE task_id='task'",
+                    "SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events),(SELECT used FROM tool_budget),closed,max_steps,max_failures,(SELECT count(*) FROM agent_admission_guard) FROM agent_runtime WHERE task_id='task'",
                     [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
                 )
                 .unwrap();
             assert_eq!(Some(state), prior_snapshot, "rejected attempt changed durable state");
