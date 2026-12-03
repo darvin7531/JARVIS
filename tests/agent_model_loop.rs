@@ -240,7 +240,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
             }
         );
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let settled = if case == "disconnect" { 1 } else { prompts.len() as i64 };
+        let settled = if case == "disconnect" {
+            1
+        } else {
+            prompts.len() as i64
+        };
         assert_eq!(charges, (settled, 30 * settled));
         if matches!(case, "outside" | "budget" | "disconnect") {
             let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
