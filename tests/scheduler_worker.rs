@@ -115,6 +115,16 @@ fn worker_runs_explicit_mock_observation() {
     let state: (i64, i64, i64) = db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT count(*) FROM task_queue WHERE task_id='task' AND state='closed')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(state, (2, 2, 1));
     drop(db);
+    let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["worker", "--once", "--config"])
+        .arg(&worker_path)
+        .output()
+        .unwrap();
+    assert!(retry.status.success());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let unchanged: (i64, i64, i64) = db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(unchanged, (2, 2, 2));
+    drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
 
