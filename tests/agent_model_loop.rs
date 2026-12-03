@@ -10,7 +10,7 @@ use std::{
 
 #[test]
 #[ignore = "requires the pinned Ollama smoke model on GitHub Actions"]
-fn pinned_ollama_model_loop_is_bounded_even_if_proposal_is_rejected() {
+fn pinned_ollama_model_loop_completes_and_verifies() {
     let root = std::env::temp_dir().join(format!("model-loop-ollama-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
     store
