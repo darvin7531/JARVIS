@@ -113,6 +113,17 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
         expires_at: SystemTime::now() + Duration::from_secs(60),
     };
     reject_executor_approval(&root, &mut store, &request, &attack_contract);
+    let attack = "import socket,sys; s=socket.socket(socket.AF_UNIX); s.settimeout(2); s.connect(sys.argv[1]); s.sendall(sys.argv[2].encode()); s.shutdown(socket.SHUT_WR);\ntry: data=s.recv(1024)\nexcept ConnectionResetError: data=b''\nassert data == b''";
+    let status = std::process::Command::new("sudo")
+        .args(["-u", "jarvis-executor", "python3", "-c", attack])
+        .arg(std::env::var_os("JARVIS_EXECUTOR_SOCKET").unwrap())
+        .arg(serde_json::to_string(&request).unwrap())
+        .status()
+        .unwrap();
+    assert!(
+        status.success(),
+        "executor accepted a request from a non-core UID"
+    );
     let contract = TaskContract {
         scopes: vec![Scope::Read],
         tool: "read".into(),

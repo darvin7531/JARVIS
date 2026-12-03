@@ -337,7 +337,7 @@ fn isolated_read(
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     let uid: libc::uid_t = executor_uid.to_str().ok_or(())?.parse().map_err(|_| ())?;
     if uid == 0 || uid == unsafe { libc::geteuid() } {
@@ -369,13 +369,23 @@ fn isolated_read(
     let payload = serde_json::to_vec(request).map_err(|_| ())?;
     socket.write_all(&payload).map_err(|_| ())?;
     socket.shutdown(std::net::Shutdown::Write).map_err(|_| ())?;
+    let deadline = Instant::now() + Duration::from_secs(1);
     let mut response = Vec::new();
-    socket
-        .take(4097)
-        .read_to_end(&mut response)
-        .map_err(|_| ())?;
-    if response.len() > 4096 {
-        return Err(());
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now()).ok_or(())?;
+        if remaining.is_zero() {
+            return Err(());
+        }
+        socket.set_read_timeout(Some(remaining)).map_err(|_| ())?;
+        let mut buf = [0; 1024];
+        let n = socket.read(&mut buf).map_err(|_| ())?;
+        if n == 0 {
+            break;
+        }
+        response.extend_from_slice(&buf[..n]);
+        if response.len() > 4096 {
+            return Err(());
+        }
     }
     serde_json::from_slice(&response).map_err(|_| ())
 }
