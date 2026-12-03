@@ -2058,7 +2058,15 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= expires {
             return Err(StorageError::Expired);
         }
-        let changed = tx.execute("UPDATE agent_runtime SET steps=steps+1 WHERE task_id=?1 AND revision=?2 AND steps=1 AND steps<max_steps AND failures<max_failures AND pending=1 AND terminal=0 AND closed=0 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending=1)", params![task, revision])?;
+        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1)", [], |r| r.get(0))?;
+        if pending {
+            let resource: Option<String> = tx.query_row("SELECT resource FROM task_queue WHERE task_id=?1 AND revision=?2", params![task, revision], |r| r.get(0)).optional()?;
+            let unattributed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id LEFT JOIN task_queue q ON q.task_id=a.task_id WHERE e.pending=1 AND (a.id IS NULL OR a.consumed!=1 OR q.task_id IS NULL OR q.revision!=a.revision))", [], |r| r.get(0))?;
+            if claim.is_none() || unattributed || resource.is_none() || !independent_pending(&tx, task, resource.as_deref().unwrap_or_default())? {
+                return Ok(false);
+            }
+        }
+        let changed = tx.execute("UPDATE agent_runtime SET steps=steps+1 WHERE task_id=?1 AND revision=?2 AND steps=1 AND steps<max_steps AND failures<max_failures AND pending=1 AND terminal=0 AND closed=0 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1)", params![task, revision])?;
         if changed != 1 {
             return Ok(false);
         }
@@ -2478,6 +2486,49 @@ mod backup_tests {
         assert_eq!(count, 1);
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn second_mock_decision_blocks_unproven_pending_executions() {
+        use crate::tool_policy::ToolRequest;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let expires = std::time::SystemTime::now() + Duration::from_secs(300);
+        for case in ["own", "unattributed", "malformed", "unlocked", "revision", "same", "unclaimed"] {
+            let root = std::env::temp_dir().join(format!("jarvis-second-pending-{}-{case}", std::process::id()));
+            let mut store = SqliteStore::create(&root).unwrap();
+            for (id, resource) in [("other", "mock/a"), ("task", "mock/b")] {
+                store.create_task(&Task { id: id.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+                store.enqueue_task(id, resource).unwrap();
+            }
+            store.set_task_capacity(2).unwrap();
+            store.initialize_tool_budget(2).unwrap();
+            let other = store.claim_task_identity("other").unwrap().unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
+            assert!(store.fresh_agent_step_with_claim("task", 1, 2, 1, Some(&claim)).unwrap());
+            let owner = if case == "own" { "task" } else { "other" };
+            let resource = if case == "own" { "mock/b" } else { "mock/a" };
+            let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"read","action":"read","resource":resource,"data_class":"public","arguments":{"text":""}})).unwrap();
+            store.issue_tool_approval("pending", owner, 1, &request, expires).unwrap();
+            let owner_claim = if case == "own" { &claim } else { &other };
+            assert_eq!(store.consume_tool_approval("pending", owner, 1, &request, expires, Some(owner_claim), &cancelled).unwrap(), Some(true));
+            match case {
+                "unattributed" => { store.db.execute("UPDATE tool_approvals SET task_id='unknown' WHERE id='pending'", []).unwrap(); },
+                "malformed" => { store.db.execute("UPDATE tool_approvals SET request='invalid' WHERE id='pending'", []).unwrap(); },
+                "unlocked" => { store.db.execute("DELETE FROM task_resource_locks WHERE task_id='other'", []).unwrap(); },
+                "revision" => { store.db.execute("UPDATE tool_approvals SET revision=2 WHERE id='pending'", []).unwrap(); },
+                "same" => { let mut same = serde_json::to_value(&request).unwrap(); same["resource"] = serde_json::json!("mock/b"); store.db.execute("UPDATE tool_approvals SET request=?1 WHERE id='pending'", [same.to_string()]).unwrap(); },
+                _ => {}
+            }
+            let snapshot = || store.db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM events), (SELECT used FROM tool_budget)", [], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, i64>(3)?))).unwrap();
+            let before = snapshot();
+            // End the immutable borrow before the mutable transaction.
+            let _ = snapshot;
+            assert!(!store.reserve_second_mock_decision("task", 1, &cancelled, expires, if case == "unclaimed" { None } else { Some(&claim) }).unwrap(), "{case}");
+            let after: (i64,i64,i64,i64) = store.db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM events), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(before, after, "{case}");
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]

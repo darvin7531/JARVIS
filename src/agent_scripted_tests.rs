@@ -55,10 +55,15 @@ fn claimed_scripted_observation_with_disjoint_pending_intent() {
     let _other_claim = store.claim_task_identity("other").unwrap().unwrap();
     let claim = store.claim_task_identity("task").unwrap().unwrap();
     drop(store);
-    // Synthetic durable intent: the worker under test still uses the real broker.
+    // Inject a durable intent only after the actual first broker read finishes.
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE; UPDATE tool_approvals SET consumed=1 WHERE id='other'; UPDATE tool_budget SET used=used+1; INSERT INTO tool_executions(approval_id,pending) VALUES ('other',1); INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/b','original','public'); COMMIT;").unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/b','original','public')", []).unwrap();
     drop(db);
+    let fixture = root.clone();
+    OBSERVE_AFTER_FIRST_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
+        let db = rusqlite::Connection::open(fixture.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE; UPDATE tool_approvals SET consumed=1 WHERE id='other'; UPDATE tool_budget SET used=used+1; INSERT INTO tool_executions(approval_id,pending) VALUES ('other',1); COMMIT;").unwrap();
+    })));
     let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/b","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2});
     let script = json!([{"kind":"tool","request":request("mock/b")},{"kind":"claim","value":"original"}]);
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
