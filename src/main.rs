@@ -70,6 +70,47 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "tools") {
+        args.next();
+        if args.next().is_none_or(|a| a != "discover")
+            || args.next().is_none_or(|a| a != "--offset")
+        {
+            return Err(Error::InvalidArguments);
+        }
+        let offset = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<usize>().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--limit") {
+            return Err(Error::InvalidArguments);
+        }
+        let limit = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<usize>().ok())
+            .filter(|n| (1..=100).contains(n))
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_some() {
+            return Err(Error::InvalidArguments);
+        }
+        let names = ["inert", "read", "write"];
+        let tools: Vec<_> = names
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|name| {
+                serde_json::json!({"name":name, "schema":jarvis::tool_policy::tool_schema(name), "authorization":"broker_required"})
+            })
+            .collect();
+        let end = offset.saturating_add(tools.len());
+        let next = (end < names.len()).then_some(end);
+        writeln!(
+            io::stdout(),
+            "{}",
+            serde_json::json!({"tools":tools,"next_offset":next})
+        )
+        .map_err(|_| Error::OutputFailed)?;
+        return Ok(());
+    }
     if args.peek().is_some_and(|arg| arg == "workspace") {
         args.next();
         if args.next().is_none_or(|a| a != "create")
