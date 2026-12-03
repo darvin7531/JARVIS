@@ -68,7 +68,10 @@ fn worker_runs_explicit_mock_observation() {
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("script.json"), script.to_string()).unwrap();
     let worker_path = root.join("worker.json");
-    for case in ["both", "neither", "write", "nonflat"] {
+    for case in ["both", "neither", "write", "nonflat", "malformed"] {
+        if case == "malformed" {
+            std::fs::write(root.join("script.json"), "{").unwrap();
+        }
         let mut candidate = owner.clone();
         if case == "write" {
             candidate["mode"] = json!("write");
@@ -100,6 +103,7 @@ fn worker_runs_explicit_mock_observation() {
         assert_eq!(untouched, (1, 0, 0), "{case}");
     }
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+    std::fs::write(root.join("script.json"), script.to_string()).unwrap();
     std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["worker", "--once", "--config"])
