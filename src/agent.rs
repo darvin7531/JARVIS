@@ -401,13 +401,13 @@ pub fn run_owner_with_claim(
     run_owner_inner(owner_file, response_file, false, Some(claim), false, None)
 }
 
-pub(crate) struct MockSnapshot {
+pub(crate) struct WorkerSnapshot {
     owner: Owner,
-    script: Vec<serde_json::Value>,
+    script: Option<Vec<serde_json::Value>>,
     store: PathBuf,
 }
 
-impl MockSnapshot {
+impl WorkerSnapshot {
     pub(crate) fn task(&self) -> &str {
         &self.owner.task
     }
@@ -417,23 +417,13 @@ pub(crate) fn prepare_mock_owner(
     owner_file: &OsStr,
     response_file: &OsStr,
     store: &std::path::Path,
-) -> Result<MockSnapshot, &'static str> {
-    let owner: Owner =
-        serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+) -> Result<WorkerSnapshot, &'static str> {
+    let mut snapshot = worker_owner(owner_file, store)?;
+    let owner = &snapshot.owner;
     if owner.mode != Mode::Observe
         || !jarvis::storage::flat_mock(&owner.resource)
         || owner.approval == owner.read_approval
-        || !(2..=32).contains(&owner.max_steps)
-        || !(1..=32).contains(&owner.max_failures)
-        || UNIX_EPOCH
-            .checked_add(Duration::from_secs(owner.expires_unix))
-            .filter(|expiry| *expiry > SystemTime::now())
-            .is_none()
-    {
-        return Err("agent_input");
-    }
-    if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
-        != std::fs::canonicalize(store).map_err(|_| "agent_storage")?
+        || owner.max_steps < 2
     {
         return Err("agent_input");
     }
@@ -450,22 +440,14 @@ pub(crate) fn prepare_mock_owner(
     {
         return Err("agent_input");
     }
-    Ok(MockSnapshot {
-        owner,
-        script,
-        store: store.to_path_buf(),
-    })
+    snapshot.script = Some(script);
+    Ok(snapshot)
 }
 
 pub(crate) fn run_mock_observe_with_claim(
-    snapshot: MockSnapshot,
+    snapshot: WorkerSnapshot,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    if std::fs::canonicalize(&snapshot.owner.store).map_err(|_| "agent_storage")?
-        != std::fs::canonicalize(&snapshot.store).map_err(|_| "agent_storage")?
-    {
-        return Err("agent_input");
-    }
     run_owner_inner(
         OsStr::new(""),
         OsStr::new(""),
@@ -478,31 +460,43 @@ pub(crate) fn run_mock_observe_with_claim(
 
 /// Runs a configured queued agent with an in-memory trusted claim.
 #[allow(dead_code)]
-pub fn run_configured_with_claim(
-    owner_file: &OsStr,
+pub(crate) fn run_configured_with_claim(
+    snapshot: WorkerSnapshot,
     config_file: &OsStr,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true, Some(claim), false, None)
+    run_owner_inner(
+        OsStr::new(""),
+        config_file,
+        true,
+        Some(claim),
+        false,
+        Some(snapshot),
+    )
 }
 
-pub fn worker_owner(
+pub(crate) fn worker_owner(
     path: &OsStr,
     store: &std::path::Path,
-    mock_observe_only: bool,
-) -> Result<String, &'static str> {
+) -> Result<WorkerSnapshot, &'static str> {
     let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
-    if mock_observe_only
-        && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource))
-    {
+    if !(1..=32).contains(&owner.max_steps) || !(1..=32).contains(&owner.max_failures) {
         return Err("agent_input");
     }
+    UNIX_EPOCH
+        .checked_add(Duration::from_secs(owner.expires_unix))
+        .filter(|expiry| *expiry > SystemTime::now())
+        .ok_or("agent_expired")?;
     if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
         != std::fs::canonicalize(store).map_err(|_| "agent_storage")?
     {
         return Err("agent_input");
     }
-    Ok(owner.task)
+    Ok(WorkerSnapshot {
+        owner,
+        script: None,
+        store: store.to_path_buf(),
+    })
 }
 
 struct ClaimWatch(
@@ -525,10 +519,17 @@ fn run_owner_inner(
     configured: bool,
     claim: Option<&jarvis::storage::WorkerClaim>,
     mock_observe_only: bool,
-    snapshot: Option<MockSnapshot>,
+    snapshot: Option<WorkerSnapshot>,
 ) -> Result<(), &'static str> {
     let (owner, prepared_script) = match snapshot {
-        Some(snapshot) => (snapshot.owner, Some(snapshot.script)),
+        Some(snapshot) => {
+            if std::fs::canonicalize(&snapshot.owner.store).map_err(|_| "agent_storage")?
+                != std::fs::canonicalize(&snapshot.store).map_err(|_| "agent_storage")?
+            {
+                return Err("agent_input");
+            }
+            (snapshot.owner, snapshot.script)
+        }
         None => (
             serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?,
             None,
