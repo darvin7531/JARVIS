@@ -1137,6 +1137,20 @@ fn observe_inner(
         )
         .map_err(|(error, _)| error)?
     } else {
+        let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+        if !store.reserve_second_mock_decision(&owner.task, owner.revision, cancelled, expires, claim).map_err(|error| match error {
+            jarvis::storage::StorageError::Cancelled => "cancelled",
+            jarvis::storage::StorageError::Expired => "agent_expired",
+            _ => "agent_storage",
+        })? {
+            return Err("agent_steps");
+        }
+        #[cfg(test)]
+        OBSERVE_SECOND_DECISION.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook(cancelled);
+            }
+        });
         mock_decision(1, &prompt)?
     };
     #[derive(Deserialize)]
@@ -1241,6 +1255,7 @@ type ObserveHook = Box<dyn FnOnce(&Arc<AtomicBool>)>;
 #[cfg(test)]
 thread_local! {
     static OBSERVE_AFTER_FIRST_READ: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
+    static OBSERVE_SECOND_DECISION: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_AFTER_SECOND_READ: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
     static OWNER_AFTER_VERIFY: std::cell::RefCell<Option<std::sync::mpsc::Sender<Arc<AtomicBool>>>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_BEFORE_RESULT: std::cell::RefCell<Option<Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };

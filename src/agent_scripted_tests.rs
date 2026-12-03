@@ -9,6 +9,7 @@ fn scripted_boundary_child() {
     let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
     if mode != "restart" {
         let after_verify = mode == "verify_crash";
+        let after_reservation = mode == "decision_crash";
         let pause: ObserveHook = Box::new(move |cancelled| {
             println!("SCRIPTED_READ_COMPLETE");
             std::io::stdout().flush().unwrap();
@@ -24,6 +25,8 @@ fn scripted_boundary_child() {
         });
         if after_verify {
             OBSERVE_AFTER_SECOND_READ.with(|hook| *hook.borrow_mut() = Some(pause));
+        } else if after_reservation {
+            OBSERVE_SECOND_DECISION.with(|hook| *hook.borrow_mut() = Some(pause));
         } else {
             OBSERVE_AFTER_FIRST_READ.with(|hook| *hook.borrow_mut() = Some(pause));
         }
@@ -47,7 +50,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         }
     }
 
-    for case in ["crash", "cancel", "changed", "verify_crash"] {
+    for case in ["crash", "cancel", "changed", "verify_crash", "decision_crash"] {
         let root = std::env::temp_dir().join(format!("r07-boundary-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
@@ -93,7 +96,12 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
             db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT terminal FROM agent_runtime WHERE task_id='task'), (SELECT consumed FROM tool_approvals WHERE id='first'), (SELECT consumed FROM tool_approvals WHERE id='verify'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE pending=0)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?))).unwrap()
         };
         assert_eq!(state(), if case == "verify_crash" { (1, 0, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
-        if matches!(case, "crash" | "verify_crash") {
+        let steps = || {
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            db.query_row("SELECT steps FROM agent_runtime WHERE task_id='task'", [], |r| r.get::<_, i64>(0)).unwrap()
+        };
+        assert_eq!(steps(), if matches!(case, "verify_crash" | "decision_crash") { 2 } else { 1 }, "{case}");
+        if matches!(case, "crash" | "verify_crash" | "decision_crash") {
             child.0.kill().unwrap();
         } else {
             if case == "changed" {
@@ -107,7 +115,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         let status = child.0.wait().unwrap();
         reader.join().unwrap();
         let lines: Vec<String> = receive.try_iter().collect();
-        if matches!(case, "crash" | "verify_crash") {
+        if matches!(case, "crash" | "verify_crash" | "decision_crash") {
             assert!(!status.success());
         } else {
             assert!(status.success(), "{case}: {lines:?}");
@@ -119,10 +127,13 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
             _ => (1, 0, 1, 0, 1, 1),
         };
         assert_eq!(state(), expected, "{case}");
+        let expected_steps = if matches!(case, "changed" | "verify_crash" | "decision_crash") { 2 } else { 1 };
+        assert_eq!(steps(), expected_steps, "{case}");
         let restarted = spawn("restart").wait_with_output().unwrap();
         assert!(restarted.status.success());
         assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}: {}", String::from_utf8_lossy(&restarted.stdout));
         assert_eq!(state(), expected, "{case}");
+        assert_eq!(steps(), expected_steps, "{case}");
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let value: String = db.query_row("SELECT value FROM mock_state WHERE resource='mock/item'", [], |r| r.get(0)).unwrap();
         assert_eq!(value, if case == "changed" { "changed" } else { "original" });

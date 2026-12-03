@@ -2037,6 +2037,40 @@ impl SqliteStore {
         Ok(changed == 1)
     }
 
+    /// Reserve the fixed tracer's second decision without releasing its pending fence.
+    pub fn reserve_second_mock_decision(
+        &mut self,
+        task: &str,
+        revision: i64,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !claim_authorized(&tx, task, revision, claim)? {
+            return Ok(false);
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::Cancelled);
+        }
+        if std::time::SystemTime::now() >= expires {
+            return Err(StorageError::Expired);
+        }
+        let changed = tx.execute("UPDATE agent_runtime SET steps=steps+1 WHERE task_id=?1 AND revision=?2 AND steps=1 AND steps<max_steps AND failures<max_failures AND pending=1 AND terminal=0 AND closed=0 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1) AND NOT EXISTS (SELECT 1 FROM tool_executions WHERE pending=1)", params![task, revision])?;
+        if changed != 1 {
+            return Ok(false);
+        }
+        tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1,'{\"type\":\"checkpoint\",\"status\":\"mock_decision\",\"step\":2}',?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task, revision])?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::Cancelled);
+        }
+        if std::time::SystemTime::now() >= expires {
+            return Err(StorageError::Expired);
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn finish_agent_step(
         &mut self,
         task: &str,
@@ -2440,6 +2474,25 @@ mod backup_tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn second_mock_decision_is_bounded_and_keeps_pending() {
+        let root = std::env::temp_dir().join(format!("jarvis-second-budget-{}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        for (id, max) in [("one", 1), ("two", 2)] {
+            store.create_task(&Task { id: id.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+            assert!(store.fresh_agent_step_with_claim(id, 1, max, 1, None).unwrap());
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let expires = std::time::SystemTime::now() + Duration::from_secs(30);
+            assert_eq!(store.reserve_second_mock_decision(id, 1, &cancel, expires, None).unwrap(), max == 2);
+            assert!(!store.reserve_second_mock_decision(id, 1, &cancel, expires, None).unwrap());
+            let state: (i64, i64) = store.db.query_row("SELECT steps,pending FROM agent_runtime WHERE task_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(state, (i64::from(max), 1));
+            assert!(!store.fresh_agent_step_with_claim(id, 1, max, 1, None).unwrap());
+        }
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }
