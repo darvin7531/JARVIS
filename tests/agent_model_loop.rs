@@ -173,6 +173,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let text = String::from_utf8(bytes).unwrap();
                 let body: Value =
                     serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let arguments = &body["format"]["oneOf"][0]["properties"]["request"]["properties"]["arguments"];
+                assert_eq!(arguments, &json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}));
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
                 if case == "disconnect" && i == 1 {
                     prompts.push(prompt);
