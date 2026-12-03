@@ -97,6 +97,8 @@ Queue lifecycle storage APIs are trusted-owner-only, not an authentication bound
 
 Only a trusted operator may use these mock-tool controls. Stop the daemon, all clients, workers and dispatched work, back up the workspace, and retain exclusive maintenance access. `--workers-stopped` is an operator assertion, not proof; same UID does not authenticate an owner. Run `jarvis scheduling --workspace PATH capacity N --workers-stopped`, `jarvis scheduling --workspace PATH policy TASK DEADLINE true|false RETRIES --workers-stopped`, or `jarvis scheduling --workspace PATH recover TASK --workers-stopped`. DEADLINE is a positive Unix timestamp or `none`; RETRIES is 0–100 and capacity is 1–1024. Policy changes require a queued unlocked task and are audited; recovery is audited and only requeues a proven predispatch claim within its retry limit. A denial must not be bypassed: uncertain work remains quarantined for separate reconciliation, never replayed. Capacity changes are audited atomically with the old and new limits and the number of resource locks.
 
+The baseline local resource controls are a persistent per-workspace claim capacity (default 1; 1–1024) and optional per-task deadlines. Claim admission counts resource locks transactionally across cooperating processes; retained uncertain claims continue to occupy capacity, and lowering the limit does not revoke existing claims. The daemon also bounds its worker children by the configured capacity. These controls do not limit standalone chat or work outside the shared workspace. Deadlines are best-effort fences, not hard execution time limits: they cannot undo dispatched work or reliably interrupt blocked operations. CPU and memory usage are not measured or enforced; finer-grained CPU/memory controls are deferred.
+
 ### Trusted-owner recovery command
 
 Stop all clients and dispatched workers, preserve a backup, and keep exclusive maintenance access. SQLite locks cannot fence already-running workers. Inspect the queue, audit, pending inference reservations, tool executions and runtime, and verify the task outcome against independent evidence. Do not treat a successful tool call as proof that the entire task succeeded. Reconcile all pending tools and inference usage, then close the agent runtime if present, before closing the task claim. Do not replay the old task, restore approvals or refund charges.
@@ -155,8 +157,9 @@ trusted offline reconciliation; they are not silently rewritten.
 
 Run `jarvis daemon --config worker.json --socket /private/directory/daemon.sock`;
 use `jarvis client --socket /private/directory/daemon.sock ping` or
-`enqueue TASK RESOURCE`. The daemon serializes socket requests and runs at most
-one configured worker at a time, polling every 500 ms. Only configured owners
+`enqueue TASK RESOURCE`. The daemon serializes socket requests and starts up to
+the configured workspace capacity in worker children, polling every 500 ms (at
+most 16 starts per poll). Only configured owners
 can be executed; enqueue does not grant approval. The socket directory must be
 owned by the effective UID and inaccessible to other users; Linux peer
 credentials restrict clients to that UID. This is not isolation from tools or
