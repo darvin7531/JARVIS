@@ -23,7 +23,9 @@ fn discovery_is_scoped_and_does_not_authorize_execution() {
     let tools = discover_tools(&c);
     assert_eq!(
         tools,
-        vec![json!({"name":"write", "action":"write", "arguments":jarvis::tool_policy::tool_schema("write").unwrap()})]
+        vec![
+            json!({"name":"write", "action":"write", "arguments":jarvis::tool_policy::tool_schema("write").unwrap()})
+        ]
     );
     let serialized = serde_json::to_string(&tools).unwrap();
     assert!(!serialized.contains("secret-value"));
