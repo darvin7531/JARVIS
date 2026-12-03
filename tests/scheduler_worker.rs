@@ -128,7 +128,10 @@ fn worker_runs_explicit_mock_observation() {
         .arg(&worker_path)
         .output()
         .unwrap();
-    assert!(retry.status.success());
+    assert!(!retry.status.success());
+    assert!(
+        String::from_utf8_lossy(&retry.stderr).contains("worker entry 0 rejected: agent_input")
+    );
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let unchanged: (i64, i64, i64) = db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(unchanged, (2, 2, 2));
