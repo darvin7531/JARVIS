@@ -1270,23 +1270,46 @@ impl SqliteStore {
     // Trusted owner only. Grants cover one exact canonical mock read request.
     #[allow(clippy::too_many_arguments)]
     pub fn issue_diagnostic_grant(
-        &mut self, id: &str, task: &str, revision: i64,
-        request: &crate::tool_policy::ToolRequest, expires: std::time::SystemTime,
-        max_calls: u32, cancelled: &std::sync::atomic::AtomicBool,
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        request: &crate::tool_policy::ToolRequest,
+        expires: std::time::SystemTime,
+        max_calls: u32,
+        cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<(), StorageError> {
-        let expires = i64::try_from(expires.duration_since(std::time::UNIX_EPOCH)
-            .map_err(|_| StorageError::OperationFailed)?.as_secs())
-            .map_err(|_| StorageError::OperationFailed)?;
-        if id.is_empty() || id.len() > 128 || task.is_empty() || revision < 0
-            || !(1..=100).contains(&max_calls) || request.tool != "read" || request.action != "read"
-            || request.resource.len() > 128 || !flat_mock(&request.resource)
+        let expires = i64::try_from(
+            expires
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StorageError::OperationFailed)?
+                .as_secs(),
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        if id.is_empty()
+            || id.len() > 128
+            || task.is_empty()
+            || revision < 0
+            || !(1..=100).contains(&max_calls)
+            || request.tool != "read"
+            || request.action != "read"
+            || request.resource.len() > 128
+            || !flat_mock(&request.resource)
             || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err()
-        { return Err(StorageError::OperationFailed); }
+        {
+            return Err(StorageError::OperationFailed);
+        }
         let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return Err(StorageError::OperationFailed); }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
         let changed = tx.execute("INSERT INTO diagnostic_grants (id, task_id, revision, request, expires, remaining) SELECT ?1, id, version, ?4, ?5, ?6 FROM tasks WHERE id=?2 AND version=?3 AND ?5 > CAST(strftime('%s','now') AS INTEGER) AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id,task,revision,request,expires,max_calls])?;
-        if changed != 1 || cancelled.load(std::sync::atomic::Ordering::Relaxed) { return Err(StorageError::OperationFailed); }
+        if changed != 1 || cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
         let event = serde_json::json!({"type":"diagnostic_grant_issued", "grant_id":id,"max_calls":max_calls}).to_string();
         tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
         tx.commit()?;
@@ -1500,12 +1523,27 @@ impl SqliteStore {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn consume_tool_approval(
-        &mut self, id: &str, task: &str, revision: i64,
-        request: &crate::tool_policy::ToolRequest, contract_expires: std::time::SystemTime,
-        claim: Option<&WorkerClaim>, cancelled: &std::sync::atomic::AtomicBool,
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        request: &crate::tool_policy::ToolRequest,
+        contract_expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+        cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<bool>, StorageError> {
         let mut execution_id = id.to_owned();
-        self.consume_tool_authority(id, task, revision, request, contract_expires, claim, cancelled, false, &mut execution_id)
+        self.consume_tool_authority(
+            id,
+            task,
+            revision,
+            request,
+            contract_expires,
+            claim,
+            cancelled,
+            false,
+            &mut execution_id,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1559,8 +1597,12 @@ impl SqliteStore {
                 return Ok(Some(false));
             }
         }
-        if grant && (request.tool != "read" || request.action != "read" || !flat_mock(&request.resource)
-            || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err()) {
+        if grant
+            && (request.tool != "read"
+                || request.action != "read"
+                || !flat_mock(&request.resource)
+                || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err())
+        {
             return Ok(Some(false));
         }
         let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
@@ -1576,8 +1618,14 @@ impl SqliteStore {
         }
         if grant {
             let changed = tx.execute("UPDATE diagnostic_grants SET remaining=remaining-1 WHERE id=?1 AND task_id=?2 AND revision=?3 AND request=?4 AND expires>?5 AND remaining>0 AND EXISTS(SELECT 1 FROM tasks WHERE id=?2 AND version=?3) AND NOT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id,task,revision,request,now])?;
-            if changed != 1 { return Ok(Some(false)); }
-            *execution_id = tx.query_row("SELECT 'grant-use:' || lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+            if changed != 1 {
+                return Ok(Some(false));
+            }
+            *execution_id = tx.query_row(
+                "SELECT 'grant-use:' || lower(hex(randomblob(16)))",
+                [],
+                |r| r.get(0),
+            )?;
             tx.execute("INSERT INTO tool_approvals (id,task_id,revision,request,expires) SELECT ?1,task_id,revision,request,expires FROM diagnostic_grants WHERE id=?2", params![execution_id.as_str(),id])?;
             let event = serde_json::json!({"type":"diagnostic_grant_consumed","grant_id":id,"approval_id":execution_id.as_str()}).to_string();
             tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;

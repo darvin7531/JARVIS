@@ -61,8 +61,10 @@ fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
     assert!(store.agent_step("started", 1, 2, 2).unwrap());
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; PRAGMA user_version=27;",
+    )
+    .unwrap();
     drop(db);
     for _ in 0..2 {
         let mut store = SqliteStore::open(&root).unwrap();

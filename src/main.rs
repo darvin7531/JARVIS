@@ -346,9 +346,13 @@ fn run() -> Result<(), Error> {
             return agent::recover(&input).map_err(Error::Chat);
         }
         if mode == "grant" {
-            if args.next().is_none_or(|arg| arg != "--input") { return Err(Error::InvalidArguments); }
+            if args.next().is_none_or(|arg| arg != "--input") {
+                return Err(Error::InvalidArguments);
+            }
             let input = args.next().ok_or(Error::InvalidArguments)?;
-            if args.next().is_some() { return Err(Error::InvalidArguments); }
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
             return agent::grant(&input).map_err(Error::Chat);
         }
         if mode == "approve" {

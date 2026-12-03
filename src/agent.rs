@@ -132,16 +132,32 @@ struct GrantInput {
 }
 
 pub fn grant(path: &OsStr) -> Result<(), &'static str> {
-    let input: GrantInput = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
-    let expires = UNIX_EPOCH.checked_add(Duration::from_secs(input.expires_unix))
-        .filter(|expiry| *expiry > SystemTime::now()).ok_or("agent_input")?;
+    let input: GrantInput =
+        serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    let expires = UNIX_EPOCH
+        .checked_add(Duration::from_secs(input.expires_unix))
+        .filter(|expiry| *expiry > SystemTime::now())
+        .ok_or("agent_input")?;
     let cancelled = Arc::new(AtomicBool::new(false));
-    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancelled)).map_err(|_| "agent_signal")?;
-    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled)).map_err(|_| "agent_signal")?;
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
     let details = serde_json::json!({"store":input.store,"task":input.task,"revision":input.revision,"grant":input.grant,"expires_unix":input.expires_unix,"max_calls":input.max_calls,"request":input.request});
-    if !owner_decision(&details, expires, &cancelled)? { return Err("agent_denied"); }
-    SqliteStore::open(&input.store).map_err(|_| "agent_storage")?
-        .issue_diagnostic_grant(&input.grant, &input.task, input.revision, &input.request, expires, input.max_calls, &cancelled)
+    if !owner_decision(&details, expires, &cancelled)? {
+        return Err("agent_denied");
+    }
+    SqliteStore::open(&input.store)
+        .map_err(|_| "agent_storage")?
+        .issue_diagnostic_grant(
+            &input.grant,
+            &input.task,
+            input.revision,
+            &input.request,
+            expires,
+            input.max_calls,
+            &cancelled,
+        )
         .map_err(|_| "agent_storage")
 }
 
@@ -1381,7 +1397,11 @@ fn observe_inner(
             }
             match model_decision(&observations)? {
                 MockResult::Tool { request } => {
-                    let approval = owner.diagnostic_grant.as_ref().or_else(|| owner.additional_approvals.get(read_index)).ok_or("agent_input")?;
+                    let approval = owner
+                        .diagnostic_grant
+                        .as_ref()
+                        .or_else(|| owner.additional_approvals.get(read_index))
+                        .ok_or("agent_input")?;
                     read_index += 1;
                     value = read(approval, &request)?.ok_or("agent_verify")?;
                     if value.len() > 16 * 1024 {
@@ -1461,7 +1481,11 @@ fn observe_inner(
             };
             match decision {
                 MockResult::Tool { request } => {
-                    let approval = owner.diagnostic_grant.as_ref().or_else(|| owner.additional_approvals.get(read_index)).ok_or("agent_input")?;
+                    let approval = owner
+                        .diagnostic_grant
+                        .as_ref()
+                        .or_else(|| owner.additional_approvals.get(read_index))
+                        .ok_or("agent_input")?;
                     read_index += 1;
                     value = read(approval, &request)?.ok_or("agent_verify")?;
                     if value.len() > 16 * 1024 {

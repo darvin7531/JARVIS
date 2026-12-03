@@ -266,11 +266,27 @@ impl Broker {
         let (store, id, task, revision) = self.approval.as_mut().ok_or(BrokerError::Denied)?;
         let mut execution_id = id.clone();
         let admitted = if self.diagnostic_grant {
-            store.consume_tool_authority(id, task, *revision, request, contract.expires_at,
-                self.claim.as_ref(), cancelled, true, &mut execution_id)
+            store.consume_tool_authority(
+                id,
+                task,
+                *revision,
+                request,
+                contract.expires_at,
+                self.claim.as_ref(),
+                cancelled,
+                true,
+                &mut execution_id,
+            )
         } else {
-            store.consume_tool_approval(id, task, *revision, request, contract.expires_at,
-                self.claim.as_ref(), cancelled)
+            store.consume_tool_approval(
+                id,
+                task,
+                *revision,
+                request,
+                contract.expires_at,
+                self.claim.as_ref(),
+                cancelled,
+            )
         };
         match admitted {
             Ok(Some(true)) => {}
@@ -341,37 +357,82 @@ mod tests {
     fn killed_diagnostic_read_keeps_consumed_intent_and_blocks_replay() {
         use std::sync::atomic::AtomicBool;
         let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}})).unwrap();
-        let contract = || TaskContract { scopes: vec![Scope::Read], tool: "read".into(), action: "read".into(), resource: "mock/item".into(), denied_resources: vec![], data_class: DataClass::Public, permitted_text: String::new(), expires_at: SystemTime::now()+Duration::from_secs(300) };
+        let contract = || TaskContract {
+            scopes: vec![Scope::Read],
+            tool: "read".into(),
+            action: "read".into(),
+            resource: "mock/item".into(),
+            denied_resources: vec![],
+            data_class: DataClass::Public,
+            permitted_text: String::new(),
+            expires_at: SystemTime::now() + Duration::from_secs(300),
+        };
         if let Some(path) = std::env::var_os("JARVIS_CRASH_CHILD") {
             let store = SqliteStore::open(std::path::Path::new(&path)).unwrap();
-            let mut broker = Broker::with_approval(contract(), store, "g".into(), "task".into(), 1).with_diagnostic_grant();
+            let mut broker = Broker::with_approval(contract(), store, "g".into(), "task".into(), 1)
+                .with_diagnostic_grant();
             let _ = broker.call(&request);
             panic!("expected to be killed");
         }
         let path = std::env::temp_dir().join(format!("jarvis-grant-crash-{}", std::process::id()));
         let mut store = SqliteStore::create(&path).unwrap();
-        store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         store.initialize_tool_budget(2).unwrap();
-        store.issue_diagnostic_grant("g", "task", 1, &request, SystemTime::now()+Duration::from_secs(300), 2, &AtomicBool::new(false)).unwrap();
+        store
+            .issue_diagnostic_grant(
+                "g",
+                "task",
+                1,
+                &request,
+                SystemTime::now() + Duration::from_secs(300),
+                2,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
         drop(store);
         let mut child = Command::new(std::env::current_exe().unwrap()).args(["--exact", "tool_policy::tests::killed_diagnostic_read_keeps_consumed_intent_and_blocks_replay", "--nocapture"]).env("JARVIS_CRASH_CHILD", &path).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
         let mut stderr = child.stderr.take().unwrap();
-        let mut poll = libc::pollfd { fd: stderr.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut poll = libc::pollfd {
+            fd: stderr.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let ready = unsafe { libc::poll(&mut poll, 1, 30_000) };
-        if ready != 1 { let _ = child.kill(); let _ = child.wait(); panic!("child did not reach post-read boundary"); }
+        if ready != 1 {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("child did not reach post-read boundary");
+        }
         let mut signal = [0];
         stderr.read_exact(&mut signal).unwrap();
         assert_eq!(&signal, b"!");
         child.kill().unwrap();
         child.wait().unwrap();
         let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
-        let state = || -> (i64,i64,i64,i64) { db.query_row("SELECT (SELECT remaining FROM diagnostic_grants WHERE id='g'),(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE pending=1),(SELECT count(*) FROM events WHERE event LIKE '%tool_execution_outcome%')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap() };
-        assert_eq!(state(), (1,1,1,0));
+        let state = || -> (i64, i64, i64, i64) {
+            db.query_row("SELECT (SELECT remaining FROM diagnostic_grants WHERE id='g'),(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE pending=1),(SELECT count(*) FROM events WHERE event LIKE '%tool_execution_outcome%')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap()
+        };
+        assert_eq!(state(), (1, 1, 1, 0));
         let store = SqliteStore::open(&path).unwrap();
-        let mut broker = Broker::with_approval(contract(), store, "g".into(), "task".into(), 1).with_diagnostic_grant();
-        assert_eq!(broker.call(&request), Err(BrokerError::ReconciliationRequired));
-        assert_eq!(state(), (1,1,1,0));
-        drop(broker); drop(db);
+        let mut broker = Broker::with_approval(contract(), store, "g".into(), "task".into(), 1)
+            .with_diagnostic_grant();
+        assert_eq!(
+            broker.call(&request),
+            Err(BrokerError::ReconciliationRequired)
+        );
+        assert_eq!(state(), (1, 1, 1, 0));
+        drop(broker);
+        drop(db);
         std::fs::remove_dir_all(path).unwrap();
     }
 
