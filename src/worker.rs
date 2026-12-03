@@ -60,11 +60,15 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     let config = config(path)?;
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     for entry in config.owners {
-        let task = crate::agent::worker_owner(
-            entry.owner.as_os_str(),
-            &config.store,
-            entry.mock_response.is_some(),
-        )?;
+        let snapshot = match &entry.mock_response {
+            Some(path) => Some(crate::agent::prepare_mock_owner(entry.owner.as_os_str(), path.as_os_str(), &config.store)?),
+            None => None,
+        };
+        let task = if let Some(snapshot) = &snapshot {
+            snapshot.task().to_owned()
+        } else {
+            crate::agent::worker_owner(entry.owner.as_os_str(), &config.store, false)?
+        };
         if let Some(claim) = store
             .claim_inference_task(&task)
             .map_err(|_| "agent_storage")?
@@ -81,12 +85,8 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
                 }
             });
             // The runtime owns the opaque claim; failed/uncertain work is never replayed.
-            return if let Some(script) = entry.mock_response {
-                crate::agent::run_mock_observe_with_claim(
-                    entry.owner.as_os_str(),
-                    script.as_os_str(),
-                    &claim,
-                )
+            return if let Some(snapshot) = snapshot {
+                crate::agent::run_mock_observe_with_claim(snapshot, &claim)
             } else if let Some(input) = entry.config {
                 crate::agent::run_configured_with_claim(
                     entry.owner.as_os_str(),

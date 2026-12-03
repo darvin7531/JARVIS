@@ -8,9 +8,6 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 
-[features]
-ci-mock-hooks = []
-
 [dependencies]
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

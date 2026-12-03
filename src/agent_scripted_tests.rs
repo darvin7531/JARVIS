@@ -36,7 +36,6 @@ fn scripted_boundary_child() {
     println!("SCRIPTED_RESULT:{result:?}");
 }
 
-#[cfg(feature = "ci-mock-hooks")]
 #[test]
 fn workers_run_disjoint_mock_observations_and_block_conflict() {
     use std::sync::mpsc;
@@ -65,8 +64,11 @@ fn workers_run_disjoint_mock_observations_and_block_conflict() {
     let (b_claimed, b_claimed_rx) = mpsc::channel();
     let (b_release, b_release_rx) = mpsc::channel();
     let path_b = root.join("b-worker.json");
+    let files_b = root.clone();
     let b = std::thread::spawn(move || {
         crate::worker::AFTER_CLAIM.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::write(files_b.join("b-owner.json"), "{}").unwrap();
+            std::fs::write(files_b.join("b-script.json"), "{").unwrap();
             b_claimed.send(()).unwrap();
             b_release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         })));
@@ -77,13 +79,13 @@ fn workers_run_disjoint_mock_observations_and_block_conflict() {
     let (a_release, a_release_rx) = mpsc::channel();
     let path_a = root.join("a-worker.json");
     let a = std::thread::spawn(move || {
-        jarvis::tool_policy::ci_mock_hooks::after_intent(Box::new(move || {
+        OBSERVE_AFTER_FIRST_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
             a_read.send(()).unwrap();
             a_release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        }));
+        })));
         crate::worker::run(path_a.as_os_str(), false)
     });
-    a_read_rx.recv_timeout(Duration::from_secs(30)).expect("worker a did not reserve its first broker read");
+    a_read_rx.recv_timeout(Duration::from_secs(30)).expect("worker a did not finish its first broker read");
     assert_eq!(crate::worker::run(root.join("conflict-worker.json").as_os_str(), false), Ok(()));
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let conflict: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='conflict' AND state='queued'), (SELECT count(*) FROM tool_executions WHERE approval_id LIKE 'conflict-%')", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
@@ -91,7 +93,7 @@ fn workers_run_disjoint_mock_observations_and_block_conflict() {
     b_release.send(()).unwrap();
     assert_eq!(b.join().unwrap(), Ok(()));
     let overlap: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='a'), (SELECT pending FROM tool_executions WHERE approval_id='a-first'), (SELECT count(*) FROM tool_executions WHERE approval_id LIKE 'b-%' AND pending=0), (SELECT steps FROM agent_runtime WHERE task_id='b')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-    assert_eq!(overlap, (1, 1, 2, 2));
+    assert_eq!(overlap, (1, 0, 2, 2));
     drop(db);
     a_release.send(()).unwrap();
     assert_eq!(a.join().unwrap(), Ok(()));

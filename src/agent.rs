@@ -384,11 +384,11 @@ fn bounded_file(path: &OsStr) -> Result<String, &'static str> {
 }
 
 pub fn run_owner(owner_file: &OsStr, response_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false, None, false)
+    run_owner_inner(owner_file, response_file, false, None, false, None)
 }
 
 pub fn run_configured(owner_file: &OsStr, config_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true, None, false)
+    run_owner_inner(owner_file, config_file, true, None, false, None)
 }
 
 /// Runs a queued mock agent with an in-memory claim from trusted scheduler code.
@@ -398,15 +398,42 @@ pub fn run_owner_with_claim(
     response_file: &OsStr,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false, Some(claim), false)
+    run_owner_inner(owner_file, response_file, false, Some(claim), false, None)
+}
+
+pub(crate) struct MockSnapshot {
+    owner: Owner,
+    script: Vec<serde_json::Value>,
+    store: PathBuf,
+}
+
+impl MockSnapshot {
+    pub(crate) fn task(&self) -> &str { &self.owner.task }
+}
+
+pub(crate) fn prepare_mock_owner(owner_file: &OsStr, response_file: &OsStr, store: &std::path::Path) -> Result<MockSnapshot, &'static str> {
+    let owner: Owner = serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+    if owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource)
+        || owner.approval == owner.read_approval || !(2..=32).contains(&owner.max_steps)
+        || !(1..=32).contains(&owner.max_failures)
+        || UNIX_EPOCH.checked_add(Duration::from_secs(owner.expires_unix)).filter(|expiry| *expiry > SystemTime::now()).is_none()
+    { return Err("agent_input"); }
+    if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")? != std::fs::canonicalize(store).map_err(|_| "agent_storage")? { return Err("agent_input"); }
+    let script: Vec<serde_json::Value> = serde_json::from_str(&bounded_file(response_file)?).map_err(|_| "agent_input")?;
+    if script.len() != 2 || !matches!(serde_json::from_value::<Proposal>(script[0].clone()), Ok(Proposal::Tool { .. }))
+        || script[1].as_object().is_none_or(|value| value.len() != 2)
+        || script[1].get("kind").and_then(|v| v.as_str()) != Some("claim")
+        || script[1].get("value").and_then(|v| v.as_str()).is_none()
+    { return Err("agent_input"); }
+    Ok(MockSnapshot { owner, script, store: store.to_path_buf() })
 }
 
 pub(crate) fn run_mock_observe_with_claim(
-    owner_file: &OsStr,
-    response_file: &OsStr,
+    snapshot: MockSnapshot,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false, Some(claim), true)
+    if std::fs::canonicalize(&snapshot.owner.store).map_err(|_| "agent_storage")? != std::fs::canonicalize(&snapshot.store).map_err(|_| "agent_storage")? { return Err("agent_input"); }
+    run_owner_inner(OsStr::new(""), OsStr::new(""), false, Some(claim), true, Some(snapshot))
 }
 
 /// Runs a configured queued agent with an in-memory trusted claim.
@@ -416,7 +443,7 @@ pub fn run_configured_with_claim(
     config_file: &OsStr,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true, Some(claim), false)
+    run_owner_inner(owner_file, config_file, true, Some(claim), false, None)
 }
 
 pub fn worker_owner(
@@ -458,9 +485,12 @@ fn run_owner_inner(
     configured: bool,
     claim: Option<&jarvis::storage::WorkerClaim>,
     mock_observe_only: bool,
+    snapshot: Option<MockSnapshot>,
 ) -> Result<(), &'static str> {
-    let owner: Owner =
-        serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+    let (owner, prepared_script) = match snapshot {
+        Some(snapshot) => (snapshot.owner, Some(snapshot.script)),
+        None => (serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?, None),
+    };
     if mock_observe_only
         && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource))
     {
@@ -562,8 +592,10 @@ fn run_owner_inner(
         if let Some(config) = config.as_ref() {
             return observe(&owner, config, expires, &cancelled, claim);
         }
-        let script: Vec<serde_json::Value> =
-            serde_json::from_str(&bounded_file(input_file)?).map_err(|_| "agent_input")?;
+        let script: Vec<serde_json::Value> = match prepared_script {
+            Some(script) => script,
+            None => serde_json::from_str(&bounded_file(input_file)?).map_err(|_| "agent_input")?,
+        };
         if script.len() != 2 || owner.max_steps < 2 {
             return Err("agent_input");
         }

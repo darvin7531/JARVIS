@@ -251,8 +251,6 @@ impl Broker {
         }
         #[cfg(test)]
         tests::pause_after_intent();
-        #[cfg(feature = "ci-mock-hooks")]
-        ci_mock_hooks::pause_after_intent();
         // A consumed approval remains pending on a failed freshness check; the
         // owner must reconcile the durable intent before any further call.
         if !store.tool_approval_is_fresh(id).unwrap_or(false)
@@ -283,26 +281,6 @@ impl Broker {
             .record_tool_outcome(id, task, *revision)
             .map_err(|_| BrokerError::OutcomeUncertain)?;
         Ok(result)
-    }
-}
-
-/// Test synchronization only; never enabled in default builds.
-#[cfg(feature = "ci-mock-hooks")]
-pub mod ci_mock_hooks {
-    thread_local! {
-        static AFTER_INTENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-    }
-
-    pub fn after_intent(hook: Box<dyn FnOnce()>) {
-        AFTER_INTENT.with(|slot| *slot.borrow_mut() = Some(hook));
-    }
-
-    pub(super) fn pause_after_intent() {
-        AFTER_INTENT.with(|slot| {
-            if let Some(hook) = slot.borrow_mut().take() {
-                hook();
-            }
-        });
     }
 }
 
