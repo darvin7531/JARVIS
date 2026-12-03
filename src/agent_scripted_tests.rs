@@ -37,6 +37,71 @@ fn scripted_boundary_child() {
 }
 
 #[test]
+fn workers_run_disjoint_mock_observations_and_block_conflict() {
+    use std::sync::mpsc;
+    let root = std::env::temp_dir().join(format!("r07-workers-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.set_task_capacity(2).unwrap();
+    store.initialize_tool_budget(4).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    for (task, resource) in [("a", "mock/a"), ("b", "mock/b"), ("conflict", "mock/a")] {
+        store.create_task(&Task { id: task.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store.enqueue_task(task, resource).unwrap();
+        let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: resource.into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+        let first = format!("{task}-first");
+        let verify = format!("{task}-verify");
+        for id in [&first, &verify] { store.issue_tool_approval(id, task, 1, &request, expiry).unwrap(); }
+        let owner = json!({"store":root,"task":task,"revision":1,"approval":first,"read_approval":verify,"resource":resource,"data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2});
+        let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
+        std::fs::write(root.join(format!("{task}-owner.json")), owner.to_string()).unwrap();
+        std::fs::write(root.join(format!("{task}-script.json")), script.to_string()).unwrap();
+        std::fs::write(root.join(format!("{task}-worker.json")), json!({"store":root,"owners":[{"owner":root.join(format!("{task}-owner.json")),"mock_response":root.join(format!("{task}-script.json"))}]}).to_string()).unwrap();
+    }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/a','original','public'),('mock/b','original','public')").unwrap();
+    drop(db);
+    let (b_claimed, b_claimed_rx) = mpsc::channel();
+    let (b_release, b_release_rx) = mpsc::channel();
+    let path_b = root.join("b-worker.json");
+    let b = std::thread::spawn(move || {
+        crate::worker::AFTER_CLAIM.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+            b_claimed.send(()).unwrap();
+            b_release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        })));
+        crate::worker::run(path_b.as_os_str(), false)
+    });
+    b_claimed_rx.recv_timeout(Duration::from_secs(30)).expect("worker b did not claim");
+    let (a_read, a_read_rx) = mpsc::channel();
+    let (a_release, a_release_rx) = mpsc::channel();
+    let path_a = root.join("a-worker.json");
+    let a = std::thread::spawn(move || {
+        OBSERVE_AFTER_FIRST_READ.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| {
+            a_read.send(()).unwrap();
+            a_release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        })));
+        crate::worker::run(path_a.as_os_str(), false)
+    });
+    a_read_rx.recv_timeout(Duration::from_secs(30)).expect("worker a did not finish its first broker read");
+    assert_eq!(crate::worker::run(root.join("conflict-worker.json").as_os_str(), false), Ok(()));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let conflict: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='conflict' AND state='queued'), (SELECT count(*) FROM tool_executions WHERE approval_id LIKE 'conflict-%')", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(conflict, (1, 0));
+    b_release.send(()).unwrap();
+    assert_eq!(b.join().unwrap(), Ok(()));
+    let overlap: (i64, i64, i64) = db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='a'), (SELECT count(*) FROM tool_executions WHERE approval_id LIKE 'b-%' AND pending=0), (SELECT steps FROM agent_runtime WHERE task_id='b')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(overlap, (1, 2, 2));
+    drop(db);
+    a_release.send(()).unwrap();
+    assert_eq!(a.join().unwrap(), Ok(()));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let final_state: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id IN ('a','b') AND state='closed'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(final_state, (2, 4, 4));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn claimed_scripted_observation_with_disjoint_pending_intent() {
     let root = std::env::temp_dir().join(format!("r07-claimed-independent-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();

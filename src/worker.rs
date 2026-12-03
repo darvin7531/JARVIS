@@ -13,7 +13,8 @@ pub(crate) struct Config {
 #[serde(deny_unknown_fields)]
 struct Entry {
     owner: PathBuf,
-    config: PathBuf,
+    config: Option<PathBuf>,
+    mock_response: Option<PathBuf>,
 }
 
 pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
@@ -26,7 +27,11 @@ pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
     if data.len() as u64 > crate::MAX_CONFIG_BYTES {
         return Err("invalid_config");
     }
-    serde_json::from_slice(&data).map_err(|_| "invalid_config")
+    let config: Config = serde_json::from_slice(&data).map_err(|_| "invalid_config")?;
+    if config.owners.iter().any(|entry| entry.config.is_some() == entry.mock_response.is_some()) {
+        return Err("invalid_config");
+    }
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -51,7 +56,7 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     let config = config(path)?;
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     for entry in config.owners {
-        let task = crate::agent::worker_owner(entry.owner.as_os_str(), &config.store)?;
+        let task = crate::agent::worker_owner(entry.owner.as_os_str(), &config.store, entry.mock_response.is_some())?;
         if let Some(claim) = store
             .claim_inference_task(&task)
             .map_err(|_| "agent_storage")?
@@ -68,11 +73,13 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
                 }
             });
             // The runtime owns the opaque claim; failed/uncertain work is never replayed.
-            return crate::agent::run_configured_with_claim(
-                entry.owner.as_os_str(),
-                entry.config.as_os_str(),
-                &claim,
-            );
+            return if let Some(script) = entry.mock_response {
+                crate::agent::run_mock_observe_with_claim(entry.owner.as_os_str(), script.as_os_str(), &claim)
+            } else if let Some(input) = entry.config {
+                crate::agent::run_configured_with_claim(entry.owner.as_os_str(), input.as_os_str(), &claim)
+            } else {
+                Err("invalid_config")
+            };
         }
     }
     Ok(())

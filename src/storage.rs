@@ -301,7 +301,7 @@ fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
 }
 
 // ponytail: flat mock keys only; add dependency tracking before real resources.
-fn flat_mock(resource: &str) -> bool {
+pub fn flat_mock(resource: &str) -> bool {
     resource.strip_prefix("mock/").is_some_and(|key| {
         !key.is_empty()
             && key

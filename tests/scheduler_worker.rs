@@ -47,6 +47,23 @@ fn worker_runs_explicit_mock_observation() {
     let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("script.json"), script.to_string()).unwrap();
+    let worker_path = root.join("worker.json");
+    for case in ["both", "neither", "write", "nonflat"] {
+        let mut candidate = owner.clone();
+        if case == "write" { candidate["mode"] = json!("write"); }
+        if case == "nonflat" { candidate["resource"] = json!("server/host"); }
+        std::fs::write(root.join("owner.json"), candidate.to_string()).unwrap();
+        let mut entry = json!({"owner":root.join("owner.json")});
+        if case != "neither" { entry["mock_response"] = json!(root.join("script.json")); }
+        if case == "both" { entry["config"] = json!(root.join("script.json")); }
+        std::fs::write(&worker_path, json!({"store":root,"owners":[entry]}).to_string()).unwrap();
+        let rejected = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["worker","--once","--config"]).arg(&worker_path).output().unwrap();
+        assert!(!rejected.status.success(), "{case}");
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let untouched: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='task' AND state='queued'), (SELECT count(*) FROM tool_executions), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(untouched, (1, 0, 0), "{case}");
+    }
+    std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["worker","--once","--config"]).arg(root.join("worker.json")).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

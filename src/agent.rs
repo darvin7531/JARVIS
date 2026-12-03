@@ -384,11 +384,11 @@ fn bounded_file(path: &OsStr) -> Result<String, &'static str> {
 }
 
 pub fn run_owner(owner_file: &OsStr, response_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false, None)
+    run_owner_inner(owner_file, response_file, false, None, false)
 }
 
 pub fn run_configured(owner_file: &OsStr, config_file: &OsStr) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true, None)
+    run_owner_inner(owner_file, config_file, true, None, false)
 }
 
 /// Runs a queued mock agent with an in-memory claim from trusted scheduler code.
@@ -398,7 +398,15 @@ pub fn run_owner_with_claim(
     response_file: &OsStr,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, response_file, false, Some(claim))
+    run_owner_inner(owner_file, response_file, false, Some(claim), false)
+}
+
+pub(crate) fn run_mock_observe_with_claim(
+    owner_file: &OsStr,
+    response_file: &OsStr,
+    claim: &jarvis::storage::WorkerClaim,
+) -> Result<(), &'static str> {
+    run_owner_inner(owner_file, response_file, false, Some(claim), true)
 }
 
 /// Runs a configured queued agent with an in-memory trusted claim.
@@ -408,11 +416,14 @@ pub fn run_configured_with_claim(
     config_file: &OsStr,
     claim: &jarvis::storage::WorkerClaim,
 ) -> Result<(), &'static str> {
-    run_owner_inner(owner_file, config_file, true, Some(claim))
+    run_owner_inner(owner_file, config_file, true, Some(claim), false)
 }
 
-pub fn worker_owner(path: &OsStr, store: &std::path::Path) -> Result<String, &'static str> {
+pub fn worker_owner(path: &OsStr, store: &std::path::Path, mock_observe_only: bool) -> Result<String, &'static str> {
     let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    if mock_observe_only && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource)) {
+        return Err("agent_input");
+    }
     if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
         != std::fs::canonicalize(store).map_err(|_| "agent_storage")?
     {
@@ -440,9 +451,13 @@ fn run_owner_inner(
     input_file: &OsStr,
     configured: bool,
     claim: Option<&jarvis::storage::WorkerClaim>,
+    mock_observe_only: bool,
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
+    if mock_observe_only && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource)) {
+        return Err("agent_input");
+    }
     let owner_binding = owner_binding(&owner)?;
     if let Some(claim) = claim {
         let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
