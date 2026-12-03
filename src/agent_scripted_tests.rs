@@ -48,6 +48,71 @@ fn configured_worker_uses_owner_snapshot_and_preserves_approval_binding() {
     }
 }
 #[test]
+fn invalid_worker_entries_do_not_starve_valid_claims() {
+    use std::sync::mpsc;
+    for case in ["expired_queued", "malformed_queued", "expired_closed", "malformed_closed"] {
+        let root = std::env::temp_dir().join(format!("r07-scan-{}-{case}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        store.initialize_tool_budget(4).unwrap();
+        let expiry = SystemTime::now() + Duration::from_secs(300);
+        for task in ["first", "second"] {
+            let resource = format!("mock/{task}");
+            store.create_task(&Task { id: task.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+            store.enqueue_task(task, &resource).unwrap();
+            let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: resource.clone(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+            let first = format!("{task}-first");
+            let verify = format!("{task}-verify");
+            for id in [&first, &verify] { store.issue_tool_approval(id, task, 1, &request, expiry).unwrap(); }
+            let owner = json!({"store":root,"task":task,"revision":1,"approval":first,"read_approval":verify,"resource":resource,"data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2});
+            let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
+            std::fs::write(root.join(format!("{task}-owner.json")), owner.to_string()).unwrap();
+            std::fs::write(root.join(format!("{task}-script.json")), script.to_string()).unwrap();
+        }
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/first','original','public'),('mock/second','original','public')").unwrap();
+        drop(db);
+        let entry = |task: &str| json!({"owner":root.join(format!("{task}-owner.json")),"mock_response":root.join(format!("{task}-script.json"))});
+        let worker = root.join("worker.json");
+        if case.ends_with("closed") {
+            std::fs::write(&worker, json!({"store":root,"owners":[entry("first")]}).to_string()).unwrap();
+            assert_eq!(crate::worker::run(worker.as_os_str(), false), Ok(()));
+        }
+        let first = root.join("first-owner.json");
+        if case.starts_with("expired") {
+            let mut owner: serde_json::Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
+            owner["expires_unix"] = json!(1);
+            std::fs::write(&first, owner.to_string()).unwrap();
+        } else {
+            std::fs::write(&first, "{").unwrap();
+        }
+        std::fs::write(&worker, json!({"store":root,"owners":[entry("first"),entry("second")]}).to_string()).unwrap();
+        let (claimed, claimed_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            crate::worker::AFTER_CLAIM.with(|hook| *hook.borrow_mut() = Some(Box::new(move || {
+                claimed.send(()).unwrap();
+                release_rx.recv_timeout(Duration::from_secs(30)).unwrap();
+            })));
+            crate::worker::run(worker.as_os_str(), false)
+        });
+        let reached = claimed_rx.recv_timeout(Duration::from_secs(30));
+        assert!(reached.is_ok(), "valid second entry was not claimed: {case}");
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (String, String, i64) = db.query_row("SELECT (SELECT state FROM task_queue WHERE task_id='first'), (SELECT state FROM task_queue WHERE task_id='second'), (SELECT count(*) FROM tool_executions WHERE approval_id LIKE 'second-%')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(state, (if case.ends_with("closed") { "closed" } else { "queued" }.into(), "running".into(), 0));
+        drop(db);
+        release.send(()).unwrap();
+        assert_eq!(thread.join().unwrap(), Ok(()), "{case}");
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let result: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='second' AND state='closed'), (SELECT count(*) FROM tool_executions WHERE approval_id LIKE 'second-%' AND pending=0)", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(result, (1, 2));
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn configured_worker_rejects_expired_owner_before_claim() {
     let root = std::env::temp_dir().join(format!("r07-expired-worker-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
