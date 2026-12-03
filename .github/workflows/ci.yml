@@ -12,6 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --test agent_multidecision
       - run: cargo test --locked --test tool_discovery
       - run: cargo test --locked --bin jarvis agent::tests::invalid_worker_entries_do_not_starve_valid_claims -- --exact
       - run: cargo test --locked --bin jarvis agent::tests::configured_worker_uses_owner_snapshot_and_preserves_approval_binding -- --exact
