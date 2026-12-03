@@ -114,6 +114,12 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         assert!(restarted.status.success());
         assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}: {}", String::from_utf8_lossy(&restarted.stdout));
         assert_eq!(state(), if case == "changed" { (0, 1, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let value: String = db.query_row("SELECT value FROM mock_state WHERE resource='mock/item'", [], |r| r.get(0)).unwrap();
+        assert_eq!(value, if case == "changed" { "changed" } else { "original" });
+        let verified: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%\"status\":\"verified\"%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(verified, 0, "{case}");
+        drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

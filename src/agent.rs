@@ -1050,7 +1050,13 @@ fn observe_inner(
         let mut output = String::new();
         provider
             .generate(&request, cancelled, &mut |chunk| output.push_str(chunk))
-            .map_err(|_| "agent_inference")?;
+            .map_err(|error| {
+                if error == crate::provider::Error::Cancelled {
+                    "cancelled"
+                } else {
+                    "agent_inference"
+                }
+            })?;
         Ok(output)
     };
     let request = ToolRequest {
