@@ -5,7 +5,7 @@ use std::{io::{Read, Write}, net::TcpListener, process::Command, time::{Duration
 
 #[test]
 fn configured_model_decides_again_using_untrusted_observation() {
-    for (case, value) in [("repeat", "repeat"), ("finish", "finish")] {
+    for (case, value) in [("repeat", "repeat"), ("finish", "finish"), ("outside", "repeat"), ("budget", "repeat")] {
         let root = std::env::temp_dir().join(format!("model-loop-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
@@ -21,7 +21,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let count = if value == "repeat" { 3 } else { 2 };
+            let count = if case == "repeat" { 3 } else { 2 };
             let mut prompts = Vec::new();
             for i in 0..count {
                 let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -49,7 +49,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
                 let decision = if i == 0 || (i == 1 && prompt.contains("repeat")) {
-                    json!({"kind":"tool","request":read})
+                    let mut request = serde_json::to_value(&read).unwrap();
+                    if case == "outside" && i == 1 { request["resource"] = json!("mock/other"); }
+                    json!({"kind":"tool","request":request})
                 } else {
                     json!({"kind":"claim","value":value})
                 };
@@ -59,19 +61,28 @@ fn configured_model_decides_again_using_untrusted_observation() {
             }
             prompts
         });
-        let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":3});
+        let max_steps = if case == "budget" { 2 } else { 3 };
+        let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":max_steps});
         let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":10000,"max_input_tokens":4096}});
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("config.json"), config.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.success(), matches!(case, "repeat" | "finish"), "{}", String::from_utf8_lossy(&output.stderr));
         let prompts = server.join().unwrap();
         assert!(prompts[0].contains("read"));
         assert!(prompts[1].contains("untrusted"));
         assert!(prompts[1].contains(value));
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (i64, i64, i64, i64) = db.query_row("SELECT steps,pending,(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-        assert_eq!(state, if value == "repeat" { (3, 0, 3, 1) } else { (2, 0, 2, 1) });
+        assert_eq!(state, match case { "repeat" => (3, 0, 3, 1), "finish" => (2, 0, 2, 1), "outside" => (2, 1, 1, 0), _ => (2, 1, 2, 0) });
+        let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(charges, (prompts.len() as i64, 30 * prompts.len() as i64));
+        if matches!(case, "outside" | "budget") {
+            let retry = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
+            assert!(!retry.status.success());
+            let used: i64 = db.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+            assert_eq!(used, state.2);
+        }
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }

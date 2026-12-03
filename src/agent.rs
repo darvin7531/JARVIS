@@ -1234,9 +1234,17 @@ fn observe_inner(
             DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
         };
         let output = crate::chat::agent_inference(
-            config.ok_or("agent_input")?, &prompt, &owner.context, class,
-            cancelled, expires, (&owner.task, owner.revision), &owner.store, claim,
-        ).map_err(|(error, _)| error)?;
+            config.ok_or("agent_input")?,
+            &prompt,
+            &owner.context,
+            class,
+            cancelled,
+            expires,
+            (&owner.task, owner.revision),
+            &owner.store,
+            claim,
+        )
+        .map_err(|(error, _)| error)?;
         serde_json::from_str(&output).map_err(|_| "agent_inference")
     };
     let read = |approval: &str, request: &ToolRequest| -> Result<Option<String>, &'static str> {
@@ -1316,17 +1324,29 @@ fn observe_inner(
         let mut result = None;
         for index in 1..owner.max_steps {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-            if !store.reserve_mock_decision(&owner.task, owner.revision, index, cancelled, expires, claim)
+            if !store
+                .reserve_mock_decision(
+                    &owner.task,
+                    owner.revision,
+                    index,
+                    cancelled,
+                    expires,
+                    claim,
+                )
                 .map_err(|error| match error {
                     jarvis::storage::StorageError::Cancelled => "cancelled",
                     jarvis::storage::StorageError::Expired => "agent_expired",
                     _ => "agent_storage",
-                })? {
+                })?
+            {
                 return Err("agent_steps");
             }
             match model_decision(&observations)? {
                 MockResult::Tool { request } => {
-                    let approval = owner.additional_approvals.get(read_index).ok_or("agent_input")?;
+                    let approval = owner
+                        .additional_approvals
+                        .get(read_index)
+                        .ok_or("agent_input")?;
                     read_index += 1;
                     value = read(approval, &request)?.ok_or("agent_verify")?;
                     if value.len() > 16 * 1024 {
