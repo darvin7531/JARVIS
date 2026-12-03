@@ -536,8 +536,15 @@ fn run_owner_inner(
         None
     };
     if owner.mode == Mode::Observe {
-        let config = config.as_ref().ok_or("agent_input")?;
-        return observe(&owner, config, expires, &cancelled, claim);
+        if let Some(config) = config.as_ref() {
+            return observe(&owner, config, expires, &cancelled, claim);
+        }
+        let script: Vec<serde_json::Value> =
+            serde_json::from_str(&bounded_file(input_file)?).map_err(|_| "agent_input")?;
+        if script.len() != 2 || owner.max_steps < 2 {
+            return Err("agent_input");
+        }
+        return observe_inner(&owner, None, Some(&script), expires, &cancelled, claim);
     }
     let responses = if configured {
         vec![serde_json::Value::Null; owner.max_steps as usize]
@@ -977,6 +984,17 @@ fn observe(
     cancelled: &Arc<AtomicBool>,
     claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
+    observe_inner(owner, Some(config), None, expires, cancelled, claim)
+}
+
+fn observe_inner(
+    owner: &Owner,
+    config: Option<&crate::chat::Config>,
+    script: Option<&[serde_json::Value]>,
+    expires: SystemTime,
+    cancelled: &Arc<AtomicBool>,
+    claim: Option<&jarvis::storage::WorkerClaim>,
+) -> Result<(), &'static str> {
     if owner.approval == owner.read_approval || cancelled.load(Ordering::Relaxed) {
         return Err("agent_input");
     }
@@ -1000,6 +1018,22 @@ fn observe(
         return Err("agent_steps");
     }
     drop(store);
+    let mock_decision = |index: usize, prompt: &str| -> Result<String, &'static str> {
+        let text = script.ok_or("agent_input")?[index].to_string();
+        let provider = MockProvider::new(&text);
+        let request = Request {
+            model: "mock",
+            prompt,
+            max_tokens: 1024,
+            max_output_bytes: 65536,
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let mut output = String::new();
+        provider
+            .generate(&request, cancelled, &mut |chunk| output.push_str(chunk))
+            .map_err(|_| "agent_inference")?;
+        Ok(output)
+    };
     let request = ToolRequest {
         tool: "read".into(),
         action: "read".into(),
@@ -1007,7 +1041,7 @@ fn observe(
         data_class: owner.data_class,
         arguments: serde_json::json!({"text":""}),
     };
-    let read = |approval: &str| -> Result<Option<String>, &'static str> {
+    let read = |approval: &str, request: &ToolRequest| -> Result<Option<String>, &'static str> {
         let contract = TaskContract {
             scopes: vec![Scope::Read],
             tool: "read".into(),
@@ -1030,7 +1064,7 @@ fn observe(
             broker = broker.with_claim(claim.clone());
         }
         broker
-            .read_cancellable(&request, cancelled)
+            .read_cancellable(request, cancelled)
             .map_err(|error| match error {
                 BrokerError::Cancelled => "cancelled",
                 BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
@@ -1038,7 +1072,23 @@ fn observe(
                 _ => "agent_tool",
             })
     };
-    let value = read(&owner.approval)?.ok_or("agent_verify")?;
+    let proposed = if script.is_some() {
+        match serde_json::from_str::<Proposal>(&mock_decision(0, &owner.context)?)
+            .map_err(|_| "agent_inference")?
+        {
+            Proposal::Tool { request } => request,
+            Proposal::Continue => return Err("agent_inference"),
+        }
+    } else {
+        ToolRequest {
+            tool: "read".into(),
+            action: "read".into(),
+            resource: owner.resource.clone(),
+            data_class: owner.data_class,
+            arguments: serde_json::json!({"text":""}),
+        }
+    };
+    let value = read(&owner.approval, &proposed)?.ok_or("agent_verify")?;
     if value.len() > 16 * 1024 {
         return Err("agent_input");
     }
@@ -1051,18 +1101,22 @@ fn observe(
         DataClass::Public => jarvis::inference::DataClass::Public,
         DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
     };
-    let output = crate::chat::agent_inference(
-        config,
-        &prompt,
-        &owner.context,
-        class,
-        cancelled,
-        expires,
-        (&owner.task, owner.revision),
-        &owner.store,
-        claim,
-    )
-    .map_err(|(error, _)| error)?;
+    let output = if let Some(config) = config {
+        crate::chat::agent_inference(
+            config,
+            &prompt,
+            &owner.context,
+            class,
+            cancelled,
+            expires,
+            (&owner.task, owner.revision),
+            &owner.store,
+            claim,
+        )
+        .map_err(|(error, _)| error)?
+    } else {
+        mock_decision(1, &prompt)?
+    };
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Claim {
@@ -1076,7 +1130,7 @@ fn observe(
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
-    let verified = read(&owner.read_approval)?.as_deref() == Some(value.as_str());
+    let verified = read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str());
     #[cfg(test)]
     OBSERVE_AFTER_VERIFY.with(|hook| {
         if let Some(barrier) = hook.borrow().as_ref() {
