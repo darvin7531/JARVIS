@@ -522,7 +522,7 @@ fn configured_inference(
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
     let proposal_schema = serde_json::json!({"oneOf":[
-        {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object"}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
+        {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false}
     ]});
