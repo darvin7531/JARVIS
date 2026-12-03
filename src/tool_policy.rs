@@ -152,6 +152,29 @@ pub fn validate_request(
     Ok(tool)
 }
 
+/// Informational metadata for the single tool selected by the trusted contract.
+/// Discovery does not issue or consume an approval.
+pub fn discover_tools(contract: &TaskContract) -> Vec<Value> {
+    let request = ToolRequest {
+        tool: contract.tool.clone(),
+        action: contract.action.clone(),
+        resource: contract.resource.clone(),
+        data_class: contract.data_class,
+        arguments: serde_json::json!({"text": contract.permitted_text}),
+    };
+    if validate_request(contract, &request).is_err() {
+        return vec![];
+    }
+    match tool_schema(&contract.tool) {
+        Some(schema) => vec![serde_json::json!({
+            "name": contract.tool,
+            "action": contract.action,
+            "arguments": schema,
+        })],
+        None => vec![],
+    }
+}
+
 // The owner must keep broker construction outside the untrusted request path.
 // This in-process boundary does not authenticate callers or isolate processes.
 pub struct Broker {
