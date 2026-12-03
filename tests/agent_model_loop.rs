@@ -1,0 +1,78 @@
+use jarvis::storage::{SqliteStore, Task};
+use jarvis::tool_policy::{DataClass, ToolRequest};
+use serde_json::{json, Value};
+use std::{io::{Read, Write}, net::TcpListener, process::Command, time::{Duration, SystemTime, UNIX_EPOCH}};
+
+#[test]
+fn configured_model_decides_again_using_untrusted_observation() {
+    for (case, value) in [("repeat", "repeat"), ("finish", "finish")] {
+        let root = std::env::temp_dir().join(format!("model-loop-{}-{case}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store.initialize_tool_budget(3).unwrap();
+        let expiry = SystemTime::now() + Duration::from_secs(300);
+        let read = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+        for id in ["first", "second", "verify"] { store.issue_tool_approval(id, "task", 1, &read, expiry).unwrap(); }
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item',?1,'public')", [value]).unwrap();
+        drop(db);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let count = if value == "repeat" { 3 } else { 2 };
+            let mut prompts = Vec::new();
+            for i in 0..count {
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((s, _)) => break s,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                        Err(e) => panic!("provider request {i}: {e}"),
+                    }
+                };
+                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut bytes = Vec::new();
+                let mut buf = [0; 4096];
+                loop {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 { break; }
+                    bytes.extend_from_slice(&buf[..n]);
+                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let len: usize = headers.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|s| s.trim().parse().ok())).unwrap();
+                        if bytes.len() >= end + 4 + len { break; }
+                    }
+                }
+                let text = String::from_utf8(bytes).unwrap();
+                let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let prompt = body["prompt"].as_str().unwrap().to_owned();
+                let decision = if i == 0 || (i == 1 && prompt.contains("repeat")) {
+                    json!({"kind":"tool","request":read})
+                } else {
+                    json!({"kind":"claim","value":value})
+                };
+                prompts.push(prompt);
+                let response = format!("{}\n{}\n", json!({"response":decision.to_string(),"done":false}), json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10}));
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", response.len(), response).unwrap();
+            }
+            prompts
+        });
+        let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":3});
+        let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":10000,"max_input_tokens":4096}});
+        std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+        std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let prompts = server.join().unwrap();
+        assert!(prompts[0].contains("read"));
+        assert!(prompts[1].contains("untrusted"));
+        assert!(prompts[1].contains(value));
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, i64, i64, i64) = db.query_row("SELECT steps,pending,(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(state, if value == "repeat" { (3, 0, 3, 1) } else { (2, 0, 2, 1) });
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
