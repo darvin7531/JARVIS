@@ -382,8 +382,12 @@ enum MockResult {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum MockDecision {
-    Tool { request: ToolRequest },
-    Claim { value: String },
+    Tool {
+        request: ToolRequest,
+    },
+    Claim {
+        value: String,
+    },
     IfObserved {
         equals: String,
         then: MockResult,
@@ -394,7 +398,8 @@ enum MockDecision {
 
 fn validate_mock_script(owner: &Owner, script: &[serde_json::Value]) -> bool {
     let mut ids = std::collections::HashSet::new();
-    if script.len() < 2 || script.len() > 32 || owner.max_steps < 2
+    if !(2..=32).contains(&script.len())
+        || owner.max_steps < 2
         || owner.additional_approvals.len() > 30
         || !std::iter::once(&owner.approval)
             .chain(owner.additional_approvals.iter())
@@ -403,10 +408,15 @@ fn validate_mock_script(owner: &Owner, script: &[serde_json::Value]) -> bool {
     {
         return false;
     }
-    if !matches!(serde_json::from_value::<MockDecision>(script[0].clone()), Ok(MockDecision::Tool { .. })) {
+    if !matches!(
+        serde_json::from_value::<MockDecision>(script[0].clone()),
+        Ok(MockDecision::Tool { .. })
+    ) {
         return false;
     }
-    script.iter().all(|item| serde_json::from_value::<MockDecision>(item.clone()).is_ok())
+    script
+        .iter()
+        .all(|item| serde_json::from_value::<MockDecision>(item.clone()).is_ok())
 }
 
 fn bounded_file(path: &OsStr) -> Result<String, &'static str> {
@@ -1273,7 +1283,14 @@ fn observe_inner(
         for index in 1..script.ok_or("agent_input")?.len() {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
             if !store
-                .reserve_mock_decision(&owner.task, owner.revision, index as u32, cancelled, expires, claim)
+                .reserve_mock_decision(
+                    &owner.task,
+                    owner.revision,
+                    index as u32,
+                    cancelled,
+                    expires,
+                    claim,
+                )
                 .map_err(|error| match error {
                     jarvis::storage::StorageError::Cancelled => "cancelled",
                     jarvis::storage::StorageError::Expired => "agent_expired",
@@ -1297,13 +1314,24 @@ fn observe_inner(
             let decision = match decision {
                 MockDecision::Tool { request } => MockResult::Tool { request },
                 MockDecision::Claim { value } => MockResult::Claim { value },
-                MockDecision::IfObserved { equals, then, otherwise } => {
-                    if value == equals { then } else { otherwise }
+                MockDecision::IfObserved {
+                    equals,
+                    then,
+                    otherwise,
+                } => {
+                    if value == equals {
+                        then
+                    } else {
+                        otherwise
+                    }
                 }
             };
             match decision {
                 MockResult::Tool { request } => {
-                    let approval = owner.additional_approvals.get(read_index).ok_or("agent_input")?;
+                    let approval = owner
+                        .additional_approvals
+                        .get(read_index)
+                        .ok_or("agent_input")?;
                     read_index += 1;
                     value = read(approval, &request)?.ok_or("agent_verify")?;
                     if value.len() > 16 * 1024 {
