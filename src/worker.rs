@@ -61,7 +61,11 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     for entry in config.owners {
         let snapshot = match &entry.mock_response {
-            Some(path) => Some(crate::agent::prepare_mock_owner(entry.owner.as_os_str(), path.as_os_str(), &config.store)?),
+            Some(path) => Some(crate::agent::prepare_mock_owner(
+                entry.owner.as_os_str(),
+                path.as_os_str(),
+                &config.store,
+            )?),
             None => None,
         };
         let task = if let Some(snapshot) = &snapshot {

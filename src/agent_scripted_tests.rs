@@ -7,7 +7,8 @@ fn scripted_boundary_child() {
         return;
     };
     let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
-    if mode != "restart" {
+    let worker = mode.starts_with("worker_");
+    if mode != "restart" && mode != "worker_restart" {
         let after_verify = mode == "verify_crash";
         let after_reservation = mode == "decision_crash";
         let pause: ObserveHook = Box::new(move |cancelled| {
@@ -32,7 +33,11 @@ fn scripted_boundary_child() {
         }
     }
     let root = PathBuf::from(root);
-    let result = run_owner(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str());
+    let result = if worker {
+        crate::worker::run(root.join("worker.json").as_os_str(), false)
+    } else {
+        run_owner(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str())
+    };
     println!("SCRIPTED_RESULT:{result:?}");
 }
 
@@ -161,10 +166,14 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         }
     }
 
-    for case in ["crash", "cancel", "changed", "verify_crash", "decision_crash"] {
+    for case in ["crash", "cancel", "changed", "verify_crash", "decision_crash", "worker_crash"] {
         let root = std::env::temp_dir().join(format!("r07-boundary-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        if case == "worker_crash" {
+            store.set_task_capacity(1).unwrap();
+            store.enqueue_task("task", "mock/item").unwrap();
+        }
         store.initialize_tool_budget(2).unwrap();
         let expiry = SystemTime::now() + Duration::from_secs(300);
         let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
@@ -179,6 +188,9 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("script.json"), script.to_string()).unwrap();
+        if case == "worker_crash" {
+            std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
+        }
         let spawn = |mode: &str| {
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
@@ -212,7 +224,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
             db.query_row("SELECT steps FROM agent_runtime WHERE task_id='task'", [], |r| r.get::<_, i64>(0)).unwrap()
         };
         assert_eq!(steps(), if matches!(case, "verify_crash" | "decision_crash") { 2 } else { 1 }, "{case}");
-        if matches!(case, "crash" | "verify_crash" | "decision_crash") {
+        if matches!(case, "crash" | "verify_crash" | "decision_crash" | "worker_crash") {
             child.0.kill().unwrap();
         } else {
             if case == "changed" {
@@ -226,7 +238,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         let status = child.0.wait().unwrap();
         reader.join().unwrap();
         let lines: Vec<String> = receive.try_iter().collect();
-        if matches!(case, "crash" | "verify_crash" | "decision_crash") {
+        if matches!(case, "crash" | "verify_crash" | "decision_crash" | "worker_crash") {
             assert!(!status.success());
         } else {
             assert!(status.success(), "{case}: {lines:?}");
@@ -240,9 +252,11 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         assert_eq!(state(), expected, "{case}");
         let expected_steps = if matches!(case, "changed" | "verify_crash" | "decision_crash") { 2 } else { 1 };
         assert_eq!(steps(), expected_steps, "{case}");
-        let restarted = spawn("restart").wait_with_output().unwrap();
+        let restart_mode = if case == "worker_crash" { "worker_restart" } else { "restart" };
+        let expected_result = if case == "worker_crash" { "SCRIPTED_RESULT:Ok(())" } else { "SCRIPTED_RESULT:Err(\"agent_steps\")" };
+        let restarted = spawn(restart_mode).wait_with_output().unwrap();
         assert!(restarted.status.success());
-        assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}: {}", String::from_utf8_lossy(&restarted.stdout));
+        assert!(String::from_utf8_lossy(&restarted.stdout).contains(expected_result), "{case}: {}", String::from_utf8_lossy(&restarted.stdout));
         assert_eq!(state(), expected, "{case}");
         assert_eq!(steps(), expected_steps, "{case}");
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -260,8 +274,8 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
             assert_eq!(closed, 1, "{case}");
             let reconciled = state();
             assert_eq!((reconciled.2, reconciled.3, reconciled.4, reconciled.5), (expected.2, expected.3, expected.4, expected.5), "{case}");
-            let restarted = spawn("restart").wait_with_output().unwrap();
-            assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}");
+            let restarted = spawn(restart_mode).wait_with_output().unwrap();
+            assert!(String::from_utf8_lossy(&restarted.stdout).contains(expected_result), "{case}");
             assert_eq!(state(), reconciled, "{case}");
         }
         std::fs::remove_dir_all(root).unwrap();
