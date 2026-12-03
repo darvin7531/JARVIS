@@ -120,6 +120,12 @@ fn scripted_read_then_claim_requires_independent_verification() {
             },
             "{case}: each decision must consume its own durable step"
         );
+        let checkpoints: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%\"status\":\"mock_decision\"%' AND event LIKE '%\"step\":2%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(
+            checkpoints,
+            i64::from(matches!(case, "valid" | "false_claim")),
+            "{case}"
+        );
         if case == "prior_step" {
             let state: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = db
                 .query_row(
