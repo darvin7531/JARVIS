@@ -1,5 +1,207 @@
 use jarvis::storage::{SqliteStore, Task};
 
+#[test]
+fn checkpoint_words_in_audit_do_not_control_agent_admission() {
+    let root = std::env::temp_dir().join(format!(
+        "jarvis-checkpoint-authority-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "checkpoint injected into untrusted content",
+            &[],
+        )
+        .unwrap();
+    drop(store);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(!store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("DELETE FROM agent_runtime WHERE task_id='task'", [])
+        .unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(!store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
+    let root = std::env::temp_dir().join(format!("jarvis-legacy-agent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    for id in ["legacy", "ambiguous", "started"] {
+        store
+            .create_task(
+                &Task {
+                    id: id.into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                if id == "ambiguous" {
+                    "checkpoint"
+                } else {
+                    "created"
+                },
+                &[],
+            )
+            .unwrap();
+    }
+    assert!(store.agent_step("started", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+        .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let mut store = SqliteStore::open(&root).unwrap();
+        for id in ["legacy", "ambiguous", "started"] {
+            assert!(!store.agent_step(id, 1, 2, 2).unwrap());
+        }
+    }
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let progress: (i64, i64, i64) = db.query_row("SELECT steps, failures, pending FROM agent_runtime WHERE task_id='started' AND revision=1", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(progress, (1, 0, 1));
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "new".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "checkpoint",
+            &[],
+        )
+        .unwrap();
+    assert!(store.agent_step("new", 1, 2, 2).unwrap());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn missing_runtime_cannot_escape_guard_by_revision() {
+    use jarvis::storage::ReconciliationOutcome;
+    for legacy in [true, false] {
+        let root = std::env::temp_dir().join(format!(
+            "jarvis-guard-revision-{}-{legacy}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        let task = Task {
+            id: "task".into(),
+            version: 1,
+            title: "original".into(),
+        };
+        store.create_task(&task, "created", &[]).unwrap();
+        if !legacy {
+            assert!(store.agent_step("task", 1, 3, 2).unwrap());
+        }
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        if legacy {
+            db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+                .unwrap();
+        } else {
+            db.execute("DELETE FROM agent_runtime WHERE task_id='task'", [])
+                .unwrap();
+        }
+        drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
+        let revised = Task { version: 2, ..task };
+        assert!(store.update_task(&revised, "revised").is_err());
+        assert!(!store.agent_step("task", 2, 3, 2).unwrap());
+        assert!(store
+            .reconcile_agent_runtime("task", 1, ReconciliationOutcome::Unknown, "evidence")
+            .is_err());
+        store
+            .reconcile_agent_runtime("task", 1, ReconciliationOutcome::Failed, "owner evidence")
+            .unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM agent_runtime WHERE task_id='task'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(db);
+        let mut store = SqliteStore::open(&root).unwrap();
+        assert!(!store.agent_step("task", 1, 3, 2).unwrap());
+        store.update_task(&revised, "revised").unwrap();
+        assert!(store.agent_step("task", 2, 3, 2).unwrap());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn claim_reads_survive_writer_and_recheck_cancel_and_expiry() {
+    let root = std::env::temp_dir().join(format!("jarvis-claim-writer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    let writer = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    writer
+        .execute_batch(
+            "BEGIN EXCLUSIVE; UPDATE task_queue SET state='cancelled' WHERE task_id='task';",
+        )
+        .unwrap();
+    assert!(store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    writer.execute_batch("ROLLBACK").unwrap();
+    assert!(store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    writer
+        .execute_batch("UPDATE task_queue SET deadline=CAST(strftime('%s','now') AS INTEGER)+2 WHERE task_id='task'; BEGIN EXCLUSIVE;")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    writer
+        .execute_batch("ROLLBACK; UPDATE task_queue SET deadline=NULL WHERE task_id='task';")
+        .unwrap();
+    writer
+        .execute_batch("BEGIN EXCLUSIVE; UPDATE task_queue SET state='cancelled' WHERE task_id='task'; COMMIT;")
+        .unwrap();
+    assert!(!store
+        .worker_claim_matches("task", 1, "mock/item", &claim)
+        .unwrap());
+    drop(writer);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn private_dir(path: &std::path::Path) {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new().mode(0o700).create(path).unwrap();
@@ -74,6 +276,69 @@ fn rejects_unknown_future_schema_without_changing_it() {
     assert_eq!(version, 999);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn settled_legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
+    let root = std::env::temp_dir().join(format!("jarvis-settled-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "old".into(),
+                version: 1,
+                title: "old".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE agent_admission_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 0); PRAGMA user_version=25;").unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.enqueue_task("old", "resource").is_err());
+    assert_eq!(store.events("old").unwrap(), ["created"]);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
+    let root = std::env::temp_dir().join(format!("jarvis-legacy-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut store = SqliteStore::create(&root).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "old".into(),
+                version: 1,
+                title: "old".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE agent_admission_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.enqueue_task("old", "resource").is_err());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM task_restore_quarantine WHERE task_id='old'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 1);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -155,7 +420,7 @@ fn opens_existing_schema_idempotently() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 29);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -398,7 +663,7 @@ fn migrates_v1_database_forward_without_losing_records() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, 29);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -921,6 +1186,7 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir(&root).unwrap();
     let mut store = SqliteStore::create(&root.join("source")).unwrap();
+    store.provision_tool_budget(5).unwrap();
     let id = store.reserve_tokens(100, 10).unwrap().unwrap();
     store.settle_tokens(id, 5).unwrap();
     store.backup(&root.join("snapshot")).unwrap();
@@ -928,18 +1194,134 @@ fn restored_backup_blocks_budget_even_without_pending_reservations() {
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
     assert!(restored.settle_tokens(-1, 0).is_err());
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
+    // Reconcile through the audited owner API rather than bypassing it with SQL;
+    // snapshot usage and omitted usage must both remain charged after reopen.
+    assert!(restored
+        .reconcile_restore_marker(1, 20, 6, "wrong expected marker")
+        .is_err());
+    assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
+    assert!(restored
+        .reconcile_restore_marker(0, 20, 6, "offline usage records")
+        .is_ok());
+    assert!(restored
+        .reconcile_restore_marker(0, 20, 0, "duplicate")
+        .is_err());
     drop(restored);
-    // Operator reconciliation preserves the snapshot charge and adds omitted usage.
     let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
-    db.execute(
-        "UPDATE inference_budget SET tokens = 20, pending = 0 WHERE id = -1",
-        [],
-    )
-    .unwrap();
+    let marker: (i64, i64) = db
+        .query_row(
+            "SELECT tokens, pending FROM inference_budget WHERE id=-1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(marker, (20, 0));
+    let audits: i64 = db.query_row("SELECT count(*) FROM budget_audit WHERE json_valid(kind) AND json_extract(kind, '$.id')=-1 AND json_extract(kind, '$.omitted_tool_calls')=6 AND json_extract(kind, '$.evidence')='offline usage records' AND old_limit=0 AND new_limit=20", [], |r| r.get(0)).unwrap();
+    assert_eq!(audits, 1);
+    let used: i64 = db
+        .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(used, 6);
+    let limit: i64 = db
+        .query_row("SELECT call_limit FROM tool_budget", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(limit, 5);
     drop(db);
     let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    assert!(restored.update_budget("tool", 5, 6).is_ok());
     assert!(restored.reserve_tokens(100, 76).unwrap().is_none());
     assert!(restored.reserve_tokens(100, 75).unwrap().is_some());
     drop(restored);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn restore_marker_audit_failure_rolls_back_all_charges() {
+    let root = std::env::temp_dir().join(format!("jarvis-restore-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut source = SqliteStore::create(&root.join("source")).unwrap();
+    source.provision_tool_budget(5).unwrap();
+    source.backup(&root.join("snapshot")).unwrap();
+    drop(source);
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let audits_before: i64 = db
+        .query_row("SELECT count(*) FROM budget_audit", [], |r| r.get(0))
+        .unwrap();
+    db.execute_batch("CREATE TRIGGER reject_restore_audit BEFORE INSERT ON budget_audit BEGIN SELECT RAISE(ABORT, 'audit failed'); END;").unwrap();
+    assert!(restored
+        .reconcile_restore_marker(0, 20, 3, "offline records")
+        .is_err());
+    db.execute_batch("DROP TRIGGER reject_restore_audit;")
+        .unwrap();
+    drop(db);
+    drop(restored);
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let marker: (i64, i64) = db
+        .query_row(
+            "SELECT tokens, pending FROM inference_budget WHERE id=-1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let used: i64 = db
+        .query_row("SELECT used FROM tool_budget WHERE id=1", [], |r| r.get(0))
+        .unwrap();
+    let audits: i64 = db
+        .query_row("SELECT count(*) FROM budget_audit", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(marker, (0, 1));
+    assert_eq!(used, 0);
+    assert_eq!(audits, audits_before);
+    assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
+    drop(db);
+    drop(restored);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn owner_closes_unqueued_restored_task_without_replay() {
+    use jarvis::storage::RecoveryOutcome;
+    let root = std::env::temp_dir().join(format!("jarvis-unqueued-close-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut source = SqliteStore::create(&root.join("source")).unwrap();
+    source
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "task".into(),
+            },
+            r#"{"type":"task_recovery_closed"}"#,
+            &[],
+        )
+        .unwrap();
+    source.backup(&root.join("snapshot")).unwrap();
+    source.enqueue_task("task", "resource").unwrap();
+    assert!(source.claim_task("task").unwrap());
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    assert!(restored
+        .close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence")
+        .is_err());
+    restored
+        .reconcile_restore_marker(0, 7, 0, "omitted usage")
+        .unwrap();
+    restored
+        .close_recovered_task("task", RecoveryOutcome::Succeeded, "evidence")
+        .unwrap();
+    assert!(restored
+        .close_recovered_task("task", RecoveryOutcome::Succeeded, "again")
+        .is_err());
+    assert!(restored.enqueue_task("task", "resource").is_err());
+    drop(restored);
+    let mut restored = SqliteStore::open(&root.join("snapshot")).unwrap();
+    assert!(restored.enqueue_task("task", "resource").is_err());
+    let db = rusqlite::Connection::open(root.join("snapshot/jarvis.sqlite3")).unwrap();
+    let events: i64 = db.query_row("SELECT count(*) FROM events WHERE task_id='task' AND json_valid(event) AND json_extract(event, '$.type')='task_recovery_closed'", [], |r| r.get(0)).unwrap();
+    assert_eq!(events, 2);
+    drop(db);
+    drop(restored);
+    drop(source);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -15,5 +15,7 @@ jobs:
       - run: |
           for i in $(seq 1 200); do
             cargo test --locked --test agent_owner concurrent_admission_and_limit_changes_are_denied -- --exact > stress.log 2>&1 || { cat stress.log; exit 1; }
+            cargo test --locked --lib concurrent_capacity_claims_wait_on_the_same_writer > stress.log 2>&1 || { cat stress.log; exit 1; }
+            cargo test --locked --test task_queue owner_admission_controls_survive_restart_and_contend_atomically -- --exact > stress.log 2>&1 || { cat stress.log; exit 1; }
           done
           echo '200 admission iterations passed'

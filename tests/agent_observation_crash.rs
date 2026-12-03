@@ -93,7 +93,7 @@ fn killed_observation_blocks_concurrent_and_restart_until_reconciliation() {
         .reconcile_agent_runtime(
             "task",
             1,
-            ReconciliationOutcome::Unknown,
+            ReconciliationOutcome::Failed,
             "operator investigated crash",
         )
         .unwrap();

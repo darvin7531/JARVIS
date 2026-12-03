@@ -1,7 +1,9 @@
 mod agent;
 mod chat;
+mod daemon;
 #[allow(dead_code)]
 mod provider;
+mod worker;
 
 use jarvis::{Event, Lifecycle};
 use serde::Deserialize;
@@ -68,9 +70,240 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "workspace") {
+        args.next();
+        if args.next().is_none_or(|a| a != "create")
+            || args.next().is_none_or(|a| a != "--workspace")
+        {
+            return Err(Error::InvalidArguments);
+        }
+        let workspace = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--tool-limit") {
+            return Err(Error::InvalidArguments);
+        }
+        let limit = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<i64>().ok())
+            .filter(|v| *v >= 0)
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_some() {
+            return Err(Error::InvalidArguments);
+        }
+        let mut store = jarvis::storage::SqliteStore::create(std::path::Path::new(&workspace))
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        store
+            .provision_tool_budget(limit as u64)
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        return Ok(());
+    }
+    if args.peek().is_some_and(|arg| arg == "scheduling") {
+        args.next();
+        if args.next().is_none_or(|a| a != "--workspace") {
+            return Err(Error::InvalidArguments);
+        }
+        let workspace = args.next().ok_or(Error::InvalidArguments)?;
+        let mode = args.next().ok_or(Error::InvalidArguments)?;
+        let remaining: Vec<_> = args.collect();
+        if remaining.last().is_none_or(|a| a != "--workers-stopped") {
+            return Err(Error::InvalidArguments);
+        }
+        let values = &remaining[..remaining.len() - 1];
+        let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        let parse = |v: &std::ffi::OsString| v.to_str().and_then(|s| s.parse::<i64>().ok());
+        match (mode.to_str(), values) {
+            (Some("capacity"), [capacity]) => store
+                .set_task_capacity(parse(capacity).ok_or(Error::InvalidArguments)?)
+                .map_err(|_| Error::Chat("scheduling_denied"))?,
+            (Some("policy"), [task, deadline, foreground, retries]) => {
+                let deadline = if deadline == "none" {
+                    None
+                } else {
+                    Some(parse(deadline).ok_or(Error::InvalidArguments)?)
+                };
+                let foreground = match foreground.to_str() {
+                    Some("true") => true,
+                    Some("false") => false,
+                    _ => return Err(Error::InvalidArguments),
+                };
+                store
+                    .set_task_policy(
+                        task.to_str().ok_or(Error::InvalidArguments)?,
+                        deadline,
+                        foreground,
+                        parse(retries).ok_or(Error::InvalidArguments)?,
+                    )
+                    .map_err(|_| Error::Chat("scheduling_denied"))?;
+            }
+            (Some("recover"), [task]) => {
+                if !store
+                    .recover_task(task.to_str().ok_or(Error::InvalidArguments)?)
+                    .map_err(|_| Error::Chat("scheduling_denied"))?
+                {
+                    return Err(Error::Chat("scheduling_denied"));
+                }
+            }
+            _ => return Err(Error::InvalidArguments),
+        }
+        return Ok(());
+    }
+    if args.peek().is_some_and(|arg| arg == "budget") {
+        args.next();
+        let mode = args.next().ok_or(Error::InvalidArguments)?;
+        if mode == "inspect" || mode == "reconcile" || mode == "reconcile-restore" {
+            if args.next().is_none_or(|a| a != "--workspace") {
+                return Err(Error::InvalidArguments);
+            }
+            let workspace = args.next().ok_or(Error::InvalidArguments)?;
+            if mode == "inspect" {
+                if args.next().is_some() {
+                    return Err(Error::InvalidArguments);
+                }
+                let store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+                    .map_err(|_| Error::Chat("storage_failed"))?;
+                let pending = store
+                    .pending_inference()
+                    .map_err(|_| Error::Chat("storage_failed"))?;
+                writeln!(
+                    io::stdout(),
+                    "{}",
+                    serde_json::to_string(&pending).map_err(|_| Error::OutputFailed)?
+                )
+                .map_err(|_| Error::OutputFailed)?;
+                return Ok(());
+            }
+            if args.next().is_none_or(|a| a != "--id") {
+                return Err(Error::InvalidArguments);
+            }
+            let id = args
+                .next()
+                .and_then(|a| a.to_str()?.parse::<i64>().ok())
+                .ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--expected") {
+                return Err(Error::InvalidArguments);
+            }
+            let expected = args
+                .next()
+                .and_then(|a| a.to_str()?.parse::<u64>().ok())
+                .ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--charge") {
+                return Err(Error::InvalidArguments);
+            }
+            let charge = args
+                .next()
+                .and_then(|a| a.to_str()?.parse::<u64>().ok())
+                .ok_or(Error::InvalidArguments)?;
+            let omitted_tool_calls = if mode == "reconcile-restore" {
+                if args.next().is_none_or(|a| a != "--omitted-tool-calls") {
+                    return Err(Error::InvalidArguments);
+                }
+                args.next()
+                    .and_then(|a| a.to_str()?.parse::<u64>().ok())
+                    .ok_or(Error::InvalidArguments)?
+            } else {
+                0
+            };
+            if args.next().is_none_or(|a| a != "--evidence") {
+                return Err(Error::InvalidArguments);
+            }
+            let evidence = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|a| a != "--workers-stopped") || args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+                .map_err(|_| Error::Chat("storage_failed"))?;
+            let evidence = evidence.to_str().ok_or(Error::InvalidArguments)?;
+            if mode == "reconcile-restore" {
+                if id != -1 {
+                    return Err(Error::InvalidArguments);
+                }
+                store.reconcile_restore_marker(expected, charge, omitted_tool_calls, evidence)
+            } else {
+                store.reconcile_inference(id, expected, charge, evidence)
+            }
+            .map_err(|_| Error::Chat("reconciliation_failed"))?;
+            return Ok(());
+        }
+        if mode != "update" || args.next().is_none_or(|a| a != "--workspace") {
+            return Err(Error::InvalidArguments);
+        }
+        let workspace = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--kind") {
+            return Err(Error::InvalidArguments);
+        }
+        let kind = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--expected") {
+            return Err(Error::InvalidArguments);
+        }
+        let expected = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<u64>().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--new") {
+            return Err(Error::InvalidArguments);
+        }
+        let new = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<u64>().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--workers-stopped") || args.next().is_some() {
+            return Err(Error::InvalidArguments);
+        }
+        let mut store = jarvis::storage::SqliteStore::open(std::path::Path::new(&workspace))
+            .map_err(|_| Error::Chat("storage_failed"))?;
+        store
+            .update_budget(kind.to_str().ok_or(Error::InvalidArguments)?, expected, new)
+            .map_err(|_| Error::Chat("budget_update_failed"))?;
+        return Ok(());
+    }
+    if args
+        .peek()
+        .is_some_and(|arg| arg == "daemon" || arg == "client")
+    {
+        return daemon::run(args.collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "worker") {
+        args.next();
+        if args.next().is_none_or(|a| a != "--once") || args.next().is_none_or(|a| a != "--config")
+        {
+            return Err(Error::InvalidArguments);
+        }
+        let path = args.next().ok_or(Error::InvalidArguments)?;
+        let supervised = match args.next() {
+            None => false,
+            Some(arg) if arg == "--supervised" && args.next().is_none() => true,
+            _ => return Err(Error::InvalidArguments),
+        };
+        return worker::run(&path, supervised).map_err(Error::Chat);
+    }
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
+        if mode == "proposal" {
+            if args.next().is_none_or(|arg| arg != "--socket") {
+                return Err(Error::InvalidArguments);
+            }
+            let socket = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|arg| arg != "--id") {
+                return Err(Error::InvalidArguments);
+            }
+            let id = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::decide_proposal(&socket, id.to_str().ok_or(Error::InvalidArguments)?)
+                .map_err(Error::Chat);
+        }
+        if mode == "reconcile" {
+            if args.next().is_none_or(|arg| arg != "--input") {
+                return Err(Error::InvalidArguments);
+            }
+            let input = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::recover(&input).map_err(Error::Chat);
+        }
         if mode == "approve" {
             if args.next().is_none_or(|arg| arg != "--input") {
                 return Err(Error::InvalidArguments);

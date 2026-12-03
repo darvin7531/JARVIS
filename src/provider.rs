@@ -1,6 +1,7 @@
 //! Streaming local Ollama provider. Prompts and server errors are never logged.
 use std::{
     io::{Read, Write},
+    os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -145,8 +146,22 @@ impl Ollama {
         }
         let payload = serde_json::to_vec(&payload).map_err(|_| Error::InvalidRequest)?;
         check_deadline(r, cancelled)?;
+        let parent = std::process::id();
+        let mut command = Command::new("curl");
+        // PR_SET_PDEATHSIG is not inherited across fork; bind curl to its worker.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != parent as libc::pid_t {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
         let mut child = ChildGuard(
-            Command::new("curl")
+            command
                 .args([
                     "--disable",
                     "--silent",
@@ -315,7 +330,14 @@ impl Ollama {
                 Ok(Err(())) => break Err(Error::Transport),
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    let status = child.0.wait().map_err(|_| Error::Transport)?;
+                    let status = loop {
+                        check_deadline(r, cancelled)?;
+                        if let Some(status) = child.0.try_wait().map_err(|_| Error::Transport)? {
+                            break status;
+                        }
+                        thread::sleep(Duration::from_millis(25));
+                    };
+                    check_deadline(r, cancelled)?;
                     break if !status.success() {
                         Err(Error::Transport)
                     } else if !line.is_empty() {

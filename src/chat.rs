@@ -268,6 +268,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
         &cancelled,
         started,
         None,
+        None,
+        None,
         &mut false,
         false,
         &mut |text| {
@@ -296,6 +298,7 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn agent_inference(
     config: &Config,
     prompt: &str,
@@ -303,7 +306,27 @@ pub fn agent_inference(
     class: DataClass,
     cancelled: &Arc<AtomicBool>,
     expires: SystemTime,
+    task: (&str, i64),
+    owner_store: &std::path::Path,
+    claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<String, (&'static str, bool)> {
+    let workspace = &config
+        .budget
+        .as_ref()
+        .ok_or(("invalid_config", false))?
+        .workspace;
+    let same_store = std::fs::canonicalize(workspace)
+        .map_err(|_| ("budget_storage_failed", false))?
+        == std::fs::canonicalize(owner_store).map_err(|_| ("agent_storage", false))?;
+    if !same_store
+        && (claim.is_some()
+            || !jarvis::storage::SqliteStore::open(owner_store)
+                .map_err(|_| ("agent_storage", false))?
+                .inference_claim_authorized(task.0, task.1, None)
+                .map_err(|_| ("agent_storage", false))?)
+    {
+        return Err(("invalid_config", false));
+    }
     // T0 is reserved for the exact standalone ping, not agent prompts.
     let tier = match jarvis::inference::classify(objective) {
         Tier::T0 => Tier::T1,
@@ -321,6 +344,8 @@ pub fn agent_inference(
         cancelled,
         Instant::now(),
         Some(expires),
+        Some(task),
+        claim,
         &mut dispatched,
         true,
         &mut |chunk| {
@@ -343,6 +368,8 @@ fn configured_inference(
     cancelled: &Arc<AtomicBool>,
     started: Instant,
     expires: Option<SystemTime>,
+    task: Option<(&str, i64)>,
+    claim: Option<&jarvis::storage::WorkerClaim>,
     dispatched: &mut bool,
     json: bool,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
@@ -441,11 +468,18 @@ fn configured_inference(
         let mut store = jarvis::storage::SqliteStore::open(&budget.workspace)
             .map_err(|_| "budget_storage_failed")?;
         let id = store
-            .reserve_tokens(budget.limit_tokens, amount)
+            .reserve_tokens_with_claim(budget.limit_tokens, amount, task, claim)
             .map_err(|_| "budget_storage_failed")?
             .ok_or("budget_exceeded")?;
         (store, id)
     };
+    #[cfg(test)]
+    INFERENCE_RESERVED.with(|hook| {
+        if let Some(barrier) = hook.borrow().as_ref() {
+            barrier.wait();
+            barrier.wait();
+        }
+    });
     // Admission can block. Never hand a stale timeout or a cancelled request to curl.
     let remaining = timeout
         .checked_sub(started.elapsed())
@@ -472,6 +506,19 @@ fn configured_inference(
         deadline,
     };
     let mut failure = None;
+    if let Some((task, revision)) = task {
+        if !reservation
+            .0
+            .inference_claim_authorized(task, revision, claim)
+            .map_err(|_| "budget_storage_failed")?
+        {
+            reservation
+                .0
+                .settle_tokens(reservation.1, 0)
+                .map_err(|_| "budget_storage_failed")?;
+            return Err("agent_steps");
+        }
+    }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
     let proposal_schema = serde_json::json!({"oneOf":[
@@ -575,4 +622,253 @@ fn write_output(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+    static INFERENCE_RESERVED: std::cell::RefCell<Option<Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+mod claim_inference_regression {
+    use super::*;
+    use jarvis::storage::{SqliteStore, Task};
+    use std::sync::Barrier;
+
+    #[test]
+    fn cancelled_claim_must_not_dispatch_inference() {
+        let root = std::env::temp_dir().join(format!("claim-inference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":root,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            assert!(store
+                .agent_step_with_claim("task", 1, 2, 2, Some(&claim))
+                .unwrap());
+            worker_barrier.wait();
+            worker_barrier.wait();
+            agent_inference(
+                &config,
+                "hello",
+                "hello",
+                DataClass::Public,
+                &Arc::new(AtomicBool::new(false)),
+                SystemTime::now() + Duration::from_secs(60),
+                ("task", 1),
+                &config.budget.as_ref().unwrap().workspace,
+                Some(&claim),
+            )
+        });
+        barrier.wait();
+        SqliteStore::open(&root)
+            .unwrap()
+            .queue_cancel("task", 1)
+            .unwrap();
+        barrier.wait();
+        let result = worker.join().unwrap();
+        let accepted = listener.accept().is_ok();
+        let _ = std::fs::remove_dir_all(root);
+        assert!(
+            !accepted,
+            "cancelled claim reached the provider: {result:?}"
+        );
+    }
+
+    #[test]
+    fn unqueued_agent_can_use_separate_budget_store() {
+        let root = std::env::temp_dir().join(format!("separate-inference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let owner = root.join("owner");
+        let budget = root.join("budget");
+        let mut store = SqliteStore::create(&owner).unwrap();
+        SqliteStore::create(&budget).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        assert!(store.agent_step_with_claim("task", 1, 2, 2, None).unwrap());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":budget,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+        let result = agent_inference(
+            &config,
+            "hello",
+            "hello",
+            DataClass::Public,
+            &Arc::new(AtomicBool::new(false)),
+            SystemTime::now() + Duration::from_secs(60),
+            ("task", 1),
+            &owner,
+            None,
+        );
+        assert!(
+            result.is_err_and(|(_, dispatched)| dispatched),
+            "separate-store inference was not dispatched"
+        );
+        assert!(listener.accept().is_ok());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queued_agent_rejects_separate_budget_store_with_or_without_claim() {
+        let root = std::env::temp_dir().join(format!("separate-queued-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let owner = root.join("owner");
+        let budget = root.join("budget");
+        let mut store = SqliteStore::create(&owner).unwrap();
+        SqliteStore::create(&budget).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        let claim = store.claim_task_identity("task").unwrap().unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":budget,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+        for claim in [None, Some(&claim)] {
+            let result = agent_inference(
+                &config,
+                "hello",
+                "hello",
+                DataClass::Public,
+                &Arc::new(AtomicBool::new(false)),
+                SystemTime::now() + Duration::from_secs(60),
+                ("task", 1),
+                &owner,
+                claim,
+            );
+            assert_eq!(result, Err(("invalid_config", false)));
+            assert!(listener.accept().is_err());
+        }
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queued_work_without_claim_cannot_reserve() {
+        let root = std::env::temp_dir().join(format!("unclaimed-inference-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut store = SqliteStore::create(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "x".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        assert!(store
+            .reserve_tokens_for_task(100, 10, Some(("task", 1)))
+            .is_err());
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalidated_claim_after_reservation_never_dispatches() {
+        for case in ["cancel", "expiry", "generation"] {
+            let root =
+                std::env::temp_dir().join(format!("claim-reserved-{}-{case}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            let mut store = SqliteStore::create(&root).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 1,
+                        title: "x".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.enqueue_task("task", "mock/item").unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":5},"budget":{"workspace":root,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
+            let barrier = Arc::new(Barrier::new(2));
+            let worker_barrier = barrier.clone();
+            let worker = std::thread::spawn(move || {
+                INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+                agent_inference(
+                    &config,
+                    "hello",
+                    "hello",
+                    DataClass::Public,
+                    &Arc::new(AtomicBool::new(false)),
+                    SystemTime::now() + Duration::from_secs(60),
+                    ("task", 1),
+                    &config.budget.as_ref().unwrap().workspace,
+                    Some(&claim),
+                )
+            });
+            barrier.wait();
+            if case == "cancel" {
+                store.queue_cancel("task", 1).unwrap();
+            } else {
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                db.execute(if case == "expiry" { "UPDATE task_queue SET deadline=0 WHERE task_id='task'" } else { "UPDATE task_queue SET claim_generation=claim_generation+1 WHERE task_id='task'" }, []).unwrap();
+            }
+            barrier.wait();
+            let result = worker.join().unwrap();
+            assert!(
+                result.is_err() && listener.accept().is_err(),
+                "{case}: {result:?}"
+            );
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let pending: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM inference_budget WHERE pending=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pending, 0);
+            drop(db);
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
 }

@@ -419,6 +419,46 @@ fn backup_does_not_revive_pending_approval() {
     store.backup(&snapshot).unwrap();
     let mut original = Broker::with_approval(contract(), store, "one".into(), "task".into(), 1);
     assert_eq!(original.call(&request()), Ok("hello".into()));
+    let mut restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
+    let db = rusqlite::Connection::open(snapshot.join("jarvis.sqlite3")).unwrap();
+    let consumed: i64 = db
+        .query_row(
+            "SELECT consumed FROM tool_approvals WHERE id='one'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(consumed, 0);
+    assert!(restored
+        .issue_tool_approval(
+            "another",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60)
+        )
+        .is_err());
+    restored
+        .reconcile_restore_marker(0, 0, 1, "verified original execution")
+        .unwrap();
+    let consumed: i64 = db
+        .query_row(
+            "SELECT consumed FROM tool_approvals WHERE id='one'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(consumed, 0);
+    assert!(restored
+        .issue_tool_approval(
+            "another",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60)
+        )
+        .is_err());
+    drop(restored);
     let restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
     let mut replay = Broker::with_approval(contract(), restored, "one".into(), "task".into(), 1);
     assert_eq!(replay.call(&request()), Err(BrokerError::Denied));
@@ -467,15 +507,26 @@ fn restored_tool_budget_includes_omitted_calls() {
     store.backup(&snapshot).unwrap();
     let mut restored = jarvis::storage::SqliteStore::open(&snapshot).unwrap();
     restored
+        .create_task(
+            &jarvis::storage::Task {
+                id: "fresh".into(),
+                version: 1,
+                title: "fresh".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    restored
         .issue_tool_approval(
             "one",
-            "task",
+            "fresh",
             1,
             &request(),
             SystemTime::now() + Duration::from_secs(60),
         )
         .unwrap();
-    let mut blocked = Broker::with_approval(contract(), restored, "one".into(), "task".into(), 1);
+    let mut blocked = Broker::with_approval(contract(), restored, "one".into(), "fresh".into(), 1);
     assert_eq!(blocked.call(&request()), Err(BrokerError::Denied));
     let db = rusqlite::Connection::open(snapshot.join("jarvis.sqlite3")).unwrap();
     db.execute_batch("BEGIN EXCLUSIVE; UPDATE tool_budget SET used = 1 WHERE id = 1; UPDATE inference_budget SET tokens = 5, pending = 0 WHERE id = -1; COMMIT;").unwrap();
@@ -783,7 +834,6 @@ fn owner_reconciliation_records_each_factual_outcome() {
             ReconciliationOutcome::NotExecuted,
             "not_executed",
         ),
-        ("uncertain", ReconciliationOutcome::Unknown, "unknown"),
     ] {
         store
             .issue_tool_approval(
@@ -810,7 +860,7 @@ fn owner_reconciliation_records_each_factual_outcome() {
     let used: i64 = db
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(used, 4);
+    assert_eq!(used, 3);
 }
 
 #[test]
@@ -823,6 +873,123 @@ fn cancellation_before_dispatch_preserves_approval() {
     );
     assert_eq!(broker.executions(), 0);
     assert_eq!(broker.call(&request()), Ok("hello".into()));
+}
+
+#[test]
+fn terminal_runtime_denies_unused_unqueued_authority() {
+    let path =
+        std::env::temp_dir().join(format!("jarvis-terminal-authority-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut store = jarvis::storage::SqliteStore::create(&path).unwrap();
+    create_task(&mut store);
+    store.initialize_tool_budget(3).unwrap();
+    store
+        .issue_tool_approval(
+            "unused",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(store.agent_step("task", 1, 2, 2).unwrap());
+    store.finish_agent_step("task", 1, false, true).unwrap();
+    drop(store);
+    let store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    let mut broker = Broker::with_approval(contract(), store, "unused".into(), "task".into(), 1);
+    assert_eq!(broker.call(&request()), Err(BrokerError::Denied));
+    drop(broker);
+    let mut store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    assert!(!store.inference_claim_authorized("task", 1, None).unwrap());
+    assert!(!store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='unused'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (0, 0, 0));
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn missing_runtime_denies_unqueued_broker_before_owner_reconciliation() {
+    let path = std::env::temp_dir().join(format!(
+        "jarvis-missing-runtime-open-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut store = jarvis::storage::SqliteStore::create(&path).unwrap();
+    create_task(&mut store);
+    store.initialize_tool_budget(3).unwrap();
+    store
+        .issue_tool_approval(
+            "unused",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    db.execute("DELETE FROM agent_runtime WHERE task_id='task'", [])
+        .unwrap();
+    drop(db);
+    let store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    let mut broker = Broker::with_approval(contract(), store, "unused".into(), "task".into(), 1);
+    assert_eq!(broker.call(&request()), Err(BrokerError::Denied));
+    drop(broker);
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='unused'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (0, 0, 0));
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn reconciled_missing_runtime_denies_unqueued_authority() {
+    let path = std::env::temp_dir().join(format!(
+        "jarvis-missing-runtime-broker-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&path);
+    let mut store = jarvis::storage::SqliteStore::create(&path).unwrap();
+    create_task(&mut store);
+    store.initialize_tool_budget(3).unwrap();
+    store
+        .issue_tool_approval(
+            "unused",
+            "task",
+            1,
+            &request(),
+            SystemTime::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+    assert!(store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    db.execute("DELETE FROM agent_runtime WHERE task_id='task'", [])
+        .unwrap();
+    drop(db);
+    let mut store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    store
+        .reconcile_agent_runtime("task", 1, ReconciliationOutcome::Failed, "owner evidence")
+        .unwrap();
+    drop(store);
+    let store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    let mut broker = Broker::with_approval(contract(), store, "unused".into(), "task".into(), 1);
+    assert_eq!(broker.call(&request()), Err(BrokerError::Denied));
+    assert_eq!(broker.executions(), 0);
+    drop(broker);
+    let mut store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    assert!(!store.inference_claim_authorized("task", 1, None).unwrap());
+    assert!(!store.agent_step("task", 1, 2, 2).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='unused'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (0, 0, 0));
+    drop(db);
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

@@ -118,12 +118,47 @@ pub(crate) fn valid_action(tool: &str, action: &str) -> bool {
     )
 }
 
+pub fn validate_request(
+    contract: &TaskContract,
+    request: &ToolRequest,
+) -> Result<RegisteredTool, BrokerError> {
+    let tool = validate_tool(&request.tool, &request.arguments)?;
+    if request.resource.is_empty() || request.resource.len() > 128 {
+        return Err(BrokerError::InvalidResource);
+    }
+    if SystemTime::now() >= contract.expires_at
+        || !contract.scopes.contains(&if request.tool == "write" {
+            Scope::Write
+        } else {
+            Scope::Read
+        })
+        || request.tool != contract.tool
+        || !valid_action(&request.tool, &request.action)
+        || request.action != contract.action
+        || request.resource != contract.resource
+        || contract.denied_resources.contains(&request.resource)
+        || request.data_class != contract.data_class
+    {
+        return Err(BrokerError::Denied);
+    }
+    let text = match &tool {
+        RegisteredTool::Inert { text }
+        | RegisteredTool::Read { text }
+        | RegisteredTool::Write { text } => text,
+    };
+    if text != &contract.permitted_text {
+        return Err(BrokerError::Denied);
+    }
+    Ok(tool)
+}
+
 // The owner must keep broker construction outside the untrusted request path.
 // This in-process boundary does not authenticate callers or isolate processes.
 pub struct Broker {
     contract: TaskContract,
     approval: Option<(crate::storage::SqliteStore, String, String, i64)>,
     executions: usize,
+    claim: Option<crate::storage::WorkerClaim>,
 }
 
 impl Broker {
@@ -132,6 +167,7 @@ impl Broker {
             contract,
             approval: None,
             executions: 0,
+            claim: None,
         }
     }
 
@@ -147,7 +183,13 @@ impl Broker {
             contract,
             approval: Some((store, id, task, revision)),
             executions: 0,
+            claim: None,
         }
+    }
+
+    pub fn with_claim(mut self, claim: crate::storage::WorkerClaim) -> Self {
+        self.claim = Some(claim);
+        self
     }
 
     pub fn executions(&self) -> usize {
@@ -188,34 +230,8 @@ impl Broker {
         if cancelled.load(Ordering::Relaxed) {
             return Err(BrokerError::Cancelled);
         }
-        let tool = validate_tool(&request.tool, &request.arguments)?;
-        if request.resource.is_empty() || request.resource.len() > 128 {
-            return Err(BrokerError::InvalidResource);
-        }
+        let tool = validate_request(&self.contract, request)?;
         let contract = &self.contract;
-        if SystemTime::now() >= contract.expires_at
-            || !contract.scopes.contains(&if request.tool == "write" {
-                Scope::Write
-            } else {
-                Scope::Read
-            })
-            || request.tool != contract.tool
-            || !valid_action(&request.tool, &request.action)
-            || request.action != contract.action
-            || request.resource != contract.resource
-            || contract.denied_resources.contains(&request.resource)
-            || request.data_class != contract.data_class
-        {
-            return Err(BrokerError::Denied);
-        }
-        let text = match &tool {
-            RegisteredTool::Inert { text }
-            | RegisteredTool::Read { text }
-            | RegisteredTool::Write { text } => text,
-        };
-        if text != &contract.permitted_text {
-            return Err(BrokerError::Denied);
-        }
         let (store, id, task, revision) = self.approval.as_mut().ok_or(BrokerError::Denied)?;
         match store.consume_tool_approval(
             id,
@@ -223,6 +239,7 @@ impl Broker {
             *revision,
             request,
             contract.expires_at,
+            self.claim.as_ref(),
             cancelled,
         ) {
             Ok(Some(true)) => {}
@@ -232,9 +249,14 @@ impl Broker {
             }
             _ => return Err(BrokerError::Denied),
         }
+        #[cfg(test)]
+        tests::pause_after_intent();
         // A consumed approval remains pending on a failed freshness check; the
         // owner must reconcile the durable intent before any further call.
         if !store.tool_approval_is_fresh(id).unwrap_or(false)
+            || !store
+                .dispatch_claim_authorized(task, *revision, self.claim.as_ref())
+                .unwrap_or(false)
             || SystemTime::now() >= contract.expires_at
             || cancelled.load(Ordering::Relaxed)
         {
@@ -270,6 +292,94 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::process::{Command, Stdio};
     use std::time::Duration;
+
+    thread_local! {
+        static AFTER_INTENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    pub(super) fn pause_after_intent() {
+        AFTER_INTENT.with(|hook| {
+            if let Some(barrier) = hook.borrow().as_ref() {
+                barrier.wait();
+                barrier.wait();
+            }
+        });
+    }
+
+    #[test]
+    fn cancellation_or_expiry_after_intent_quarantines_without_dispatch() {
+        for cancel in [true, false] {
+            let path = std::env::temp_dir().join(format!(
+                "jarvis-queue-intent-{}-{cancel}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&path);
+            let mut store = SqliteStore::create(&path).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.initialize_tool_budget(2).unwrap();
+            store.enqueue_task("task", "mock/item").unwrap();
+            store
+                .issue_tool_approval(
+                    "one",
+                    "task",
+                    1,
+                    &request(),
+                    SystemTime::now() + Duration::from_secs(600),
+                )
+                .unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
+            drop(store);
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let worker_barrier = barrier.clone();
+            let worker_path = path.clone();
+            let worker = std::thread::spawn(move || {
+                AFTER_INTENT.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+                let store = SqliteStore::open(&worker_path).unwrap();
+                let mut broker =
+                    Broker::with_approval(contract(), store, "one".into(), "task".into(), 1)
+                        .with_claim(claim);
+                let result = broker.call(&request());
+                (result, broker.executions())
+            });
+            barrier.wait();
+            if cancel {
+                SqliteStore::open(&path)
+                    .unwrap()
+                    .queue_cancel("task", 1)
+                    .unwrap();
+            } else {
+                let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+                db.execute("UPDATE task_queue SET deadline=1 WHERE task_id='task'", [])
+                    .unwrap();
+            }
+            barrier.wait();
+            assert_eq!(
+                worker.join().unwrap(),
+                (Err(BrokerError::ReconciliationRequired), 0)
+            );
+            let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM mock_state), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT count(*) FROM task_resource_locks WHERE task_id='task')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            assert_eq!(state, (0, 1, 1, 1));
+            drop(db);
+            let mut store = SqliteStore::open(&path).unwrap();
+            assert!(!store.recover_task("task").unwrap());
+            assert!(store
+                .close_recovered_task("task", crate::storage::RecoveryOutcome::Failed, "checked")
+                .is_err());
+            drop(store);
+            std::fs::remove_dir_all(path).unwrap();
+        }
+    }
 
     pub(super) fn pause_after_write(cancelled: &std::sync::atomic::AtomicBool) {
         if std::env::var_os("JARVIS_CRASH_CHILD").is_some()
@@ -389,9 +499,11 @@ mod tests {
     fn killed_after_write_requires_owner_reconciliation() {
         let path = std::env::temp_dir().join(format!("jarvis-killed-write-{}", std::process::id()));
         if let Some(child_path) = std::env::var_os("JARVIS_CRASH_CHILD") {
-            let store = SqliteStore::open(std::path::Path::new(&child_path)).unwrap();
+            let mut store = SqliteStore::open(std::path::Path::new(&child_path)).unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
             let mut broker =
-                Broker::with_approval(contract(), store, "one".into(), "task".into(), 1);
+                Broker::with_approval(contract(), store, "one".into(), "task".into(), 1)
+                    .with_claim(claim);
             let _ = broker.call(&request());
             panic!("child was not killed at the post-write boundary");
         }
@@ -408,6 +520,38 @@ mod tests {
             )
             .unwrap();
         store.initialize_tool_budget(2).unwrap();
+        store.set_task_capacity(3).unwrap();
+        for (id, resource) in [("retry", "mock/retry"), ("close", "mock/close")] {
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: id.into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.enqueue_task(id, resource).unwrap();
+            assert!(store.claim_task(id).unwrap());
+        }
+        store.enqueue_task("task", "mock/item").unwrap();
+        assert!(store.claim_task("task").unwrap());
+        store
+            .create_task(
+                &Task {
+                    id: "other".into(),
+                    version: 1,
+                    title: "other".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("other", "mock/item").unwrap();
+        assert!(!store.claim_task("other").unwrap());
+        assert!(store.recover_task("task").unwrap());
         for id in ["one", "two"] {
             store
                 .issue_tool_approval(
@@ -465,9 +609,69 @@ mod tests {
         drop(broker);
         assert_eq!(snapshot(), ("written".into(), 1, 0, 1, 1, 0));
         let mut store = SqliteStore::open(&path).unwrap();
+        assert!(!store.recover_task("task").unwrap());
+        assert!(!store.claim_task("other").unwrap());
+        let original: String = db
+            .query_row(
+                "SELECT request FROM tool_approvals WHERE id='one'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute("UPDATE tool_approvals SET request='{}' WHERE id='one'", [])
+            .unwrap();
+        assert!(!store.recover_task("retry").unwrap());
+        assert!(store
+            .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
+            .is_err());
+        db.execute(
+            "UPDATE tool_approvals SET request=?1, task_id='legacy' WHERE id='one'",
+            [&original],
+        )
+        .unwrap();
+        assert!(!store.recover_task("retry").unwrap());
+        assert!(store
+            .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
+            .is_err());
+        db.execute(
+            "UPDATE tool_approvals SET task_id='task' WHERE id='one'",
+            [],
+        )
+        .unwrap();
+        assert!(store.recover_task("retry").unwrap());
+        store
+            .close_recovered_task("close", crate::storage::RecoveryOutcome::Failed, "checked")
+            .unwrap();
+        assert!(store
+            .close_recovered_task(
+                "task",
+                crate::storage::RecoveryOutcome::Succeeded,
+                "observed write"
+            )
+            .is_err());
+        let holder: String = db
+            .query_row(
+                "SELECT task_id FROM task_resource_locks WHERE resource='mock/item'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(holder, "task");
         store
             .reconcile_tool_execution("one", ReconciliationOutcome::Succeeded)
             .unwrap();
+        assert!(!store.recover_task("task").unwrap());
+        assert!(store
+            .close_recovered_task("task", crate::storage::RecoveryOutcome::Unknown, "")
+            .is_err());
+        store
+            .close_recovered_task(
+                "task",
+                crate::storage::RecoveryOutcome::Succeeded,
+                "observed write",
+            )
+            .unwrap();
+        assert!(store.enqueue_task("task", "mock/item").is_err());
         assert!(store
             .reconcile_tool_execution("one", ReconciliationOutcome::Succeeded)
             .is_err());
@@ -481,6 +685,9 @@ mod tests {
         assert_eq!(broker.executions(), 0);
         drop(broker);
         assert_eq!(snapshot(), ("written".into(), 1, 0, 1, 0, 0));
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert!(store.claim_task("other").unwrap());
+        drop(store);
         drop(db);
         std::fs::remove_dir_all(path).unwrap();
     }
