@@ -29,6 +29,11 @@ pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
     serde_json::from_slice(&data).map_err(|_| "invalid_config")
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_CLAIM: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     use std::os::fd::FromRawFd;
     let report = if supervised {
@@ -56,6 +61,12 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
                 report.send(&message).map_err(|_| "worker_failed")?;
             }
             drop(store);
+            #[cfg(test)]
+            AFTER_CLAIM.with(|hook| {
+                if let Some(hook) = hook.borrow_mut().take() {
+                    hook();
+                }
+            });
             // The runtime owns the opaque claim; failed/uncertain work is never replayed.
             return crate::agent::run_configured_with_claim(
                 entry.owner.as_os_str(),

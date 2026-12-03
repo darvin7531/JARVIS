@@ -27,6 +27,37 @@ fn worker_accepts_explicit_owner_configuration_when_queue_is_empty() {
 }
 
 #[test]
+fn worker_runs_explicit_mock_observation() {
+    use jarvis::storage::Task;
+    use jarvis::tool_policy::{DataClass, ToolRequest};
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let root = std::env::temp_dir().join(format!("jarvis-worker-mock-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+    drop(db);
+    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2});
+    let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
+    std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+    std::fs::write(root.join("script.json"), script.to_string()).unwrap();
+    std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["worker","--once","--config"]).arg(root.join("worker.json")).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64) = db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT count(*) FROM task_queue WHERE task_id='task' AND state='closed')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(state, (2, 2, 1));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn worker_claims_and_runs_approved_agent() {
     run_worker("success");
 }
