@@ -1138,11 +1138,14 @@ fn observe_inner(
         .map_err(|(error, _)| error)?
     } else {
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-        if !store.reserve_second_mock_decision(&owner.task, owner.revision, cancelled, expires, claim).map_err(|error| match error {
-            jarvis::storage::StorageError::Cancelled => "cancelled",
-            jarvis::storage::StorageError::Expired => "agent_expired",
-            _ => "agent_storage",
-        })? {
+        if !store
+            .reserve_second_mock_decision(&owner.task, owner.revision, cancelled, expires, claim)
+            .map_err(|error| match error {
+                jarvis::storage::StorageError::Cancelled => "cancelled",
+                jarvis::storage::StorageError::Expired => "agent_expired",
+                _ => "agent_storage",
+            })?
+        {
             return Err("agent_steps");
         }
         #[cfg(test)]

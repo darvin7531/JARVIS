@@ -2046,7 +2046,9 @@ impl SqliteStore {
         expires: std::time::SystemTime,
         claim: Option<&WorkerClaim>,
     ) -> Result<bool, StorageError> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !claim_authorized(&tx, task, revision, claim)? {
             return Ok(false);
         }
@@ -2480,18 +2482,65 @@ mod backup_tests {
 
     #[test]
     fn second_mock_decision_is_bounded_and_keeps_pending() {
-        let root = std::env::temp_dir().join(format!("jarvis-second-budget-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("jarvis-second-budget-{}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         for (id, max) in [("one", 1), ("two", 2)] {
-            store.create_task(&Task { id: id.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
-            assert!(store.fresh_agent_step_with_claim(id, 1, max, 1, None).unwrap());
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            assert!(store
+                .fresh_agent_step_with_claim(id, 1, max, 1, None)
+                .unwrap());
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let expires = std::time::SystemTime::now() + Duration::from_secs(30);
-            assert_eq!(store.reserve_second_mock_decision(id, 1, &cancel, expires, None).unwrap(), max == 2);
-            assert!(!store.reserve_second_mock_decision(id, 1, &cancel, expires, None).unwrap());
-            let state: (i64, i64) = store.db.query_row("SELECT steps,pending FROM agent_runtime WHERE task_id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            if max == 2 {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert!(matches!(
+                    store.reserve_second_mock_decision(id, 1, &cancel, expires, None),
+                    Err(StorageError::Cancelled)
+                ));
+                cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+                assert!(matches!(
+                    store.reserve_second_mock_decision(
+                        id,
+                        1,
+                        &cancel,
+                        std::time::SystemTime::UNIX_EPOCH,
+                        None
+                    ),
+                    Err(StorageError::Expired)
+                ));
+            }
+            assert_eq!(
+                store
+                    .reserve_second_mock_decision(id, 1, &cancel, expires, None)
+                    .unwrap(),
+                max == 2
+            );
+            assert!(!store
+                .reserve_second_mock_decision(id, 1, &cancel, expires, None)
+                .unwrap());
+            let state: (i64, i64) = store
+                .db
+                .query_row(
+                    "SELECT steps,pending FROM agent_runtime WHERE task_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
             assert_eq!(state, (i64::from(max), 1));
-            assert!(!store.fresh_agent_step_with_claim(id, 1, max, 1, None).unwrap());
+            assert!(!store
+                .fresh_agent_step_with_claim(id, 1, max, 1, None)
+                .unwrap());
         }
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
