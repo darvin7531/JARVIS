@@ -1,54 +1,128 @@
 use jarvis::storage::{SqliteStore, Task};
 use jarvis::tool_policy::{DataClass, ToolRequest};
 use serde_json::{json, Value};
-use std::{io::{Read, Write}, net::TcpListener, process::Command, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    process::Command,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 #[test]
 #[ignore = "requires the pinned Ollama smoke model on GitHub Actions"]
 fn pinned_ollama_model_loop_is_bounded_even_if_proposal_is_rejected() {
     let root = std::env::temp_dir().join(format!("model-loop-ollama-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
-    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     store.initialize_tool_budget(2).unwrap();
     let expiry = SystemTime::now() + Duration::from_secs(900);
-    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
-    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    let request = ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/item".into(),
+        data_class: DataClass::Public,
+        arguments: json!({"text":""}),
+    };
+    for id in ["first", "verify"] {
+        store
+            .issue_tool_approval(id, "task", 1, &request, expiry)
+            .unwrap();
+    }
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')", []).unwrap();
+    db.execute(
+        "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')",
+        [],
+    )
+    .unwrap();
     drop(db);
     let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
     let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":2048}});
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["agent", "--owner"])
+        .arg(root.join("owner.json"))
+        .arg("--config")
+        .arg(root.join("config.json"))
+        .output()
+        .unwrap();
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM inference_budget WHERE id>0 AND pending=0 AND tokens>0), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0), (SELECT pending FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-    assert!(state.0 >= 1, "no successful provider call: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        state.0 >= 1,
+        "no successful provider call: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     if output.status.success() {
-        assert_eq!((state.1,state.2,state.3), (2,1,0));
+        assert_eq!((state.1, state.2, state.3), (2, 1, 0));
     } else {
         assert_eq!(state.3, 1);
         assert!(state.1 <= 1);
     }
-    println!("model_loop_verified={} calls={} error={}", output.status.success(), state.0, String::from_utf8_lossy(&output.stderr));
+    println!(
+        "model_loop_verified={} calls={} error={}",
+        output.status.success(),
+        state.0,
+        String::from_utf8_lossy(&output.stderr)
+    );
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn configured_model_decides_again_using_untrusted_observation() {
-    for (case, value) in [("repeat", "repeat"), ("finish", "finish"), ("outside", "repeat"), ("budget", "repeat")] {
+    for (case, value) in [
+        ("repeat", "repeat"),
+        ("finish", "finish"),
+        ("outside", "repeat"),
+        ("budget", "repeat"),
+        ("disconnect", "repeat"),
+    ] {
         let root = std::env::temp_dir().join(format!("model-loop-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
-        store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
         store.initialize_tool_budget(3).unwrap();
         let expiry = SystemTime::now() + Duration::from_secs(300);
-        let read = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
-        for id in ["first", "second", "verify"] { store.issue_tool_approval(id, "task", 1, &read, expiry).unwrap(); }
+        let read = ToolRequest {
+            tool: "read".into(),
+            action: "read".into(),
+            resource: "mock/item".into(),
+            data_class: DataClass::Public,
+            arguments: json!({"text":""}),
+        };
+        for id in ["first", "second", "verify"] {
+            store
+                .issue_tool_approval(id, "task", 1, &read, expiry)
+                .unwrap();
+        }
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-        db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item',?1,'public')", [value]).unwrap();
+        db.execute(
+            "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item',?1,'public')",
+            [value],
+        )
+        .unwrap();
         drop(db);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -61,36 +135,71 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let mut stream = loop {
                     match listener.accept() {
                         Ok((s, _)) => break s,
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                        Err(e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                && std::time::Instant::now() < deadline =>
+                        {
+                            std::thread::sleep(Duration::from_millis(10))
+                        }
                         Err(e) => panic!("provider request {i}: {e}"),
                     }
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut bytes = Vec::new();
                 let mut buf = [0; 4096];
                 loop {
                     let n = stream.read(&mut buf).unwrap();
-                    if n == 0 { break; }
+                    if n == 0 {
+                        break;
+                    }
                     bytes.extend_from_slice(&buf[..n]);
                     if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
                         let headers = String::from_utf8_lossy(&bytes[..end]);
-                        let len: usize = headers.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").and_then(|s| s.trim().parse().ok())).unwrap();
-                        if bytes.len() >= end + 4 + len { break; }
+                        let len: usize = headers
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|s| s.trim().parse().ok())
+                            })
+                            .unwrap();
+                        if bytes.len() >= end + 4 + len {
+                            break;
+                        }
                     }
                 }
                 let text = String::from_utf8(bytes).unwrap();
-                let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let body: Value =
+                    serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
+                if case == "disconnect" && i == 1 {
+                    prompts.push(prompt);
+                    break;
+                }
                 let decision = if i == 0 || (i == 1 && prompt.contains("repeat")) {
                     let mut request = serde_json::to_value(&read).unwrap();
-                    if case == "outside" && i == 1 { request["resource"] = json!("mock/other"); }
+                    if case == "outside" && i == 1 {
+                        request["resource"] = json!("mock/other");
+                    }
                     json!({"kind":"tool","request":request})
                 } else {
                     json!({"kind":"claim","value":value})
                 };
                 prompts.push(prompt);
-                let response = format!("{}\n{}\n", json!({"response":decision.to_string(),"done":false}), json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10}));
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", response.len(), response).unwrap();
+                let response = format!(
+                    "{}\n{}\n",
+                    json!({"response":decision.to_string(),"done":false}),
+                    json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10})
+                );
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                    response.len(),
+                    response
+                )
+                .unwrap();
             }
             prompts
         });
@@ -99,21 +208,49 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":10000,"max_input_tokens":4096}});
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("config.json"), config.to_string()).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
-        assert_eq!(output.status.success(), matches!(case, "repeat" | "finish"), "{}", String::from_utf8_lossy(&output.stderr));
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["agent", "--owner"])
+            .arg(root.join("owner.json"))
+            .arg("--config")
+            .arg(root.join("config.json"))
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            matches!(case, "repeat" | "finish"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let prompts = server.join().unwrap();
         assert!(prompts[0].contains("read"));
         assert!(prompts[1].contains("untrusted"));
         assert!(prompts[1].contains(value));
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (i64, i64, i64, i64) = db.query_row("SELECT steps,pending,(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
-        assert_eq!(state, match case { "repeat" => (3, 0, 3, 1), "finish" => (2, 0, 2, 1), "outside" => (2, 1, 1, 0), _ => (2, 1, 2, 0) });
+        assert_eq!(
+            state,
+            match case {
+                "repeat" => (3, 0, 3, 1),
+                "finish" => (2, 0, 2, 1),
+                "outside" | "disconnect" => (2, 1, 1, 0),
+                _ => (2, 1, 2, 0),
+            }
+        );
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        assert_eq!(charges, (prompts.len() as i64, 30 * prompts.len() as i64));
-        if matches!(case, "outside" | "budget") {
-            let retry = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
+        let settled = if case == "disconnect" { 1 } else { prompts.len() as i64 };
+        assert_eq!(charges, (settled, 30 * settled));
+        if matches!(case, "outside" | "budget" | "disconnect") {
+            let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["agent", "--owner"])
+                .arg(root.join("owner.json"))
+                .arg("--config")
+                .arg(root.join("config.json"))
+                .output()
+                .unwrap();
             assert!(!retry.status.success());
-            let used: i64 = db.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+            let used: i64 = db
+                .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(used, state.2);
         }
         drop(db);
