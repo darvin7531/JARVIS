@@ -104,6 +104,8 @@ fn scripted_read_then_claim_requires_independent_verification() {
             assert_eq!(result["observed"], value);
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let steps: i64 = db.query_row("SELECT steps FROM agent_runtime WHERE task_id='task'", [], |r| r.get(0)).unwrap();
+        assert_eq!(steps, if matches!(case, "valid" | "false_claim") { 2 } else { 1 }, "{case}: each decision must consume its own durable step");
         if case == "prior_step" {
             let state: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = db
                 .query_row(
