@@ -1,6 +1,53 @@
 // Included only in the binary's test module. The child runs the actual owner path;
 // the hook only pauses it after the first broker read has durably completed.
 #[test]
+fn configured_worker_uses_owner_snapshot_and_preserves_approval_binding() {
+    for changed_before_claim in [false, true] {
+        let root = std::env::temp_dir().join(format!("r07-configured-snapshot-{}-{changed_before_claim}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store.enqueue_task("task", "mock/item").unwrap();
+        store.initialize_tool_budget(1).unwrap();
+        let expires_unix = (SystemTime::now() + Duration::from_secs(300)).duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let expires = UNIX_EPOCH + Duration::from_secs(expires_unix);
+        let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+        let contract = TaskContract { scopes: vec![Scope::Read], tool: "read".into(), action: "read".into(), resource: "mock/item".into(), denied_resources: vec![], data_class: DataClass::Public, permitted_text: String::new(), expires_at: expires };
+        let approved = json!({"store":root,"task":"task","revision":1,"approval":"proposal","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"original","expires_unix":expires_unix,"mode":"read_only","context":"approved objective"});
+        let owner: Owner = serde_json::from_value(approved.clone()).unwrap();
+        let claim = store.claim_inference_task("task").unwrap().unwrap();
+        assert!(store.agent_step_with_claim("task", 1, 1, 1, Some(&claim)).unwrap());
+        store.park_claimed_proposal("proposal", "task", 1, &request, &contract, &owner_binding(&owner).unwrap(), expires_unix as i64, &claim, &AtomicBool::new(false)).unwrap();
+        let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+        store.decide_tool_proposal(&proposal, true).unwrap();
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+        drop(db);
+        let mut changed = approved.clone();
+        changed["context"] = json!("changed objective");
+        let initial = if changed_before_claim { &changed } else { &approved };
+        let replacement = if changed_before_claim { &approved } else { &changed };
+        let owner_path = root.join("owner.json");
+        std::fs::write(&owner_path, initial.to_string()).unwrap();
+        std::fs::write(root.join("config.json"), json!({"models":[]}).to_string()).unwrap();
+        std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":owner_path,"config":root.join("config.json")}]}).to_string()).unwrap();
+        let replacement = replacement.to_string();
+        crate::worker::AFTER_CLAIM.with(|hook| *hook.borrow_mut() = Some(Box::new(move || std::fs::write(owner_path, replacement).unwrap())));
+        let result = crate::worker::run(root.join("worker.json").as_os_str(), false);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let executed: i64 = db.query_row("SELECT count(*) FROM tool_executions", [], |r| r.get(0)).unwrap();
+        if changed_before_claim {
+            assert!(result.is_err(), "pre-claim owner differs from approved binding: {result:?}");
+            assert_eq!(executed, 0);
+        } else {
+            assert_eq!(result, Ok(()), "post-claim replacement must not affect approved owner");
+            assert_eq!(executed, 1);
+        }
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+#[test]
 fn scripted_boundary_child() {
     use std::io::{Read, Write};
     let Ok(root) = std::env::var("JARVIS_SCRIPTED_BOUNDARY_ROOT") else {
