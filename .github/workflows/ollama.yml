@@ -21,7 +21,9 @@ jobs:
       - name: Run real provider smoke test
         run: cargo test --locked --test provider_ollama actual_ollama_smoke_when_enabled -- --ignored --exact
       - name: Model-driven mock loop verification
-        run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
+        run: |
+          python3 -c 'from pathlib import Path; p=Path("src/agent.rs"); s=p.read_text(); a="        serde_json::from_str(&output).map_err(|_| \"agent_inference\")"; b="        eprintln!(\"SYNTHETIC_PROPOSAL={}\", output);\n" + a; assert s.count(a)==1; s=s.replace(a,b); a="            .read_cancellable(request, cancelled)\n            .map_err(|error| match error {"; b="            .read_cancellable(request, cancelled)\n            .inspect_err(|error| eprintln!(\"SYNTHETIC_BROKER={:?}\", error))\n            .map_err(|error| match error {"; assert s.count(a)==1; p.write_text(s.replace(a,b))'
+          cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
       - name: Run real inference through CLI
         run: |
           cargo build --locked
