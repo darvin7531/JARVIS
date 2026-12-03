@@ -56,7 +56,12 @@ fn daemon_retries_exited_predispatch_worker_only_up_to_limit() {
     store.enqueue_task("task", "mock/item").unwrap();
     drop(store);
     let owner = root.join("owner.json");
-    std::fs::write(&owner, json!({"store":root,"task":"task","revision":1,"approval":"write","read_approval":"read","resource":"mock/item","data_class":"public","permitted_text":"approved","expected":"approved","expires_unix":1,"mode":"write","context":"synthetic"}).to_string()).unwrap();
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 300;
+    std::fs::write(&owner, json!({"store":root,"task":"task","revision":1,"approval":"write","read_approval":"read","resource":"mock/item","data_class":"public","permitted_text":"approved","expected":"approved","expires_unix":expires,"mode":"write","context":"synthetic"}).to_string()).unwrap();
     let worker = root.join("worker.json");
     std::fs::write(
         &worker,

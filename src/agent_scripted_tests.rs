@@ -48,6 +48,23 @@ fn configured_worker_uses_owner_snapshot_and_preserves_approval_binding() {
     }
 }
 #[test]
+fn configured_worker_rejects_expired_owner_before_claim() {
+    let root = std::env::temp_dir().join(format!("r07-expired-worker-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    drop(store);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":1,"approval":"a","read_approval":"r","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":1,"context":"test"}).to_string()).unwrap();
+    std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"config":root.join("missing.json")}]}).to_string()).unwrap();
+    assert_eq!(crate::worker::run(root.join("worker.json").as_os_str(), false), Err("agent_expired"));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (String, i64) = db.query_row("SELECT state, claim_generation FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(state, ("queued".into(), 0));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn scripted_boundary_child() {
     use std::io::{Read, Write};
     let Ok(root) = std::env::var("JARVIS_SCRIPTED_BOUNDARY_ROOT") else {
