@@ -1108,6 +1108,12 @@ fn observe_inner(
         }
     };
     let value = read(&owner.approval, &proposed)?.ok_or("agent_verify")?;
+    #[cfg(test)]
+    OBSERVE_AFTER_FIRST_READ.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook(cancelled);
+        }
+    });
     if value.len() > 16 * 1024 {
         return Err("agent_input");
     }
@@ -1227,7 +1233,11 @@ fn observe_inner(
 }
 
 #[cfg(test)]
+type ObserveHook = Box<dyn FnOnce(&Arc<AtomicBool>)>;
+
+#[cfg(test)]
 thread_local! {
+    static OBSERVE_AFTER_FIRST_READ: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
     static OWNER_AFTER_VERIFY: std::cell::RefCell<Option<std::sync::mpsc::Sender<Arc<AtomicBool>>>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_BEFORE_RESULT: std::cell::RefCell<Option<Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_AFTER_VERIFY: std::cell::RefCell<Option<Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
@@ -1243,6 +1253,8 @@ mod tests {
     use super::*;
     use jarvis::storage::Task;
     use serde_json::json;
+
+    include!("agent_scripted_tests.rs");
 
     #[test]
     fn queued_mock_agent_requires_current_claim() {

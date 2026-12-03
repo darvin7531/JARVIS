@@ -12,6 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --bin jarvis agent::tests::scripted_interruption_restart_and_changed_read_are_fail_closed -- --exact
       - run: cargo test --locked --test agent_scripted_observation
       - run: cargo test --locked --test scheduler_worker guarded_foreground_does_not_starve_worker -- --exact
       - run: cargo test --locked --test storage checkpoint_words_in_audit_do_not_control_agent_admission -- --exact

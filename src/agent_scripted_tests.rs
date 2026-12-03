@@ -1,0 +1,119 @@
+// Included only in the binary's test module. The child runs the actual owner path;
+// the hook only pauses it after the first broker read has durably completed.
+#[test]
+fn scripted_boundary_child() {
+    use std::io::{Read, Write};
+    let Ok(root) = std::env::var("JARVIS_SCRIPTED_BOUNDARY_ROOT") else {
+        return;
+    };
+    let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
+    if mode != "restart" {
+        OBSERVE_AFTER_FIRST_READ.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |cancelled| {
+                println!("SCRIPTED_FIRST_READ_COMPLETE");
+                std::io::stdout().flush().unwrap();
+                let mut byte = [0];
+                std::io::stdin().read_exact(&mut byte).unwrap();
+                if mode == "cancel" {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(cancelled.load(Ordering::Relaxed));
+                }
+            }));
+        });
+    }
+    let root = PathBuf::from(root);
+    let result = run_owner(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str());
+    println!("SCRIPTED_RESULT:{result:?}");
+}
+
+#[test]
+fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
+
+    struct Guard(Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for case in ["crash", "cancel", "changed"] {
+        let root = std::env::temp_dir().join(format!("r07-boundary-{}-{case}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store.initialize_tool_budget(2).unwrap();
+        let expiry = SystemTime::now() + Duration::from_secs(300);
+        let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+        for id in ["first", "verify"] {
+            store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap();
+        }
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+        drop(db);
+        let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2});
+        let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
+        std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+        std::fs::write(root.join("script.json"), script.to_string()).unwrap();
+        let spawn = |mode: &str| {
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+                .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root)
+                .env("JARVIS_SCRIPTED_BOUNDARY_MODE", mode)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let mut child = Guard(spawn(case));
+        let stdout = child.0.stdout.take().unwrap();
+        let (send, receive) = mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if send.send(line.unwrap()).is_err() { break; }
+            }
+        });
+        loop {
+            let line = receive.recv_timeout(Duration::from_secs(30)).expect("first read boundary not reached");
+            if line.contains("SCRIPTED_FIRST_READ_COMPLETE") { break; }
+        }
+        let state = || {
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT terminal FROM agent_runtime WHERE task_id='task'), (SELECT consumed FROM tool_approvals WHERE id='first'), (SELECT consumed FROM tool_approvals WHERE id='verify'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE pending=0)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?))).unwrap()
+        };
+        assert_eq!(state(), (1, 0, 1, 0, 1, 1), "{case}");
+        if case == "crash" {
+            child.0.kill().unwrap();
+        } else {
+            if case == "changed" {
+                let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+                assert_eq!(db.execute("UPDATE mock_state SET value='changed' WHERE resource='mock/item'", []).unwrap(), 1);
+            } else {
+                assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
+            }
+            child.0.stdin.take().unwrap().write_all(b"x").unwrap();
+        }
+        let status = child.0.wait().unwrap();
+        reader.join().unwrap();
+        let lines: Vec<String> = receive.try_iter().collect();
+        if case == "crash" {
+            assert!(!status.success());
+        } else {
+            assert!(status.success(), "{case}: {lines:?}");
+            assert!(lines.iter().any(|line| line.contains(if case == "changed" { "SCRIPTED_RESULT:Err(\"agent_verify\")" } else { "SCRIPTED_RESULT:Err(" })), "{case}: {lines:?}");
+        }
+        assert_eq!(state(), if case == "changed" { (0, 1, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
+        let restarted = spawn("restart").wait_with_output().unwrap();
+        assert!(restarted.status.success());
+        assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}: {}", String::from_utf8_lossy(&restarted.stdout));
+        assert_eq!(state(), if case == "changed" { (0, 1, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
