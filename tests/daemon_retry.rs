@@ -17,7 +17,17 @@ impl Drop for Guard {
 fn daemon_bounds_rejected_worker_retries() {
     let root = std::env::temp_dir().join(format!("daemon-rejected-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
-    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     store.enqueue_task("task", "mock/item").unwrap();
     store.initialize_tool_budget(2).unwrap();
     let expiry = std::time::SystemTime::now() + Duration::from_secs(300);
@@ -29,7 +39,9 @@ fn daemon_bounds_rejected_worker_retries() {
         arguments: json!({"text":""}),
     };
     for id in ["first", "verify"] {
-        store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap();
+        store
+            .issue_tool_approval(id, "task", 1, &request, expiry)
+            .unwrap();
     }
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -37,31 +49,67 @@ fn daemon_bounds_rejected_worker_retries() {
     let owner = root.join("invalid.json");
     std::fs::write(&owner, "{").unwrap();
     let worker = root.join("worker.json");
-    std::fs::write(&worker, json!({"store":root,"owners":[{"owner":owner,"mock_response":root.join("script.json")}]}).to_string()).unwrap();
+    std::fs::write(
+        &worker,
+        json!({"store":root,"owners":[{"owner":owner,"mock_response":root.join("script.json")}]})
+            .to_string(),
+    )
+    .unwrap();
     let log = root.join("stderr");
-    let daemon = Guard(Command::new(env!("CARGO_BIN_EXE_jarvis"))
-        .args(["daemon", "--config"]).arg(&worker).arg("--socket").arg(root.join("daemon.sock"))
-        .stdin(Stdio::null()).stdout(Stdio::null())
-        .stderr(Stdio::from(std::fs::File::create(&log).unwrap())).spawn().unwrap());
+    let daemon = Guard(
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["daemon", "--config"])
+            .arg(&worker)
+            .arg("--socket")
+            .arg(root.join("daemon.sock"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&log).unwrap()))
+            .spawn()
+            .unwrap(),
+    );
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if std::fs::read_to_string(&log).unwrap().contains("worker entry 0 rejected") { break; }
+        if std::fs::read_to_string(&log)
+            .unwrap()
+            .contains("worker entry 0 rejected")
+        {
+            break;
+        }
         assert!(Instant::now() < deadline, "worker never reached rejection");
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_secs(3));
     let errors = std::fs::read_to_string(&log).unwrap();
     let attempts = errors.matches("worker entry 0 rejected").count();
-    assert!(attempts <= 2, "unbounded rejected worker retries: {attempts}");
+    assert!(
+        attempts <= 2,
+        "unbounded rejected worker retries: {attempts}"
+    );
     let evidence: (i64, i64) = db.query_row("SELECT claim_generation, (SELECT count(*) FROM tool_executions) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!(evidence, (0, 0));
-    std::fs::write(root.join("script.json"), json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string()).unwrap();
+    std::fs::write(
+        root.join("script.json"),
+        json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string(),
+    )
+    .unwrap();
     std::fs::write(&owner, json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let closed: bool = db.query_row("SELECT state='closed' FROM task_queue WHERE task_id='task'", [], |r| r.get(0)).unwrap();
-        if closed { break; }
-        assert!(Instant::now() < deadline, "corrected entry was not picked up");
+        let closed: bool = db
+            .query_row(
+                "SELECT state='closed' FROM task_queue WHERE task_id='task'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if closed {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "corrected entry was not picked up"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     std::thread::sleep(Duration::from_secs(3));
