@@ -69,9 +69,11 @@ fn scripted_read_then_claim_requires_independent_verification() {
             assert!(String::from_utf8_lossy(&first.stderr).contains("agent_steps"));
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             let state: (i64, i64) = db
-                .query_row("SELECT steps,pending FROM agent_runtime WHERE task_id='task'", [], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })
+                .query_row(
+                    "SELECT steps,pending FROM agent_runtime WHERE task_id='task'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
                 .unwrap();
             assert_eq!(state, (1, 0));
         }
