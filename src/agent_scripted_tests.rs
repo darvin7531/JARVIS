@@ -37,6 +37,44 @@ fn scripted_boundary_child() {
 }
 
 #[test]
+fn claimed_scripted_observation_with_disjoint_pending_intent() {
+    let root = std::env::temp_dir().join(format!("r07-claimed-independent-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    for (task, resource) in [("other", "mock/a"), ("task", "mock/b")] {
+        store.create_task(&Task { id: task.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+        store.enqueue_task(task, resource).unwrap();
+    }
+    store.set_task_capacity(2).unwrap();
+    store.initialize_tool_budget(3).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let request = |resource: &str| ToolRequest { tool: "read".into(), action: "read".into(), resource: resource.into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    store.issue_tool_approval("other", "other", 1, &request("mock/a"), expiry).unwrap();
+    for id in ["first", "verify"] {
+        store.issue_tool_approval(id, "task", 1, &request("mock/b"), expiry).unwrap();
+    }
+    let _other_claim = store.claim_task_identity("other").unwrap().unwrap();
+    let claim = store.claim_task_identity("task").unwrap().unwrap();
+    drop(store);
+    // Synthetic durable intent: the worker under test still uses the real broker.
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE; UPDATE tool_approvals SET consumed=1 WHERE id='other'; UPDATE tool_budget SET used=used+1; INSERT INTO tool_executions(approval_id,pending) VALUES ('other',1); INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/b','original','public'); COMMIT;").unwrap();
+    drop(db);
+    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/b","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2});
+    let script = json!([{"kind":"tool","request":request("mock/b")},{"kind":"claim","value":"original"}]);
+    std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+    std::fs::write(root.join("script.json"), script.to_string()).unwrap();
+    let result = run_owner_with_claim(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str(), &claim);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let first: i64 = db.query_row("SELECT count(*) FROM tool_executions WHERE approval_id='first' AND pending=0", [], |r| r.get(0)).unwrap();
+    assert_eq!(first, 1, "must reach the second decision via the real broker: {result:?}");
+    assert_eq!(result, Ok(()), "claimed disjoint path must complete");
+    let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT pending FROM tool_executions WHERE approval_id='other'), (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE approval_id IN ('first','verify') AND pending=0), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(state, (1, 2, 2, 3));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, Command, Stdio};

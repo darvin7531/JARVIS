@@ -12,6 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --bin jarvis agent::tests::claimed_scripted_observation_with_disjoint_pending_intent -- --exact
       - run: cargo test --locked --lib storage::backup_tests::second_mock_decision_is_bounded_and_keeps_pending -- --exact
       - run: cargo test --locked --lib storage::backup_tests::fresh_agent_admission_rechecks_after_writer_contention -- --exact
       - run: cargo test --locked --bin jarvis agent::tests::scripted_interruption_restart_and_changed_read_are_fail_closed -- --exact
