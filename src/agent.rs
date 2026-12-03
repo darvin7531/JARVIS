@@ -526,6 +526,13 @@ pub(crate) fn worker_owner(
     if !(1..=32).contains(&owner.max_steps) || !(1..=32).contains(&owner.max_failures) {
         return Err("agent_input");
     }
+    if owner.mode == Mode::ModelObserve
+        && (!jarvis::storage::flat_mock(&owner.resource)
+            || owner.max_steps < 2
+            || !valid_observe_approvals(&owner))
+    {
+        return Err("agent_input");
+    }
     UNIX_EPOCH
         .checked_add(Duration::from_secs(owner.expires_unix))
         .filter(|expiry| *expiry > SystemTime::now())
