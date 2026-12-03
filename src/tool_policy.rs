@@ -299,7 +299,8 @@ impl Broker {
                 if let Some(path) = std::env::var_os("JARVIS_EXECUTOR_SOCKET") {
                     isolated_read(&path, request).map_err(|_| BrokerError::OutcomeUncertain)?
                 } else {
-                    store.mock_read(&request.resource, request.data_class)
+                    store
+                        .mock_read(&request.resource, request.data_class)
                         .map_err(|_| BrokerError::OutcomeUncertain)?
                 }
             }
@@ -328,27 +329,46 @@ fn isolated_read(path: &std::ffi::OsStr, request: &ToolRequest) -> Result<Option
     use std::time::Duration;
 
     let uid: libc::uid_t = std::env::var("JARVIS_EXECUTOR_UID")
-        .map_err(|_| ())?.parse().map_err(|_| ())?;
+        .map_err(|_| ())?
+        .parse()
+        .map_err(|_| ())?;
     if uid == 0 || uid == unsafe { libc::geteuid() } {
         return Err(());
     }
     let mut socket = UnixStream::connect(path).map_err(|_| ())?;
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    if unsafe { libc::getsockopt(socket.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED,
-        &mut peer as *mut _ as *mut _, &mut len) } != 0
-        || len as usize != std::mem::size_of::<libc::ucred>() || peer.uid != uid
+    if unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut peer as *mut _ as *mut _,
+            &mut len,
+        )
+    } != 0
+        || len as usize != std::mem::size_of::<libc::ucred>()
+        || peer.uid != uid
     {
         return Err(());
     }
-    socket.set_read_timeout(Some(Duration::from_secs(1))).map_err(|_| ())?;
-    socket.set_write_timeout(Some(Duration::from_secs(1))).map_err(|_| ())?;
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .map_err(|_| ())?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .map_err(|_| ())?;
     let payload = serde_json::to_vec(request).map_err(|_| ())?;
     socket.write_all(&payload).map_err(|_| ())?;
     socket.shutdown(std::net::Shutdown::Write).map_err(|_| ())?;
     let mut response = Vec::new();
-    socket.take(4097).read_to_end(&mut response).map_err(|_| ())?;
-    if response.len() > 4096 { return Err(()); }
+    socket
+        .take(4097)
+        .read_to_end(&mut response)
+        .map_err(|_| ())?;
+    if response.len() > 4096 {
+        return Err(());
+    }
     serde_json::from_slice(&response).map_err(|_| ())
 }
 
