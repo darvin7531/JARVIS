@@ -104,7 +104,8 @@ fn worker_runs_explicit_mock_observation() {
     }
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("script.json"), script.to_string()).unwrap();
-    std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
+    std::fs::write(root.join("invalid.json"), "{").unwrap();
+    std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("invalid.json"),"mock_response":root.join("script.json")},{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["worker", "--once", "--config"])
         .arg(root.join("worker.json"))
@@ -114,6 +115,9 @@ fn worker_runs_explicit_mock_observation() {
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("worker entry 0 rejected: agent_input")
     );
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64) = db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT count(*) FROM task_queue WHERE task_id='task' AND state='closed')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();

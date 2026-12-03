@@ -86,7 +86,8 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
         } else {
             std::fs::write(&first, "{").unwrap();
         }
-        std::fs::write(&worker, json!({"store":root,"owners":[entry("first"),entry("second")]}).to_string()).unwrap();
+        let bad_entry = json!({"owner":root.join("first-owner.json"),"config":root.join("unused-config.json")});
+        std::fs::write(&worker, json!({"store":root,"owners":[bad_entry,entry("second")]}).to_string()).unwrap();
         let (claimed, claimed_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
