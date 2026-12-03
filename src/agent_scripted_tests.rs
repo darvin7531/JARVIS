@@ -8,21 +8,25 @@ fn scripted_boundary_child() {
     };
     let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
     if mode != "restart" {
-        OBSERVE_AFTER_FIRST_READ.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(move |cancelled| {
-                println!("SCRIPTED_FIRST_READ_COMPLETE");
-                std::io::stdout().flush().unwrap();
-                let mut byte = [0];
-                std::io::stdin().read_exact(&mut byte).unwrap();
-                if mode == "cancel" {
-                    let deadline = Instant::now() + Duration::from_secs(10);
-                    while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    assert!(cancelled.load(Ordering::Relaxed));
+        let after_verify = mode == "verify_crash";
+        let pause: ObserveHook = Box::new(move |cancelled| {
+            println!("SCRIPTED_READ_COMPLETE");
+            std::io::stdout().flush().unwrap();
+            let mut byte = [0];
+            std::io::stdin().read_exact(&mut byte).unwrap();
+            if mode == "cancel" {
+                let deadline = Instant::now() + Duration::from_secs(10);
+                while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-            }));
+                assert!(cancelled.load(Ordering::Relaxed));
+            }
         });
+        if after_verify {
+            OBSERVE_AFTER_SECOND_READ.with(|hook| *hook.borrow_mut() = Some(pause));
+        } else {
+            OBSERVE_AFTER_FIRST_READ.with(|hook| *hook.borrow_mut() = Some(pause));
+        }
     }
     let root = PathBuf::from(root);
     let result = run_owner(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str());
@@ -43,7 +47,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         }
     }
 
-    for case in ["crash", "cancel", "changed"] {
+    for case in ["crash", "cancel", "changed", "verify_crash"] {
         let root = std::env::temp_dir().join(format!("r07-boundary-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
@@ -81,15 +85,15 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
             }
         });
         loop {
-            let line = receive.recv_timeout(Duration::from_secs(30)).expect("first read boundary not reached");
-            if line.contains("SCRIPTED_FIRST_READ_COMPLETE") { break; }
+            let line = receive.recv_timeout(Duration::from_secs(30)).expect("read boundary not reached");
+            if line.contains("SCRIPTED_READ_COMPLETE") { break; }
         }
         let state = || {
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
             db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT terminal FROM agent_runtime WHERE task_id='task'), (SELECT consumed FROM tool_approvals WHERE id='first'), (SELECT consumed FROM tool_approvals WHERE id='verify'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE pending=0)", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?))).unwrap()
         };
-        assert_eq!(state(), (1, 0, 1, 0, 1, 1), "{case}");
-        if case == "crash" {
+        assert_eq!(state(), if case == "verify_crash" { (1, 0, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
+        if matches!(case, "crash" | "verify_crash") {
             child.0.kill().unwrap();
         } else {
             if case == "changed" {
@@ -103,17 +107,22 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         let status = child.0.wait().unwrap();
         reader.join().unwrap();
         let lines: Vec<String> = receive.try_iter().collect();
-        if case == "crash" {
+        if matches!(case, "crash" | "verify_crash") {
             assert!(!status.success());
         } else {
             assert!(status.success(), "{case}: {lines:?}");
             assert!(lines.iter().any(|line| line.contains(if case == "changed" { "SCRIPTED_RESULT:Err(\"agent_verify\")" } else { "SCRIPTED_RESULT:Err(\"cancelled\")" })), "{case}: {lines:?}");
         }
-        assert_eq!(state(), if case == "changed" { (0, 1, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
+        let expected = match case {
+            "changed" => (0, 1, 1, 1, 2, 2),
+            "verify_crash" => (1, 0, 1, 1, 2, 2),
+            _ => (1, 0, 1, 0, 1, 1),
+        };
+        assert_eq!(state(), expected, "{case}");
         let restarted = spawn("restart").wait_with_output().unwrap();
         assert!(restarted.status.success());
         assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}: {}", String::from_utf8_lossy(&restarted.stdout));
-        assert_eq!(state(), if case == "changed" { (0, 1, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
+        assert_eq!(state(), expected, "{case}");
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let value: String = db.query_row("SELECT value FROM mock_state WHERE resource='mock/item'", [], |r| r.get(0)).unwrap();
         assert_eq!(value, if case == "changed" { "changed" } else { "original" });

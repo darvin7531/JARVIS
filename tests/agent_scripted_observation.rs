@@ -112,7 +112,11 @@ fn scripted_read_then_claim_requires_independent_verification() {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
                 )
                 .unwrap();
-            assert_eq!(Some(state), prior_snapshot, "rejected attempt changed durable state");
+            assert_eq!(
+                Some(state),
+                prior_snapshot,
+                "rejected attempt changed durable state"
+            );
         }
         let counts: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_approvals WHERE consumed=1), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT count(*) FROM mock_state)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(
