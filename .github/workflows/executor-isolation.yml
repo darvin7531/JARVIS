@@ -26,3 +26,4 @@ jobs:
           for i in $(seq 1 100); do [ -S "$JARVIS_EXECUTOR_SOCKET" ] && break; sleep .1; done
           test -S "$JARVIS_EXECUTOR_SOCKET"
           cargo test --locked --test isolated_executor -- --ignored --nocapture
+          cargo test --locked --test executor_connect_deadline -- --ignored --test-threads=1 --nocapture
