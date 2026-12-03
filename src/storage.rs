@@ -2046,6 +2046,22 @@ impl SqliteStore {
         expires: std::time::SystemTime,
         claim: Option<&WorkerClaim>,
     ) -> Result<bool, StorageError> {
+        self.reserve_mock_decision(task, revision, 1, cancelled, expires, claim)
+    }
+
+    /// Atomically reserve the next decision while retaining the reconciliation fence.
+    pub fn reserve_mock_decision(
+        &mut self,
+        task: &str,
+        revision: i64,
+        previous_step: u32,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        if !(1..32).contains(&previous_step) {
+            return Ok(false);
+        }
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2080,11 +2096,12 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        let changed = tx.execute("UPDATE agent_runtime SET steps=steps+1 WHERE task_id=?1 AND revision=?2 AND steps=1 AND steps<max_steps AND failures<max_failures AND pending=1 AND terminal=0 AND closed=0 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1)", params![task, revision])?;
+        let changed = tx.execute("UPDATE agent_runtime SET steps=steps+1 WHERE task_id=?1 AND revision=?2 AND steps=?3 AND steps<max_steps AND failures<max_failures AND pending=1 AND terminal=0 AND closed=0 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1)", params![task, revision, previous_step])?;
         if changed != 1 {
             return Ok(false);
         }
-        tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1,'{\"type\":\"checkpoint\",\"status\":\"mock_decision\",\"step\":2}',?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task, revision])?;
+        let event = serde_json::json!({"type":"checkpoint","status":"mock_decision","step":previous_step + 1}).to_string();
+        tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1,?3,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task, revision, event])?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::Cancelled);
         }
