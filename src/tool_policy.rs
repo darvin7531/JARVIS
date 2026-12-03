@@ -256,8 +256,10 @@ impl Broker {
         let tool = validate_request(&self.contract, request)?;
         // This mode is deliberately read-only. Never fall back to the in-process
         // mock if isolation was requested but provisioning or transport fails.
-        if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
-            && !matches!(tool, RegisteredTool::Read { .. })
+        let executor_socket = std::env::var_os("JARVIS_EXECUTOR_SOCKET");
+        let executor_uid = std::env::var_os("JARVIS_EXECUTOR_UID");
+        if executor_socket.is_some() != executor_uid.is_some()
+            || (executor_socket.is_some() && !matches!(tool, RegisteredTool::Read { .. }))
         {
             return Err(BrokerError::Denied);
         }
@@ -296,8 +298,13 @@ impl Broker {
         let result = match tool {
             RegisteredTool::Inert { text } => Some(text),
             RegisteredTool::Read { .. } => {
-                if let Some(path) = std::env::var_os("JARVIS_EXECUTOR_SOCKET") {
-                    isolated_read(&path, request).map_err(|_| BrokerError::OutcomeUncertain)?
+                if let Some(path) = executor_socket.as_deref() {
+                    isolated_read(
+                        path,
+                        executor_uid.as_deref().ok_or(BrokerError::Denied)?,
+                        request,
+                    )
+                    .map_err(|_| BrokerError::OutcomeUncertain)?
                 } else {
                     store
                         .mock_read(&request.resource, request.data_class)
@@ -322,16 +329,17 @@ impl Broker {
 
 // Linux peer credentials authenticate the dedicated executor account, not its
 // output. The caller treats all returned content as untrusted observation data.
-fn isolated_read(path: &std::ffi::OsStr, request: &ToolRequest) -> Result<Option<String>, ()> {
+fn isolated_read(
+    path: &std::ffi::OsStr,
+    executor_uid: &std::ffi::OsStr,
+    request: &ToolRequest,
+) -> Result<Option<String>, ()> {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    let uid: libc::uid_t = std::env::var("JARVIS_EXECUTOR_UID")
-        .map_err(|_| ())?
-        .parse()
-        .map_err(|_| ())?;
+    let uid: libc::uid_t = executor_uid.to_str().ok_or(())?.parse().map_err(|_| ())?;
     if uid == 0 || uid == unsafe { libc::geteuid() } {
         return Err(());
     }
