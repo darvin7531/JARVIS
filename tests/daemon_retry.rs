@@ -14,6 +14,36 @@ impl Drop for Guard {
 }
 
 #[test]
+fn daemon_bounds_rejected_worker_retries() {
+    let root = std::env::temp_dir().join(format!("daemon-rejected-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    drop(store);
+    let owner = root.join("invalid.json");
+    std::fs::write(&owner, "{").unwrap();
+    let worker = root.join("worker.json");
+    std::fs::write(&worker, json!({"store":root,"owners":[{"owner":owner,"mock_response":root.join("script.json")}]}).to_string()).unwrap();
+    let log = root.join("stderr");
+    let daemon = Guard(Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["daemon", "--config"]).arg(&worker).arg("--socket").arg(root.join("daemon.sock"))
+        .stdin(Stdio::null()).stdout(Stdio::null())
+        .stderr(Stdio::from(std::fs::File::create(&log).unwrap())).spawn().unwrap());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if std::fs::read_to_string(&log).unwrap().contains("worker entry 0 rejected") { break; }
+        assert!(Instant::now() < deadline, "worker never reached rejection");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let errors = std::fs::read_to_string(&log).unwrap();
+    let attempts = errors.matches("worker entry 0 rejected").count();
+    assert!(attempts <= 2, "unbounded rejected worker retries: {attempts}");
+    drop(daemon);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn stale_exited_claim_cannot_recover_a_new_worker_claim() {
     let root = std::env::temp_dir().join(format!("daemon-retry-stale-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
