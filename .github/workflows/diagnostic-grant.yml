@@ -12,3 +12,4 @@ jobs:
         with:
           toolchain: 1.89.0
       - run: cargo test --locked --test diagnostic_grant
+      - run: cargo test --locked --lib tool_policy::tests::killed_diagnostic_read_keeps_consumed_intent_and_blocks_replay -- --exact

@@ -255,7 +255,7 @@ fn run_worker(case: &str) {
         store.set_task_policy("guarded", None, true, 3).unwrap();
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-        db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+        db.execute_batch("DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
             .unwrap();
         drop(db);
         store = SqliteStore::open(&root).unwrap();
