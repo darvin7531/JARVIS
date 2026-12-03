@@ -19,7 +19,21 @@ fn daemon_bounds_rejected_worker_retries() {
     let mut store = SqliteStore::create(&root).unwrap();
     store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
     store.enqueue_task("task", "mock/item").unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = std::time::SystemTime::now() + Duration::from_secs(300);
+    let request = jarvis::tool_policy::ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/item".into(),
+        data_class: jarvis::tool_policy::DataClass::Public,
+        arguments: json!({"text":""}),
+    };
+    for id in ["first", "verify"] {
+        store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap();
+    }
     drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
     let owner = root.join("invalid.json");
     std::fs::write(&owner, "{").unwrap();
     let worker = root.join("worker.json");
@@ -39,7 +53,22 @@ fn daemon_bounds_rejected_worker_retries() {
     let errors = std::fs::read_to_string(&log).unwrap();
     let attempts = errors.matches("worker entry 0 rejected").count();
     assert!(attempts <= 2, "unbounded rejected worker retries: {attempts}");
+    let evidence: (i64, i64) = db.query_row("SELECT claim_generation, (SELECT count(*) FROM tool_executions) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(evidence, (0, 0));
+    std::fs::write(root.join("script.json"), json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string()).unwrap();
+    std::fs::write(&owner, json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let closed: bool = db.query_row("SELECT state='closed' FROM task_queue WHERE task_id='task'", [], |r| r.get(0)).unwrap();
+        if closed { break; }
+        assert!(Instant::now() < deadline, "corrected entry was not picked up");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let evidence: (i64, i64, i64) = db.query_row("SELECT claim_generation, (SELECT count(*) FROM tool_executions), (SELECT used FROM tool_budget) FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(evidence, (1, 2, 2));
     drop(daemon);
+    drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
 
