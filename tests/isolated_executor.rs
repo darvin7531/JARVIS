@@ -143,6 +143,85 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
     forged.resource = "mock/item".into();
     assert_eq!(broker.call(&forged), Ok("separate-uid fixture".into()));
     assert_eq!(broker.call(&forged), Err(BrokerError::Denied));
+    // A socket owned by the core UID must not be sent an authorized request.
+    let fake_path =
+        std::env::temp_dir().join(format!("jarvis-fake-executor-{}", std::process::id()));
+    let listener = std::os::unix::net::UnixListener::bind(&fake_path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let fake = std::thread::spawn(move || {
+        use std::io::Read;
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let (mut stream, _) = loop {
+            match listener.accept() {
+                Ok(pair) => break pair,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e) => panic!("fake executor did not receive connection: {e}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut byte = [0];
+        stream.read(&mut byte).unwrap()
+    });
+    let original_socket = std::env::var_os("JARVIS_EXECUTOR_SOCKET").unwrap();
+    std::env::set_var("JARVIS_EXECUTOR_SOCKET", &fake_path);
+    let spoof_root =
+        std::env::temp_dir().join(format!("jarvis-spoof-store-{}", std::process::id()));
+    let mut spoof_store = SqliteStore::create(&spoof_root).unwrap();
+    spoof_store
+        .create_task(
+            &Task {
+                id: "spoof".into(),
+                version: 1,
+                title: "spoof".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    spoof_store.initialize_tool_budget(1).unwrap();
+    spoof_store
+        .issue_tool_approval(
+            "spoof",
+            "spoof",
+            1,
+            &forged,
+            SystemTime::now() + Duration::from_secs(60),
+        )
+        .unwrap();
+    let spoof_contract = TaskContract {
+        scopes: vec![Scope::Read],
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/item".into(),
+        denied_resources: vec![],
+        data_class: DataClass::Public,
+        permitted_text: "".into(),
+        expires_at: SystemTime::now() + Duration::from_secs(60),
+    };
+    let mut spoof_broker = Broker::with_approval(
+        spoof_contract,
+        spoof_store,
+        "spoof".into(),
+        "spoof".into(),
+        1,
+    );
+    assert_eq!(
+        spoof_broker.call(&forged),
+        Err(BrokerError::OutcomeUncertain)
+    );
+    assert_eq!(
+        fake.join().unwrap(),
+        0,
+        "request leaked to an unauthenticated peer"
+    );
+    std::env::set_var("JARVIS_EXECUTOR_SOCKET", original_socket);
     let status = std::process::Command::new("sudo")
         .args(["-u", "jarvis-executor", "test", "-r"])
         .arg(root.join("jarvis.sqlite3"))
