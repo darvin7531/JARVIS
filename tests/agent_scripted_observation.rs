@@ -53,6 +53,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
         let script = json!([{"kind":"tool","request":proposed},{"kind":"claim","value":if case == "false_claim" { "forged" } else { value }}]);
         let owner_path = root.join("owner.json");
         let script_path = root.join("script.json");
+        let mut prior_snapshot = None;
         if case == "prior_step" {
             let mut first_owner = owner.clone();
             first_owner["mode"] = json!("read_only");
@@ -76,6 +77,11 @@ fn scripted_read_then_claim_requires_independent_verification() {
                 )
                 .unwrap();
             assert_eq!(state, (1, 0));
+            prior_snapshot = Some(db.query_row(
+                "SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events),(SELECT used FROM tool_budget) FROM agent_runtime WHERE task_id='task'",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?, r.get::<_, i64>(5)?)),
+            ).unwrap());
         }
         std::fs::write(&owner_path, owner.to_string()).unwrap();
         std::fs::write(&script_path, script.to_string()).unwrap();
@@ -98,6 +104,16 @@ fn scripted_read_then_claim_requires_independent_verification() {
             assert_eq!(result["observed"], value);
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        if case == "prior_step" {
+            let state: (i64, i64, i64, i64, i64, i64) = db
+                .query_row(
+                    "SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events),(SELECT used FROM tool_budget) FROM agent_runtime WHERE task_id='task'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                )
+                .unwrap();
+            assert_eq!(Some(state), prior_snapshot, "rejected attempt changed durable state");
+        }
         let counts: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_approvals WHERE consumed=1), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT count(*) FROM mock_state)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
         assert_eq!(
             counts,
