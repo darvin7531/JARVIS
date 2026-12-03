@@ -2464,8 +2464,6 @@ mod backup_tests {
                 &[],
             )
             .unwrap();
-        assert!(setup.agent_step("task", 1, 3, 1).unwrap());
-        setup.finish_agent_step("task", 1, false, false).unwrap();
         drop(setup);
         let mut contender = SqliteStore::open(&root).unwrap();
         contender
@@ -2477,8 +2475,12 @@ mod backup_tests {
             }))
             .unwrap();
         let lock = Connection::open(root.join("jarvis.sqlite3")).unwrap();
-        lock.execute_batch("BEGIN IMMEDIATE; UPDATE agent_runtime SET steps=steps+1 WHERE task_id='task'; INSERT INTO events(task_id,event,revision,occurred_at) VALUES ('task','writer marker',1,'test');").unwrap();
-        let before: (i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let count: i64 = contender
+            .db
+            .query_row("SELECT count(*) FROM agent_runtime", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "admission initially sees no runtime");
         let worker = std::thread::spawn(move || {
             contender.fresh_agent_step_with_claim("task", 1, 3, 1, None)
         });
@@ -2487,10 +2489,12 @@ mod backup_tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         let blocked = BLOCKED.load(Ordering::SeqCst);
+        lock.execute_batch("INSERT INTO agent_runtime (task_id,revision,max_steps,max_failures,steps,failures,pending,terminal) VALUES ('task',1,3,1,1,0,0,0); INSERT INTO agent_admission_guard(task_id,revision) VALUES ('task',1); INSERT INTO events(task_id,event,revision,occurred_at) VALUES ('task','writer marker',1,'test');").unwrap();
+        let before: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,closed,max_steps,max_failures,(SELECT count(*) FROM agent_admission_guard),(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).unwrap();
         lock.execute_batch("COMMIT").unwrap();
         assert!(!worker.join().unwrap().unwrap());
         assert!(blocked, "fresh admission must wait for the writer");
-        let after: (i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).unwrap();
+        let after: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,closed,max_steps,max_failures,(SELECT count(*) FROM agent_admission_guard),(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).unwrap();
         assert_eq!(before, after);
         drop(lock);
         let mut store = SqliteStore::open(&root).unwrap();

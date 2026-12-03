@@ -129,6 +129,19 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         let verified: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%\"status\":\"verified\"%'", [], |r| r.get(0)).unwrap();
         assert_eq!(verified, 0, "{case}");
         drop(db);
+        if case != "changed" {
+            let mut store = SqliteStore::open(&root).unwrap();
+            store.reconcile_agent_runtime("task", 1, jarvis::storage::ReconciliationOutcome::Failed, "operator investigated mock read").unwrap();
+            drop(store);
+            let closed = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let closed: i64 = closed.query_row("SELECT closed FROM agent_runtime WHERE task_id='task'", [], |r| r.get(0)).unwrap();
+            assert_eq!(closed, 1, "{case}");
+            let reconciled = state();
+            assert_eq!((reconciled.2, reconciled.3, reconciled.4, reconciled.5), (expected.2, expected.3, expected.4, expected.5), "{case}");
+            let restarted = spawn("restart").wait_with_output().unwrap();
+            assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{case}");
+            assert_eq!(state(), reconciled, "{case}");
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }
