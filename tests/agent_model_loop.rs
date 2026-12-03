@@ -64,12 +64,12 @@ fn pinned_ollama_model_loop_is_bounded_even_if_proposal_is_rejected() {
         "no successful provider call: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    if output.status.success() {
-        assert_eq!((state.1, state.2, state.3), (2, 1, 0));
-    } else {
-        assert_eq!(state.3, 1);
-        assert!(state.1 <= 1);
-    }
+    assert!(
+        output.status.success(),
+        "pinned model did not complete: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!((state.1, state.2, state.3), (2, 1, 0));
     println!(
         "model_loop_verified={} calls={} error={}",
         output.status.success(),
@@ -225,6 +225,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
         assert_eq!(first_prompt["tools"].as_array().unwrap().len(), 1);
         assert_eq!(first_prompt["tools"][0]["name"], "read");
+        assert_eq!(first_prompt["tools"][0]["argument_schema"]["type"], "object");
+        assert!(first_prompt["tools"][0].get("arguments").is_none());
         assert_eq!(first_prompt["resource"], "mock/item");
         let next_prompt: Value = serde_json::from_str(&prompts[1]).unwrap();
         assert_eq!(next_prompt["observations_untrusted"], json!([value]));
