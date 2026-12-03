@@ -4,6 +4,39 @@ use serde_json::{json, Value};
 use std::{io::{Read, Write}, net::TcpListener, process::Command, time::{Duration, SystemTime, UNIX_EPOCH}};
 
 #[test]
+#[ignore = "requires the pinned Ollama smoke model on GitHub Actions"]
+fn pinned_ollama_model_loop_is_bounded_even_if_proposal_is_rejected() {
+    let root = std::env::temp_dir().join(format!("model-loop-ollama-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(900);
+    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')", []).unwrap();
+    drop(db);
+    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
+    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":2048}});
+    std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+    std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["agent", "--owner"]).arg(root.join("owner.json")).arg("--config").arg(root.join("config.json")).output().unwrap();
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM inference_budget WHERE id>0 AND pending=0 AND tokens>0), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0), (SELECT pending FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert!(state.0 >= 1, "no successful provider call: {}", String::from_utf8_lossy(&output.stderr));
+    if output.status.success() {
+        assert_eq!((state.1,state.2,state.3), (2,1,0));
+    } else {
+        assert_eq!(state.3, 1);
+        assert!(state.1 <= 1);
+    }
+    println!("model_loop_verified={} calls={} error={}", output.status.success(), state.0, String::from_utf8_lossy(&output.stderr));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn configured_model_decides_again_using_untrusted_observation() {
     for (case, value) in [("repeat", "repeat"), ("finish", "finish"), ("outside", "repeat"), ("budget", "repeat")] {
         let root = std::env::temp_dir().join(format!("model-loop-{}-{case}", std::process::id()));

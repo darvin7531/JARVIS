@@ -20,6 +20,8 @@ jobs:
           docker exec ollama sh -c 'printf "FROM llama3.2:1b-instruct-q4_K_M\nPARAMETER temperature 0\nPARAMETER seed 42\n" > /tmp/Modelfile && ollama create jarvis-smoke -f /tmp/Modelfile'
       - name: Run real provider smoke test
         run: cargo test --locked --test provider_ollama actual_ollama_smoke_when_enabled -- --ignored --exact
+      - name: Model-driven mock loop smoke (may fail closed)
+        run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_is_bounded_even_if_proposal_is_rejected -- --ignored --exact --nocapture
       - name: Run real inference through CLI
         run: |
           cargo build --locked
