@@ -59,14 +59,27 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     };
     let config = config(path)?;
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
-    for entry in config.owners {
-        let snapshot = match &entry.mock_response {
+    let mut first_error = None;
+    for (index, entry) in config.owners.into_iter().enumerate() {
+        let prepared = match &entry.mock_response {
             Some(path) => crate::agent::prepare_mock_owner(
                 entry.owner.as_os_str(),
                 path.as_os_str(),
                 &config.store,
-            )?,
-            None => crate::agent::worker_owner(entry.owner.as_os_str(), &config.store)?,
+            ),
+            None => crate::agent::worker_owner(entry.owner.as_os_str(), &config.store),
+        };
+        let snapshot = match prepared {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "worker entry {index} rejected: {error}"
+                );
+                first_error.get_or_insert(error);
+                continue;
+            }
         };
         let task = snapshot.task();
         if let Some(claim) = store
@@ -94,5 +107,8 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
             };
         }
     }
-    Ok(())
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }

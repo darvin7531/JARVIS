@@ -383,7 +383,8 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                             .env("JARVIS_CLAIM_FD", fd.to_string())
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
-                            .stderr(Stdio::null())
+                            // ponytail: repeated invalid entries log each poll; add rate limiting if noisy.
+                            .stderr(Stdio::inherit())
                             .spawn()
                             .map_err(|_| "worker_failed")?;
                         children.push((child, receiver, None));
