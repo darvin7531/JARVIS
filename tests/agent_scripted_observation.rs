@@ -8,7 +8,7 @@ use std::{
 
 #[test]
 fn scripted_read_then_claim_requires_independent_verification() {
-    for case in ["valid", "false_claim", "outside_scope"] {
+    for case in ["valid", "false_claim", "outside_scope", "prior_step"] {
         let root = std::env::temp_dir().join(format!("r07-scripted-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store
@@ -53,6 +53,28 @@ fn scripted_read_then_claim_requires_independent_verification() {
         let script = json!([{"kind":"tool","request":proposed},{"kind":"claim","value":if case == "false_claim" { "forged" } else { value }}]);
         let owner_path = root.join("owner.json");
         let script_path = root.join("script.json");
+        if case == "prior_step" {
+            let mut first_owner = owner.clone();
+            first_owner["mode"] = json!("read_only");
+            std::fs::write(&owner_path, first_owner.to_string()).unwrap();
+            std::fs::write(&script_path, json!([{"kind":"continue"}]).to_string()).unwrap();
+            let first = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["agent", "--owner"])
+                .arg(&owner_path)
+                .arg("--mock-response")
+                .arg(&script_path)
+                .output()
+                .unwrap();
+            assert!(!first.status.success());
+            assert!(String::from_utf8_lossy(&first.stderr).contains("agent_steps"));
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64) = db
+                .query_row("SELECT steps,pending FROM agent_runtime WHERE task_id='task'", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .unwrap();
+            assert_eq!(state, (1, 0));
+        }
         std::fs::write(&owner_path, owner.to_string()).unwrap();
         std::fs::write(&script_path, script.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
