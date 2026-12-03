@@ -107,7 +107,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
             assert!(!status.success());
         } else {
             assert!(status.success(), "{case}: {lines:?}");
-            assert!(lines.iter().any(|line| line.contains(if case == "changed" { "SCRIPTED_RESULT:Err(\"agent_verify\")" } else { "SCRIPTED_RESULT:Err(" })), "{case}: {lines:?}");
+            assert!(lines.iter().any(|line| line.contains(if case == "changed" { "SCRIPTED_RESULT:Err(\"agent_verify\")" } else { "SCRIPTED_RESULT:Err(\"cancelled\")" })), "{case}: {lines:?}");
         }
         assert_eq!(state(), if case == "changed" { (0, 1, 1, 1, 2, 2) } else { (1, 0, 1, 0, 1, 1) }, "{case}");
         let restarted = spawn("restart").wait_with_output().unwrap();
