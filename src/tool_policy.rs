@@ -182,6 +182,7 @@ pub struct Broker {
     approval: Option<(crate::storage::SqliteStore, String, String, i64)>,
     executions: usize,
     claim: Option<crate::storage::WorkerClaim>,
+    diagnostic_grant: bool,
 }
 
 impl Broker {
@@ -191,6 +192,7 @@ impl Broker {
             approval: None,
             executions: 0,
             claim: None,
+            diagnostic_grant: false,
         }
     }
 
@@ -207,7 +209,13 @@ impl Broker {
             approval: Some((store, id, task, revision)),
             executions: 0,
             claim: None,
+            diagnostic_grant: false,
         }
+    }
+
+    pub fn with_diagnostic_grant(mut self) -> Self {
+        self.diagnostic_grant = true;
+        self
     }
 
     pub fn with_claim(mut self, claim: crate::storage::WorkerClaim) -> Self {
@@ -256,15 +264,15 @@ impl Broker {
         let tool = validate_request(&self.contract, request)?;
         let contract = &self.contract;
         let (store, id, task, revision) = self.approval.as_mut().ok_or(BrokerError::Denied)?;
-        match store.consume_tool_approval(
-            id,
-            task,
-            *revision,
-            request,
-            contract.expires_at,
-            self.claim.as_ref(),
-            cancelled,
-        ) {
+        let mut execution_id = id.clone();
+        let admitted = if self.diagnostic_grant {
+            store.consume_tool_authority(id, task, *revision, request, contract.expires_at,
+                self.claim.as_ref(), cancelled, true, &mut execution_id)
+        } else {
+            store.consume_tool_approval(id, task, *revision, request, contract.expires_at,
+                self.claim.as_ref(), cancelled)
+        };
+        match admitted {
             Ok(Some(true)) => {}
             Ok(None) => return Err(BrokerError::ReconciliationRequired),
             Ok(Some(false)) if cancelled.load(Ordering::Relaxed) => {
@@ -276,7 +284,7 @@ impl Broker {
         tests::pause_after_intent();
         // A consumed approval remains pending on a failed freshness check; the
         // owner must reconcile the durable intent before any further call.
-        if !store.tool_approval_is_fresh(id).unwrap_or(false)
+        if !store.tool_approval_is_fresh(&execution_id).unwrap_or(false)
             || !store
                 .dispatch_claim_authorized(task, *revision, self.claim.as_ref())
                 .unwrap_or(false)
@@ -301,7 +309,7 @@ impl Broker {
         #[cfg(test)]
         tests::pause_after_write(cancelled);
         store
-            .record_tool_outcome(id, task, *revision)
+            .record_tool_outcome(&execution_id, task, *revision)
             .map_err(|_| BrokerError::OutcomeUncertain)?;
         Ok(result)
     }

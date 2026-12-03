@@ -57,6 +57,7 @@ pub enum RecoveryOutcome {
 
 const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, request TEXT NOT NULL, contract TEXT NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')));";
 const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
+const DIAGNOSTIC_GRANT_SCHEMA: &str = "CREATE TABLE diagnostic_grants (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, revision INTEGER NOT NULL, request TEXT NOT NULL, expires INTEGER NOT NULL, remaining INTEGER NOT NULL CHECK(remaining BETWEEN 0 AND 100));";
 const RESTORE_QUARANTINE_SCHEMA: &str = "CREATE TABLE task_restore_quarantine (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id));";
 const AGENT_ADMISSION_GUARD_SCHEMA: &str = "CREATE TABLE agent_admission_guard (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, PRIMARY KEY(task_id, revision));";
 const MIGRATE_AGENT_GUARD: &str = "ALTER TABLE agent_admission_guard ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1));";
@@ -208,6 +209,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     }
     if version >= 29 {
         expected.execute_batch(MIGRATE_AGENT_GUARD)?;
+    }
+    if version >= 30 {
+        expected.execute_batch(DIAGNOSTIC_GRANT_SCHEMA)?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
@@ -762,7 +766,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=29).contains(&version) {
+        if !(0..=30).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -889,6 +893,10 @@ impl SqliteStore {
             tx.execute_batch(MIGRATE_AGENT_GUARD)?;
             tx.execute_batch("UPDATE agent_admission_guard SET closed = 1 WHERE EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = agent_admission_guard.task_id AND r.revision = agent_admission_guard.revision AND r.closed = 1);")?;
             tx.pragma_update(None, "user_version", 29)?;
+        }
+        if version < 30 {
+            tx.execute_batch(DIAGNOSTIC_GRANT_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 30)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -1259,6 +1267,32 @@ impl SqliteStore {
         Ok(())
     }
 
+    // Trusted owner only. Grants cover one exact canonical mock read request.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_diagnostic_grant(
+        &mut self, id: &str, task: &str, revision: i64,
+        request: &crate::tool_policy::ToolRequest, expires: std::time::SystemTime,
+        max_calls: u32, cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), StorageError> {
+        let expires = i64::try_from(expires.duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| StorageError::OperationFailed)?.as_secs())
+            .map_err(|_| StorageError::OperationFailed)?;
+        if id.is_empty() || id.len() > 128 || task.is_empty() || revision < 0
+            || !(1..=100).contains(&max_calls) || request.tool != "read" || request.action != "read"
+            || request.resource.len() > 128 || !flat_mock(&request.resource)
+            || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err()
+        { return Err(StorageError::OperationFailed); }
+        let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return Err(StorageError::OperationFailed); }
+        let changed = tx.execute("INSERT INTO diagnostic_grants (id, task_id, revision, request, expires, remaining) SELECT ?1, id, version, ?4, ?5, ?6 FROM tasks WHERE id=?2 AND version=?3 AND ?5 > CAST(strftime('%s','now') AS INTEGER) AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id,task,revision,request,expires,max_calls])?;
+        if changed != 1 || cancelled.load(std::sync::atomic::Ordering::Relaxed) { return Err(StorageError::OperationFailed); }
+        let event = serde_json::json!({"type":"diagnostic_grant_issued", "grant_id":id,"max_calls":max_calls}).to_string();
+        tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     // Trusted owner only: untrusted requests must never reach this method.
     pub fn issue_tool_approval(
         &mut self,
@@ -1466,6 +1500,16 @@ impl SqliteStore {
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn consume_tool_approval(
+        &mut self, id: &str, task: &str, revision: i64,
+        request: &crate::tool_policy::ToolRequest, contract_expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>, cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<Option<bool>, StorageError> {
+        let mut execution_id = id.to_owned();
+        self.consume_tool_authority(id, task, revision, request, contract_expires, claim, cancelled, false, &mut execution_id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn consume_tool_authority(
         &mut self,
         id: &str,
         task: &str,
@@ -1474,6 +1518,8 @@ impl SqliteStore {
         contract_expires: std::time::SystemTime,
         claim: Option<&WorkerClaim>,
         cancelled: &std::sync::atomic::AtomicBool,
+        grant: bool,
+        execution_id: &mut String,
     ) -> Result<Option<bool>, StorageError> {
         let tx = self
             .db
@@ -1513,6 +1559,10 @@ impl SqliteStore {
                 return Ok(Some(false));
             }
         }
+        if grant && (request.tool != "read" || request.action != "read" || !flat_mock(&request.resource)
+            || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err()) {
+            return Ok(Some(false));
+        }
         let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
         let now = i64::try_from(
             std::time::SystemTime::now()
@@ -1524,6 +1574,15 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= contract_expires {
             return Ok(Some(false));
         }
+        if grant {
+            let changed = tx.execute("UPDATE diagnostic_grants SET remaining=remaining-1 WHERE id=?1 AND task_id=?2 AND revision=?3 AND request=?4 AND expires>?5 AND remaining>0 AND EXISTS(SELECT 1 FROM tasks WHERE id=?2 AND version=?3) AND NOT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id,task,revision,request,now])?;
+            if changed != 1 { return Ok(Some(false)); }
+            *execution_id = tx.query_row("SELECT 'grant-use:' || lower(hex(randomblob(16)))", [], |r| r.get(0))?;
+            tx.execute("INSERT INTO tool_approvals (id,task_id,revision,request,expires) SELECT ?1,task_id,revision,request,expires FROM diagnostic_grants WHERE id=?2", params![execution_id.as_str(),id])?;
+            let event = serde_json::json!({"type":"diagnostic_grant_consumed","grant_id":id,"approval_id":execution_id.as_str()}).to_string();
+            tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
+        }
+        let id = execution_id.as_str();
         let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1) AND NOT EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id=?2 AND p.request=?4 AND (p.approval_id IS NOT ?1 OR p.status != 'approved' OR p.task_id != ?2 OR p.revision != ?3 OR p.expires <= ?5))", params![id, task, revision, request, now])?;
         if changed != 1 {
             return Ok(Some(false));
