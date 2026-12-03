@@ -419,9 +419,15 @@ pub fn run_configured_with_claim(
     run_owner_inner(owner_file, config_file, true, Some(claim), false)
 }
 
-pub fn worker_owner(path: &OsStr, store: &std::path::Path, mock_observe_only: bool) -> Result<String, &'static str> {
+pub fn worker_owner(
+    path: &OsStr,
+    store: &std::path::Path,
+    mock_observe_only: bool,
+) -> Result<String, &'static str> {
     let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
-    if mock_observe_only && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource)) {
+    if mock_observe_only
+        && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource))
+    {
         return Err("agent_input");
     }
     if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
@@ -455,7 +461,9 @@ fn run_owner_inner(
 ) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
-    if mock_observe_only && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource)) {
+    if mock_observe_only
+        && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource))
+    {
         return Err("agent_input");
     }
     let owner_binding = owner_binding(&owner)?;

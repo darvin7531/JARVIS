@@ -33,12 +33,32 @@ fn worker_runs_explicit_mock_observation() {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
     let root = std::env::temp_dir().join(format!("jarvis-worker-mock-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
-    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                version: 1,
+                title: "test".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     store.enqueue_task("task", "mock/item").unwrap();
     store.initialize_tool_budget(2).unwrap();
     let expiry = SystemTime::now() + Duration::from_secs(300);
-    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
-    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    let request = ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/item".into(),
+        data_class: DataClass::Public,
+        arguments: json!({"text":""}),
+    };
+    for id in ["first", "verify"] {
+        store
+            .issue_tool_approval(id, "task", 1, &request, expiry)
+            .unwrap();
+    }
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
@@ -50,14 +70,30 @@ fn worker_runs_explicit_mock_observation() {
     let worker_path = root.join("worker.json");
     for case in ["both", "neither", "write", "nonflat"] {
         let mut candidate = owner.clone();
-        if case == "write" { candidate["mode"] = json!("write"); }
-        if case == "nonflat" { candidate["resource"] = json!("server/host"); }
+        if case == "write" {
+            candidate["mode"] = json!("write");
+        }
+        if case == "nonflat" {
+            candidate["resource"] = json!("server/host");
+        }
         std::fs::write(root.join("owner.json"), candidate.to_string()).unwrap();
         let mut entry = json!({"owner":root.join("owner.json")});
-        if case != "neither" { entry["mock_response"] = json!(root.join("script.json")); }
-        if case == "both" { entry["config"] = json!(root.join("script.json")); }
-        std::fs::write(&worker_path, json!({"store":root,"owners":[entry]}).to_string()).unwrap();
-        let rejected = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["worker","--once","--config"]).arg(&worker_path).output().unwrap();
+        if case != "neither" {
+            entry["mock_response"] = json!(root.join("script.json"));
+        }
+        if case == "both" {
+            entry["config"] = json!(root.join("script.json"));
+        }
+        std::fs::write(
+            &worker_path,
+            json!({"store":root,"owners":[entry]}).to_string(),
+        )
+        .unwrap();
+        let rejected = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["worker", "--once", "--config"])
+            .arg(&worker_path)
+            .output()
+            .unwrap();
         assert!(!rejected.status.success(), "{case}");
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let untouched: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM task_queue WHERE task_id='task' AND state='queued'), (SELECT count(*) FROM tool_executions), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
@@ -65,8 +101,16 @@ fn worker_runs_explicit_mock_observation() {
     }
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["worker","--once","--config"]).arg(root.join("worker.json")).output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["worker", "--once", "--config"])
+        .arg(root.join("worker.json"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64) = db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM tool_executions WHERE pending=0), (SELECT count(*) FROM task_queue WHERE task_id='task' AND state='closed')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(state, (2, 2, 1));

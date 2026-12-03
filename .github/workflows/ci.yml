@@ -12,7 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
-      - run: cargo test --locked --bin jarvis agent::tests::workers_run_disjoint_mock_observations_and_block_conflict -- --exact
+      - run: cargo test --locked --features ci-mock-hooks --bin jarvis agent::tests::workers_run_disjoint_mock_observations_and_block_conflict -- --exact
       - run: cargo test --locked --test scheduler_worker worker_runs_explicit_mock_observation -- --exact
       - run: cargo test --locked --lib storage::backup_tests::second_mock_decision_blocks_unproven_pending_executions -- --exact
       - run: cargo test --locked --bin jarvis agent::tests::claimed_scripted_observation_with_disjoint_pending_intent -- --exact
