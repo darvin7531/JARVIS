@@ -437,6 +437,98 @@ mod tests {
     }
 
     #[test]
+    fn revocation_after_admission_preserves_intent_but_blocks_later_calls() {
+        use std::sync::{atomic::AtomicBool, Arc, Barrier};
+        let path =
+            std::env::temp_dir().join(format!("jarvis-revoke-inflight-{}", std::process::id()));
+        let mut store = SqliteStore::create(&path).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.initialize_tool_budget(2).unwrap();
+        let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}})).unwrap();
+        store
+            .issue_diagnostic_grant(
+                "g",
+                "task",
+                1,
+                &request,
+                SystemTime::now() + Duration::from_secs(300),
+                2,
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        drop(store);
+        let barrier = Arc::new(Barrier::new(2));
+        let child_barrier = barrier.clone();
+        let child_path = path.clone();
+        let child_request: ToolRequest =
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        let worker = std::thread::spawn(move || {
+            AFTER_INTENT.with(|hook| *hook.borrow_mut() = Some(child_barrier));
+            let contract = TaskContract {
+                scopes: vec![Scope::Read],
+                tool: "read".into(),
+                action: "read".into(),
+                resource: "mock/item".into(),
+                denied_resources: vec![],
+                data_class: DataClass::Public,
+                permitted_text: String::new(),
+                expires_at: SystemTime::now() + Duration::from_secs(300),
+            };
+            let mut broker = Broker::with_approval(
+                contract,
+                SqliteStore::open(&child_path).unwrap(),
+                "g".into(),
+                "task".into(),
+                1,
+            )
+            .with_diagnostic_grant();
+            broker.call(&child_request)
+        });
+        barrier.wait();
+        let mut store = SqliteStore::open(&path).unwrap();
+        let revoked = store.revoke_diagnostic_grant("g", "task", 1, &AtomicBool::new(false));
+        barrier.wait();
+        assert!(revoked.is_ok());
+        assert!(worker.join().unwrap().is_ok());
+        drop(store);
+        let contract = TaskContract {
+            scopes: vec![Scope::Read],
+            tool: "read".into(),
+            action: "read".into(),
+            resource: "mock/item".into(),
+            denied_resources: vec![],
+            data_class: DataClass::Public,
+            permitted_text: String::new(),
+            expires_at: SystemTime::now() + Duration::from_secs(300),
+        };
+        let mut broker = Broker::with_approval(
+            contract,
+            SqliteStore::open(&path).unwrap(),
+            "g".into(),
+            "task".into(),
+            1,
+        )
+        .with_diagnostic_grant();
+        assert_eq!(broker.call(&request), Err(BrokerError::Denied));
+        drop(broker);
+        let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+        let state: (i64,i64,i64,i64) = db.query_row("SELECT (SELECT remaining FROM diagnostic_grants WHERE id='g'),(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE pending=0),(SELECT count(*) FROM events WHERE event LIKE '%diagnostic_grant_revoked%')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+        assert_eq!(state, (0, 1, 1, 1));
+        drop(db);
+        std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
     fn cancellation_or_expiry_after_intent_quarantines_without_dispatch() {
         for cancel in [true, false] {
             let path = std::env::temp_dir().join(format!(

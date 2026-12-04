@@ -1316,6 +1316,37 @@ impl SqliteStore {
         Ok(())
     }
 
+    /// Revoke remaining grant uses without altering admitted intents or charges.
+    pub fn revoke_diagnostic_grant(
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
+        let remaining: i64 = tx.query_row(
+            "SELECT remaining FROM diagnostic_grants WHERE id=?1 AND task_id=?2 AND revision=?3",
+            params![id, task, revision], |row| row.get(0),
+        ).map_err(|_| StorageError::OperationFailed)?;
+        tx.execute(
+            "UPDATE diagnostic_grants SET remaining=0 WHERE id=?1 AND task_id=?2 AND revision=?3",
+            params![id, task, revision],
+        )?;
+        let event = serde_json::json!({"type":"diagnostic_grant_revoked","grant_id":id,"remaining":remaining}).to_string();
+        tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // Trusted owner only: untrusted requests must never reach this method.
     pub fn issue_tool_approval(
         &mut self,

@@ -131,6 +131,36 @@ struct GrantInput {
     request: ToolRequest,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeGrantInput {
+    store: PathBuf,
+    task: String,
+    revision: i64,
+    grant: String,
+}
+
+pub fn revoke_grant(path: &OsStr) -> Result<(), &'static str> {
+    let input: RevokeGrantInput =
+        serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    let deadline = SystemTime::now()
+        .checked_add(Duration::from_secs(300))
+        .ok_or("agent_input")?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    let details = serde_json::json!({"operation":"revoke_grant","store":input.store,"task":input.task,"revision":input.revision,"grant":input.grant,"warning":"Already admitted calls may still dispatch; no charges or intents are refunded."});
+    if !owner_decision(&details, deadline, &cancelled)? {
+        return Err("agent_denied");
+    }
+    SqliteStore::open(&input.store)
+        .map_err(|_| "agent_storage")?
+        .revoke_diagnostic_grant(&input.grant, &input.task, input.revision, &cancelled)
+        .map_err(|_| "agent_storage")
+}
+
 pub fn grant(path: &OsStr) -> Result<(), &'static str> {
     let input: GrantInput =
         serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;

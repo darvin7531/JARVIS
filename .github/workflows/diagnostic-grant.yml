@@ -12,5 +12,6 @@ jobs:
         with:
           toolchain: 1.89.0
       - run: cargo test --locked --test diagnostic_revoke
+      - run: cargo test --locked --lib tool_policy::tests::revocation_after_admission_preserves_intent_but_blocks_later_calls -- --exact
       - run: cargo test --locked --test diagnostic_grant
       - run: cargo test --locked --lib tool_policy::tests::killed_diagnostic_read_keeps_consumed_intent_and_blocks_replay -- --exact
