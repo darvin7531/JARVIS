@@ -1,5 +1,7 @@
 use jarvis::storage::{AgentResult, SqliteStore};
-use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
+use jarvis::tool_policy::{
+    Broker, BrokerError, DataClass, ExecutionOutcome, Scope, TaskContract, ToolRequest,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::provider::{MockProvider, Provider, Request};
@@ -991,7 +993,7 @@ fn run_owner_inner(
     } else {
         None
     };
-    let outcome = broker.call_cancellable(&proposal, &cancelled);
+    let outcome = broker.execute_cancellable(&proposal, &cancelled);
     drop(broker);
     #[cfg(test)]
     if let Some(db) = executor_fault {
@@ -1002,16 +1004,17 @@ fn run_owner_inner(
         db.execute_batch("DROP TRIGGER test_reject_outcome")
             .unwrap();
     }
-    if outcome == Err(BrokerError::OutcomeUncertain) {
-        return Err("agent_outcome_uncertain");
+    if let ExecutionOutcome::Uncertain(error) = &outcome {
+        return Err(if *error == BrokerError::ReconciliationRequired {
+            "agent_reconciliation_required"
+        } else {
+            "agent_outcome_uncertain"
+        });
     }
-    if outcome == Err(BrokerError::ReconciliationRequired) {
-        return Err("agent_reconciliation_required");
-    }
-    if outcome == Err(BrokerError::Cancelled) {
+    if matches!(outcome, ExecutionOutcome::NotExecuted(BrokerError::Cancelled)) {
         return Err("cancelled");
     }
-    if outcome.is_err() {
+    if matches!(outcome, ExecutionOutcome::NotExecuted(_)) {
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         store
             .finish_agent_result_with_claim(
@@ -1053,11 +1056,11 @@ fn run_owner_inner(
         let verified = if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
             || std::env::var_os("JARVIS_EXECUTOR_UID").is_some()
         {
-            matches!(outcome, Ok(ref value) if value == &owner.expected
-                && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, value))
+            matches!(outcome, ExecutionOutcome::Executed(ref value) if value.as_deref().unwrap_or_default() == owner.expected
+                && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, value.as_deref().unwrap_or_default()))
         } else {
             matches!(state, Ok((ref value, Some(ref stored_class))) if value == &owner.expected && stored_class == class)
-                && matches!(outcome, Ok(ref value) if value == &owner.expected)
+                && matches!(outcome, ExecutionOutcome::Executed(ref value) if value.as_deref().unwrap_or_default() == owner.expected)
         };
         #[cfg(test)]
         OWNER_AFTER_VERIFY.with(|hook| {
@@ -1157,7 +1160,7 @@ fn run_owner_inner(
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
         db.execute_batch("CREATE TRIGGER test_reject_read_outcome BEFORE INSERT ON events WHEN NEW.event LIKE '%tool_execution_outcome%' BEGIN SELECT RAISE(ABORT, 'test outcome failure'); END; CREATE TRIGGER test_reject_checkpoint BEFORE INSERT ON events WHEN NEW.event LIKE '%checkpoint%' BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END;").unwrap();
     }
-    let observed = broker.read_cancellable(&read, &cancelled);
+    let observed = broker.execute_cancellable(&read, &cancelled);
     drop(broker);
     #[cfg(test)]
     OWNER_AFTER_VERIFY.with(|hook| {
@@ -1169,16 +1172,14 @@ fn run_owner_inner(
             }
         }
     });
-    if observed.is_ok() && cancelled.load(Ordering::Relaxed) {
+    if matches!(observed, ExecutionOutcome::Executed(_)) && cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
     let status = match observed {
-        Ok(Some(value)) if value == owner.expected => "verified",
-        Ok(_) => "verification_failed",
-        Err(BrokerError::OutcomeUncertain | BrokerError::ReconciliationRequired) => {
-            "verification_uncertain"
-        }
-        Err(_) => "verification_incomplete",
+        ExecutionOutcome::Executed(Some(value)) if value == owner.expected => "verified",
+        ExecutionOutcome::Executed(_) => "verification_failed",
+        ExecutionOutcome::Uncertain(_) => "verification_uncertain",
+        ExecutionOutcome::NotExecuted(_) => "verification_incomplete",
     };
     let storage_error = if status == "verification_uncertain" {
         "agent_verification_uncertain"
@@ -1224,6 +1225,18 @@ fn run_owner_inner(
     }
     println!("{}", serde_json::json!({"status":status}));
     Ok(())
+}
+
+fn agent_tool_result(outcome: ExecutionOutcome) -> Result<Option<String>, &'static str> {
+    match outcome {
+        ExecutionOutcome::Executed(value) => Ok(value),
+        ExecutionOutcome::NotExecuted(BrokerError::Cancelled) => Err("cancelled"),
+        ExecutionOutcome::NotExecuted(_) => Err("agent_tool"),
+        ExecutionOutcome::Uncertain(BrokerError::ReconciliationRequired) => {
+            Err("agent_reconciliation_required")
+        }
+        ExecutionOutcome::Uncertain(_) => Err("agent_outcome_uncertain"),
+    }
 }
 
 // One-shot observation deliberately remains pending across all external calls.
@@ -1393,14 +1406,10 @@ fn observe_inner(
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        broker
-            .read_cancellable(request, cancelled)
-            .map_err(|error| match error {
-                BrokerError::Cancelled => "cancelled",
-                BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
-                BrokerError::ReconciliationRequired => "agent_reconciliation_required",
-                _ => "agent_tool",
-            })
+        if request.tool != "read" {
+            return Err("agent_tool");
+        }
+        agent_tool_result(broker.execute_cancellable(request, cancelled))
     };
     let inert = |request: &ToolRequest| -> Result<String, &'static str> {
         let contract = inert_contract().ok_or("agent_tool")?;
@@ -1416,14 +1425,7 @@ fn observe_inner(
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        broker
-            .call_cancellable(request, cancelled)
-            .map_err(|error| match error {
-                BrokerError::Cancelled => "cancelled",
-                BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
-                BrokerError::ReconciliationRequired => "agent_reconciliation_required",
-                _ => "agent_tool",
-            })
+        agent_tool_result(broker.execute_cancellable(request, cancelled)).map(Option::unwrap_or_default)
     };
     let proposed = if owner.mode == Mode::ModelObserve {
         match model_decision(&[], &[])? {
