@@ -1579,16 +1579,46 @@ impl SqliteStore {
     }
 
     pub(crate) fn mock_write(
-        &self,
-        resource: &str,
+        &mut self,
+        request: &crate::tool_policy::ToolRequest,
         value: &str,
-        class: crate::tool_policy::DataClass,
-    ) -> Result<(), StorageError> {
-        let changed = self.db.execute("INSERT INTO mock_state (resource, value, data_class) VALUES (?1, ?2, ?3) ON CONFLICT(resource) DO UPDATE SET value = excluded.value WHERE mock_state.data_class = excluded.data_class", params![resource, value, mock_class(class)])?;
+        authority: (
+            &str,
+            &str,
+            i64,
+            std::time::SystemTime,
+            Option<&WorkerClaim>,
+            &std::sync::atomic::AtomicBool,
+        ),
+    ) -> Result<bool, StorageError> {
+        let (id, task, revision, expires, claim, cancelled) = authority;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let fresh: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id JOIN tasks t ON t.id=a.task_id WHERE a.id=?1 AND a.task_id=?2 AND a.revision=?3 AND t.version=?3 AND a.consumed=1 AND e.pending=1 AND a.expires > CAST(strftime('%s','now') AS INTEGER))", params![id, task, revision], |r| r.get(0))?;
+        if !fresh
+            || !claim_authorized(&tx, task, revision, claim)?
+            || std::time::SystemTime::now() >= expires
+            || cancelled.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Ok(false);
+        }
+        let changed = tx.execute("INSERT INTO mock_state (resource, value, data_class) VALUES (?1, ?2, ?3) ON CONFLICT(resource) DO UPDATE SET value = excluded.value WHERE mock_state.data_class = excluded.data_class", params![request.resource, value, mock_class(request.data_class)])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
-        Ok(())
+        if std::time::SystemTime::now() >= expires
+            || cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || !claim_authorized(&tx, task, revision, claim)?
+        {
+            return Ok(false);
+        }
+        let fresh: bool = tx.query_row("SELECT expires > CAST(strftime('%s','now') AS INTEGER) FROM tool_approvals WHERE id=?1", [id], |r| r.get(0))?;
+        if !fresh {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub(crate) fn mock_read(
