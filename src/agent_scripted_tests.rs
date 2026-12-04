@@ -450,8 +450,17 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let denied = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let mut authorize = spawn("authorize");
+    authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let authorized = authorize.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&authorized.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&authorized.stdout));
+    child.stdin.take().unwrap().write_all(b"x").unwrap();
+    let mut remaining = String::new();
+    std::io::Read::read_to_string(&mut output, &mut remaining).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(remaining.contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{remaining}");
     let owner_path = root.join("owner.json");
     let original_owner = std::fs::read(&owner_path).unwrap();
     let mut changed: serde_json::Value = serde_json::from_slice(&original_owner).unwrap();
@@ -460,15 +469,11 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     let denied = spawn("restart").wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
     std::fs::write(&owner_path, original_owner).unwrap();
-    let denied = spawn("restart").wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
-    let mut authorize = spawn("authorize");
-    authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
-    let authorized = authorize.wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&authorized.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&authorized.stdout));
     let restarted = spawn("restart").wait_with_output().unwrap();
     assert!(restarted.status.success());
     assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&restarted.stdout));
+    let replay = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify'), (SELECT terminal FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(state, (2,1,1,1));
