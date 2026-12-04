@@ -1293,16 +1293,9 @@ fn observe_inner(
             "agent_storage"
         }
     })?;
-    let resumed_value = if !admitted {
-        match binding.as_ref() {
-            Some(binding) => store
-                .take_mock_checkpoint(&owner.task, owner.revision, binding, cancelled, expires)
-                .map_err(|_| "agent_storage")?,
-            None => None,
-        }
-    } else {
-        None
-    };
+    // A surviving checkpoint is not authority to resume after a process exit.
+    // Until durable owner authorization is implemented, restart fails closed.
+    let resumed_value: Option<String> = None;
     if !admitted && resumed_value.is_none() {
         return Err("agent_steps");
     }
