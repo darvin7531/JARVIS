@@ -99,6 +99,10 @@ impl SecretStore {
             file.write_all(value)?;
             file.sync_all()?;
             fs::hard_link(&pending, self.entry(&name.0))?;
+            #[cfg(test)]
+            if std::env::var_os("JARVIS_TEST_CRASH_AFTER_PUBLISH").is_some() {
+                unsafe { libc::_exit(42) };
+            }
             fs::remove_file(&pending)?;
             self.dir.sync_all()
         })();
@@ -136,5 +140,35 @@ impl SecretStore {
             ));
         }
         Ok(Secret(bytes))
+    }
+}
+
+#[cfg(test)]
+mod crash_tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn crash_after_publication_leaves_readable_credential() {
+        let root = std::env::temp_dir().join(format!("jarvis-secret-crash-{}", std::process::id()));
+        if let Some(path) = std::env::var_os("JARVIS_TEST_SECRET_PATH") {
+            let store = SecretStore::open(Path::new(&path)).unwrap();
+            store.provision(&CredentialRef::parse("host").unwrap(), b"synthetic-crash-value").unwrap();
+            panic!("crash hook did not fire");
+        }
+        let _ = fs::remove_dir_all(&root);
+        SecretStore::create(&root).unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "secret_store::crash_tests::crash_after_publication_leaves_readable_credential"])
+            .env("JARVIS_TEST_SECRET_PATH", &root)
+            .env("JARVIS_TEST_CRASH_AFTER_PUBLISH", "1")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(42));
+        let store = SecretStore::open(&root).unwrap();
+        let value = store.read(&CredentialRef::parse("host").unwrap());
+        assert!(value.is_ok(), "published credential must remain readable after crash");
+        assert!(value.unwrap().expose() == b"synthetic-crash-value");
+        fs::remove_dir_all(root).unwrap();
     }
 }
