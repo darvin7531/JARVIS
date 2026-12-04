@@ -220,7 +220,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
         expected.execute_batch(MOCK_RESUME_MIGRATION)?;
     }
     if version >= 33 {
-        expected.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;")?;
+        expected.execute_batch(
+            "ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;",
+        )?;
     }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
