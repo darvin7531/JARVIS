@@ -140,6 +140,7 @@ fn scripted_boundary_child() {
     let worker = mode.starts_with("worker_");
     if mode != "restart" && mode != "worker_restart" {
         let after_verify = mode == "verify_crash";
+        let after_checkpoint = mode == "safe_crash";
         let after_reservation = matches!(mode.as_str(), "decision_crash" | "worker_decision_crash");
         let pause: ObserveHook = Box::new(move |cancelled| {
             println!("SCRIPTED_READ_COMPLETE");
@@ -154,7 +155,9 @@ fn scripted_boundary_child() {
                 assert!(cancelled.load(Ordering::Relaxed));
             }
         });
-        if after_verify {
+        if after_checkpoint {
+            OBSERVE_AFTER_SAFE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(pause));
+        } else if after_verify {
             OBSERVE_AFTER_SECOND_READ.with(|hook| *hook.borrow_mut() = Some(pause));
         } else if after_reservation {
             OBSERVE_SECOND_DECISION.with(|hook| *hook.borrow_mut() = Some(pause));
@@ -432,7 +435,7 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
         .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
         .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", mode)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut child = spawn("crash");
+    let mut child = spawn("safe_crash");
     let mut output = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
