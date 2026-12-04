@@ -2209,6 +2209,7 @@ impl SqliteStore {
     }
 
     /// Confirm recovery only against the exact saved contract and current budget.
+    #[allow(clippy::too_many_arguments)]
     pub fn authorize_mock_resume(
         &mut self,
         task: &str,
@@ -2244,6 +2245,7 @@ impl SqliteStore {
     }
 
     /// Atomically take the checkpoint: the winner alone may advance; crashes thereafter quarantine.
+    #[allow(clippy::too_many_arguments)]
     pub fn take_mock_checkpoint(
         &mut self,
         task: &str,

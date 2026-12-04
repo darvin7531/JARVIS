@@ -27,7 +27,10 @@ impl Config {
         let Some(budget) = self.budget.as_ref() else {
             return false;
         };
-        match (std::fs::canonicalize(&budget.workspace), std::fs::canonicalize(store)) {
+        match (
+            std::fs::canonicalize(&budget.workspace),
+            std::fs::canonicalize(store),
+        ) {
             (Ok(workspace), Ok(owner)) => workspace == owner,
             _ => false,
         }
