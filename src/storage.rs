@@ -494,6 +494,37 @@ impl SqliteStore {
         ).optional()?)
     }
 
+    /// Explicit owner reconciliation; old approvals and histories are never rewritten.
+    pub fn migrate_legacy_mock(
+        &mut self,
+        task: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), StorageError> {
+        if from.is_empty() || flat_mock(from) || !flat_mock(to) {
+            return Err(StorageError::OperationFailed);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // ponytail: require a globally quiescent workspace; per-resource proofs can relax this.
+        let busy: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM task_resource_locks) OR EXISTS(SELECT 1 FROM task_queue WHERE state NOT IN ('closed','cancelled')) OR EXISTS(SELECT 1 FROM tool_approvals WHERE consumed=0 AND expires>CAST(strftime('%s','now') AS INTEGER)) OR EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) OR EXISTS(SELECT 1 FROM diagnostic_grants WHERE remaining>0 AND expires>CAST(strftime('%s','now') AS INTEGER)) OR EXISTS(SELECT 1 FROM tool_proposals WHERE status IN ('pending','approved') AND expires>CAST(strftime('%s','now') AS INTEGER)) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) OR EXISTS(SELECT 1 FROM agent_runtime WHERE closed=0) OR EXISTS(SELECT 1 FROM task_restore_quarantine WHERE closed=0)", [], |row| row.get(0))?;
+        if busy {
+            return Err(StorageError::OperationFailed);
+        }
+        let changed = tx.execute("UPDATE mock_state SET resource=?2 WHERE resource=?1 AND NOT EXISTS(SELECT 1 FROM mock_state WHERE resource=?2)", params![from, to])?;
+        if changed != 1 {
+            return Err(StorageError::OperationFailed);
+        }
+        let event = serde_json::json!({"type":"legacy_mock_migrated","from":from,"to":to}).to_string();
+        let audited = tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) SELECT id,?2,version,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM tasks WHERE id=?1", params![task,event])?;
+        if audited != 1 {
+            return Err(StorageError::OperationFailed);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {
