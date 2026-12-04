@@ -11,6 +11,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
+      - run: cargo test --locked --bin jarvis agent::tests::queued_worker_persists_completed_public_checkpoint -- --exact --nocapture
       - run: cargo test --locked --test agent_scripted_observation -- --nocapture
       - name: Scripted branching
         if: always()
