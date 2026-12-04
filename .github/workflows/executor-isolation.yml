@@ -37,6 +37,10 @@ jobs:
           trap 'sudo pkill -u jarvis-executor || true; wait "$server" || true; sudo rm -rf "$dir/resource"; rm -rf "$dir"' EXIT
           for i in $(seq 1 100); do [ -S "$JARVIS_EXECUTOR_SOCKET" ] && break; sleep .1; done
           test -S "$JARVIS_EXECUTOR_SOCKET"
+          export JARVIS_TEST_SECRET_STORE="$dir/core-secrets"
+          cargo build --locked
+          target/debug/jarvis secret init --store "$JARVIS_TEST_SECRET_STORE"
+          printf '%s' 'synthetic-cross-boundary-secret-9f2d' | target/debug/jarvis secret provision --store "$JARVIS_TEST_SECRET_STORE" --ref fixture
           cargo test --locked --test agent_observation isolated_agent_requires_independent_external_evidence -- --ignored --nocapture
           cargo test --locked --lib tool_policy::tests::isolated_cancel_or_expiry_after_connect_never_dispatches -- --ignored --exact --nocapture
           cargo test --locked --test isolated_executor -- --ignored --nocapture
