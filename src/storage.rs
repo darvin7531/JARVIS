@@ -318,6 +318,12 @@ fn claim_authorized(
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
 }
 
+// ponytail: unrelated event activity invalidates a prompt; use per-resource generations if contention matters.
+fn mock_resume_snapshot(db: &Connection, task: &str, revision: i64, binding: &[u8; 32]) -> Result<Option<serde_json::Value>, StorageError> {
+    let raw: Option<String> = db.query_row("SELECT json_object('value',c.value,'binding',hex(c.binding),'live_token_hash',hex(c.live_token),'authorized',c.authorized,'consumed',c.consumed,'saved_budget_used',c.budget_used,'saved_budget_limit',c.budget_limit,'saved_budget_event',c.budget_event,'task_version',t.version,'steps',r.steps,'max_steps',r.max_steps,'failures',r.failures,'max_failures',r.max_failures,'pending',r.pending,'terminal',r.terminal,'closed',r.closed,'budget_used',b.used,'budget_limit',b.call_limit,'budget_event',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'),'pending_tools',(SELECT count(*) FROM tool_executions WHERE pending=1),'pending_inference',(SELECT count(*) FROM inference_budget WHERE pending=1),'inference_generation',(SELECT coalesce(max(id),0) FROM inference_budget WHERE id>0),'event_generation',(SELECT coalesce(max(id),0) FROM events),'execution_generation',(SELECT coalesce(max(rowid),0) FROM tool_executions)) FROM mock_observation_checkpoint c JOIN tasks t ON t.id=c.task_id JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0", params![task,revision,binding.as_slice()], |r| r.get(0)).optional()?;
+    raw.map(|s| serde_json::from_str(&s).map_err(|_| StorageError::OperationFailed)).transpose()
+}
+
 fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
     match class {
         crate::tool_policy::DataClass::Public => "public",
@@ -2161,12 +2167,18 @@ impl SqliteStore {
         Ok((changed == 1).then_some(token))
     }
 
+    /// Read the exact state that an owner will be asked to authorize.
+    pub fn inspect_mock_resume(&self, task: &str, revision: i64, binding: &[u8; 32]) -> Result<Option<serde_json::Value>, StorageError> {
+        mock_resume_snapshot(&self.db, task, revision, binding)
+    }
+
     /// Confirm recovery only against the exact saved contract and current budget.
     pub fn authorize_mock_resume(
         &mut self,
         task: &str,
         revision: i64,
         binding: &[u8; 32],
+        expected: &serde_json::Value,
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<bool, StorageError> {
@@ -2176,6 +2188,7 @@ impl SqliteStore {
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
             || std::time::SystemTime::now() >= expires
             || !claim_authorized(&tx, task, revision, None)?
+            || mock_resume_snapshot(&tx, task, revision, binding)?.as_ref() != Some(expected)
         {
             return Ok(false);
         }

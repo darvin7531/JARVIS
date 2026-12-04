@@ -12,6 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --test agent_resume_cli -- --nocapture
       - run: cargo test --locked --bin jarvis agent::tests::cancelled_checkpoint_never_resumes_after_crash -- --exact --nocapture
       - run: cargo test --locked --bin jarvis agent::tests::safe_completed_mock_observation_resumes_after_process_exit -- --exact --nocapture
       - run: cargo test --locked --lib secret_store::crash_tests

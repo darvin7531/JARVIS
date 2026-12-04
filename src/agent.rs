@@ -1261,13 +1261,15 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
         .map_err(|_| "agent_signal")?;
     let binding = mock_checkpoint_binding(&owner, &script)?;
-    let details = serde_json::json!({"operation":"authorize_checkpoint_resume","owner":owner,"script":script,"warning":"Stop all old-version clients; inspect the checkpoint and independently verify cancellation and effects before approving. This authorizes one continuation."});
+    let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+    let snapshot = store.inspect_mock_resume(&owner.task, owner.revision, &binding)
+        .map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
+    let details = serde_json::json!({"operation":"authorize_checkpoint_resume","owner":owner,"script":script,"checkpoint":snapshot,"warning":"Stop all old-version clients; inspect the checkpoint and independently verify cancellation and effects before approving. This authorizes one continuation."});
     if !owner_decision(&details, expires, &cancelled)? {
         return Err("agent_denied");
     }
-    if !SqliteStore::open(&owner.store)
-        .map_err(|_| "agent_storage")?
-        .authorize_mock_resume(&owner.task, owner.revision, &binding, &cancelled, expires)
+    if !store
+        .authorize_mock_resume(&owner.task, owner.revision, &binding, &snapshot, &cancelled, expires)
         .map_err(|_| "agent_storage")?
     {
         return Err("agent_steps");
