@@ -99,6 +99,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
         ("outside", "repeat"),
         ("budget", "repeat"),
         ("disconnect", "repeat"),
+        ("two_tools", "repeat"),
+        ("inert_denied", "repeat"),
+        ("inert_forged", "repeat"),
     ] {
         let root = std::env::temp_dir().join(format!("model-loop-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
@@ -127,6 +130,14 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 .issue_tool_approval(id, "task", 1, &read, expiry)
                 .unwrap();
         }
+        let inert = ToolRequest {
+            tool: "inert".into(),
+            action: "echo".into(),
+            resource: "mock/item".into(),
+            data_class: DataClass::Public,
+            arguments: json!({"text":"repeat"}),
+        };
+        store.issue_tool_approval("inert", "task", 1, &inert, expiry).unwrap();
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         db.execute(
@@ -139,7 +150,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let count = if case == "repeat" { 3 } else { 2 };
+            let count = if matches!(case, "repeat" | "two_tools") { 3 } else { 2 };
             let mut prompts = Vec::new();
             for i in 0..count {
                 let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -195,7 +206,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     prompts.push(prompt);
                     break;
                 }
-                let decision = if i == 0 || (i == 1 && prompt.contains("repeat")) {
+                let decision = if i == 1 && matches!(case, "two_tools" | "inert_denied" | "inert_forged") {
+                    let mut request = serde_json::to_value(&inert).unwrap();
+                    if case == "inert_forged" { request["arguments"]["text"] = json!("forged"); }
+                    json!({"kind":"tool","request":request})
+                } else if i == 0 || (i == 1 && prompt.contains("repeat")) {
                     let mut request = serde_json::to_value(&read).unwrap();
                     if case == "outside" && i == 1 {
                         request["resource"] = json!("mock/other");
@@ -221,7 +236,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
             prompts
         });
         let max_steps = if case == "budget" { 2 } else { 3 };
-        let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":max_steps});
+        let mut owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":max_steps});
+        if matches!(case, "two_tools" | "inert_forged") {
+            owner["inert_approval"] = json!("inert");
+            owner["inert_text"] = json!("repeat");
+        }
         let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":10000,"max_input_tokens":4096}});
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("config.json"), config.to_string()).unwrap();
@@ -234,14 +253,14 @@ fn configured_model_decides_again_using_untrusted_observation() {
             .unwrap();
         assert_eq!(
             output.status.success(),
-            matches!(case, "repeat" | "finish"),
+            matches!(case, "repeat" | "finish" | "two_tools"),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
         let prompts = server.join().unwrap();
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
-        assert_eq!(first_prompt["tools"].as_array().unwrap().len(), 1);
-        assert_eq!(first_prompt["tools"][0]["name"], "read");
+        let names: Vec<_> = first_prompt["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert_eq!(names, if matches!(case, "two_tools" | "inert_forged") { vec!["read", "inert"] } else { vec!["read"] });
         assert_eq!(
             first_prompt["tools"][0]["argument_schema"]["type"],
             "object"
@@ -255,7 +274,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             next_prompt["completed_actions_untrusted"],
             json!([{"request":{"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}},"observation":value}])
         );
-        if case == "repeat" {
+        if matches!(case, "repeat" | "two_tools") {
             let final_prompt: Value = serde_json::from_str(&prompts[2]).unwrap();
             assert_eq!(
                 final_prompt["completed_actions_untrusted"]
@@ -270,9 +289,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
         assert_eq!(
             state,
             match case {
-                "repeat" => (3, 0, 3, 1),
+                "repeat" | "two_tools" => (3, 0, 3, 1),
                 "finish" => (2, 0, 2, 1),
-                "outside" | "disconnect" => (2, 1, 1, 0),
+                "outside" | "disconnect" | "inert_denied" | "inert_forged" => (2, 1, 1, 0),
                 _ => (2, 1, 2, 0),
             }
         );
@@ -283,7 +302,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             prompts.len() as i64
         };
         assert_eq!(charges, (settled, 30 * settled));
-        if matches!(case, "outside" | "budget" | "disconnect") {
+        let inert_used: i64 = db.query_row("SELECT count(*) FROM tool_executions WHERE approval_id='inert' AND pending=0", [], |r| r.get(0)).unwrap();
+        assert_eq!(inert_used, i64::from(case == "two_tools"));
+        if matches!(case, "outside" | "budget" | "disconnect" | "inert_denied" | "inert_forged") {
             let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["agent", "--owner"])
                 .arg(root.join("owner.json"))
