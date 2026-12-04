@@ -78,8 +78,6 @@ struct ToolDefinition {
     scope: Scope,
     max_text_bytes: usize,
     executor: Executor,
-    risk: &'static str,
-    effect: &'static str,
     timeout: &'static str,
     cancellation: &'static str,
     verification: &'static str,
@@ -95,8 +93,6 @@ static TOOLS: &[ToolDefinition] = &[
         scope: Scope::Read,
         max_text_bytes: INERT_TEXT_MAX_BYTES,
         executor: Executor::Echo,
-        risk: "read",
-        effect: "none",
         timeout: "no_hard_execution_timeout",
         cancellation: "pre_dispatch_only",
         verification: "none",
@@ -108,8 +104,6 @@ static TOOLS: &[ToolDefinition] = &[
         scope: Scope::Read,
         max_text_bytes: 0,
         executor: Executor::MockRead,
-        risk: "read",
-        effect: "read",
         timeout: "no_hard_execution_timeout",
         cancellation: "pre_dispatch_only",
         verification: "independent_read",
@@ -121,8 +115,6 @@ static TOOLS: &[ToolDefinition] = &[
         scope: Scope::Write,
         max_text_bytes: INERT_TEXT_MAX_BYTES,
         executor: Executor::MockWrite,
-        risk: "write",
-        effect: "mock_write",
         timeout: "no_hard_execution_timeout",
         cancellation: "pre_dispatch_only",
         verification: "independent_read",
@@ -130,7 +122,17 @@ static TOOLS: &[ToolDefinition] = &[
 ];
 
 fn definition(name: &str) -> Option<&'static ToolDefinition> {
-    TOOLS.iter().find(|tool| tool.name == name)
+    TOOLS.iter().find(|tool| {
+        tool.name == name
+            && matches!(
+                (tool.scope, tool.executor, tool.verification),
+                (Scope::Read, Executor::Echo, "none")
+                    | (Scope::Read, Executor::MockRead, "independent_read")
+                    | (Scope::Write, Executor::MockWrite, "independent_read")
+            )
+            && tool.timeout == "no_hard_execution_timeout"
+            && tool.cancellation == "pre_dispatch_only"
+    })
 }
 
 impl ToolDefinition {
@@ -147,7 +149,8 @@ impl ToolDefinition {
         serde_json::json!({
             "name": self.name, "purpose": self.purpose, "action": self.action,
             "schema": self.schema(), "authorization": "broker_required",
-            "risk": self.risk, "effect": self.effect,
+            "risk": match self.scope { Scope::Read => "read", Scope::Write => "write" },
+            "effect": match self.executor { Executor::Echo => "none", Executor::MockRead => "read", Executor::MockWrite => "mock_write" },
             "executor": match self.executor { Executor::Echo => "echo", Executor::MockRead => "mock_read", Executor::MockWrite => "mock_write" },
             "timeout": self.timeout,
             "cancellation": self.cancellation,
@@ -158,7 +161,11 @@ impl ToolDefinition {
 
 /// Informational only: enumeration never grants authority.
 pub fn tool_catalog() -> Vec<Value> {
-    TOOLS.iter().map(ToolDefinition::metadata).collect()
+    TOOLS
+        .iter()
+        .filter(|tool| definition(tool.name).is_some())
+        .map(ToolDefinition::metadata)
+        .collect()
 }
 
 /// Absence or an unsupported verification method is never a verification grant.
@@ -373,11 +380,6 @@ impl Broker {
         }
         let tool = validate_request(&self.contract, request)?;
         let definition = definition(&request.tool).ok_or(BrokerError::UnknownTool)?;
-        if definition.timeout != "no_hard_execution_timeout"
-            || definition.cancellation != "pre_dispatch_only"
-        {
-            return Err(BrokerError::Denied);
-        }
         // This mode is deliberately read-only. Never fall back to the in-process
         // mock if isolation was requested but provisioning or transport fails.
         let executor_socket = std::env::var_os("JARVIS_EXECUTOR_SOCKET");
