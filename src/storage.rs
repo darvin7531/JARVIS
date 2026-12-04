@@ -57,6 +57,7 @@ pub enum RecoveryOutcome {
 
 const PROPOSAL_SCHEMA: &str = "CREATE TABLE tool_proposals (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, request TEXT NOT NULL, contract TEXT NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending', 'approved', 'denied')));";
 const BUDGET_AUDIT_SCHEMA: &str = "CREATE TABLE budget_audit (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, old_limit INTEGER NOT NULL, new_limit INTEGER NOT NULL, accounted INTEGER NOT NULL, occurred_at TEXT NOT NULL);";
+const DIAGNOSTIC_GRANT_SCHEMA: &str = "CREATE TABLE diagnostic_grants (id TEXT PRIMARY KEY NOT NULL, task_id TEXT NOT NULL, revision INTEGER NOT NULL, request TEXT NOT NULL, expires INTEGER NOT NULL, remaining INTEGER NOT NULL CHECK(remaining BETWEEN 0 AND 100));";
 const RESTORE_QUARANTINE_SCHEMA: &str = "CREATE TABLE task_restore_quarantine (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id));";
 const AGENT_ADMISSION_GUARD_SCHEMA: &str = "CREATE TABLE agent_admission_guard (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, PRIMARY KEY(task_id, revision));";
 const MIGRATE_AGENT_GUARD: &str = "ALTER TABLE agent_admission_guard ADD COLUMN closed INTEGER NOT NULL DEFAULT 0 CHECK(closed IN (0, 1));";
@@ -209,6 +210,26 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 29 {
         expected.execute_batch(MIGRATE_AGENT_GUARD)?;
     }
+    if version >= 30 {
+        expected.execute_batch(DIAGNOSTIC_GRANT_SCHEMA)?;
+    }
+    if version >= 31 {
+        expected.execute_batch(MOCK_CHECKPOINT_SCHEMA)?;
+    }
+    if version >= 32 {
+        expected.execute_batch(MOCK_RESUME_MIGRATION)?;
+    }
+    if version >= 33 {
+        expected.execute_batch(
+            "ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;",
+        )?;
+    }
+    if version >= 34 {
+        expected.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1));")?;
+    }
+    if version >= 35 {
+        expected.execute_batch(MOCK_CHECKPOINT_PER_REVISION)?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -259,6 +280,10 @@ pub struct ToolProposal {
     pub status: String,
 }
 
+const MOCK_CHECKPOINT_SCHEMA: &str = "CREATE TABLE mock_observation_checkpoint (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, binding BLOB NOT NULL, value TEXT NOT NULL);";
+const MOCK_RESUME_MIGRATION: &str = "ALTER TABLE mock_observation_checkpoint ADD COLUMN live_token BLOB; ALTER TABLE mock_observation_checkpoint ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1)); ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_used INTEGER; ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_limit INTEGER;";
+const MOCK_CHECKPOINT_PER_REVISION: &str = "ALTER TABLE mock_observation_checkpoint RENAME TO old_mock_checkpoint; CREATE TABLE mock_observation_checkpoint (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, binding BLOB NOT NULL, value TEXT NOT NULL, live_token BLOB, authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1)), budget_used INTEGER, budget_limit INTEGER, budget_event INTEGER, consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1)), PRIMARY KEY(task_id,revision)); INSERT INTO mock_observation_checkpoint SELECT task_id,revision,binding,value,NULL,0,budget_used,budget_limit,budget_event,consumed FROM old_mock_checkpoint; DROP TABLE old_mock_checkpoint;";
+
 pub struct SqliteStore {
     db: Connection,
 }
@@ -293,6 +318,35 @@ fn claim_authorized(
     Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource WHERE q.task_id=?1 AND q.state='running' AND q.revision=?2 AND q.claim_generation=?3 AND q.claim_token=?4 AND (q.deadline IS NULL OR q.deadline > CAST(strftime('%s','now') AS INTEGER)))", params![task, revision, claim.generation, claim.token], |r| r.get(0))?)
 }
 
+// ponytail: unrelated event activity invalidates a prompt; use per-resource generations if contention matters.
+fn effective_mock_binding(
+    db: &Connection,
+    binding: &[u8; 32],
+    inference_bound: bool,
+) -> Result<[u8; 32], StorageError> {
+    if !inference_bound {
+        return Ok(*binding);
+    }
+    use sha2::{Digest, Sha256};
+    let state: String = db.query_row("SELECT json_object('limit',(SELECT tokens FROM inference_budget_limit WHERE id=1),'rows',(SELECT json_group_array(json_object('id',id,'tokens',tokens,'pending',pending,'task',task_id,'revision',revision)) FROM (SELECT id,tokens,pending,task_id,revision FROM inference_budget ORDER BY id)),'audit',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='inference'))", [], |r| r.get(0))?;
+    let mut hash = Sha256::new();
+    hash.update(b"jarvis model checkpoint inference state v1\0");
+    hash.update(binding);
+    hash.update(state.as_bytes());
+    Ok(hash.finalize().into())
+}
+
+fn mock_resume_snapshot(
+    db: &Connection,
+    task: &str,
+    revision: i64,
+    binding: &[u8; 32],
+) -> Result<Option<serde_json::Value>, StorageError> {
+    let raw: Option<String> = db.query_row("SELECT json_object('value',c.value,'binding',hex(c.binding),'live_token_hash',hex(c.live_token),'authorized',c.authorized,'consumed',c.consumed,'saved_budget_used',c.budget_used,'saved_budget_limit',c.budget_limit,'saved_budget_event',c.budget_event,'task_version',t.version,'steps',r.steps,'max_steps',r.max_steps,'failures',r.failures,'max_failures',r.max_failures,'pending',r.pending,'terminal',r.terminal,'closed',r.closed,'budget_used',b.used,'budget_limit',b.call_limit,'budget_event',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'),'pending_tools',(SELECT count(*) FROM tool_executions WHERE pending=1),'pending_inference',(SELECT count(*) FROM inference_budget WHERE pending=1),'inference_tokens',(SELECT coalesce(sum(tokens),0) FROM inference_budget WHERE id>0),'inference_limit',(SELECT tokens FROM inference_budget_limit WHERE id=1),'inference_audit',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='inference'),'inference_generation',(SELECT coalesce(max(id),0) FROM inference_budget WHERE id>0),'event_generation',(SELECT coalesce(max(id),0) FROM events),'execution_generation',(SELECT coalesce(max(rowid),0) FROM tool_executions)) FROM mock_observation_checkpoint c JOIN tasks t ON t.id=c.task_id JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0", params![task,revision,binding.as_slice()], |r| r.get(0)).optional()?;
+    raw.map(|s| serde_json::from_str(&s).map_err(|_| StorageError::OperationFailed))
+        .transpose()
+}
+
 fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
     match class {
         crate::tool_policy::DataClass::Public => "public",
@@ -301,7 +355,7 @@ fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
 }
 
 // ponytail: flat mock keys only; add dependency tracking before real resources.
-fn flat_mock(resource: &str) -> bool {
+pub fn flat_mock(resource: &str) -> bool {
     resource.strip_prefix("mock/").is_some_and(|key| {
         !key.is_empty()
             && key
@@ -312,6 +366,10 @@ fn flat_mock(resource: &str) -> bool {
 
 fn budget_within_limit(db: &Connection) -> Result<bool, StorageError> {
     Ok(db.query_row("SELECT NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) OR coalesce((SELECT sum(tokens) <= (SELECT tokens FROM inference_budget_limit WHERE id=1) FROM inference_budget), 0)", [], |r| r.get(0))?)
+}
+
+fn agent_has_unresolved_execution(db: &Connection, task: &str) -> Result<bool, StorageError> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id WHERE e.pending=1 AND (a.task_id=?1 OR a.task_id IS NULL)) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending=1 AND id>0 AND (task_id=?1 OR task_id IS NULL))", [task], |r| r.get(0))?)
 }
 
 fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bool, StorageError> {
@@ -762,7 +820,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=29).contains(&version) {
+        if !(0..=35).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -889,6 +947,30 @@ impl SqliteStore {
             tx.execute_batch(MIGRATE_AGENT_GUARD)?;
             tx.execute_batch("UPDATE agent_admission_guard SET closed = 1 WHERE EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = agent_admission_guard.task_id AND r.revision = agent_admission_guard.revision AND r.closed = 1);")?;
             tx.pragma_update(None, "user_version", 29)?;
+        }
+        if version < 30 {
+            tx.execute_batch(DIAGNOSTIC_GRANT_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 30)?;
+        }
+        if version < 31 {
+            tx.execute_batch(MOCK_CHECKPOINT_SCHEMA)?;
+            tx.pragma_update(None, "user_version", 31)?;
+        }
+        if version < 32 {
+            tx.execute_batch(MOCK_RESUME_MIGRATION)?;
+            tx.pragma_update(None, "user_version", 32)?;
+        }
+        if version < 33 {
+            tx.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER; UPDATE mock_observation_checkpoint SET authorized=0, live_token=NULL;")?;
+            tx.pragma_update(None, "user_version", 33)?;
+        }
+        if version < 34 {
+            tx.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1)); UPDATE mock_observation_checkpoint SET authorized=0, live_token=NULL;")?;
+            tx.pragma_update(None, "user_version", 34)?;
+        }
+        if version < 35 {
+            tx.execute_batch(MOCK_CHECKPOINT_PER_REVISION)?;
+            tx.pragma_update(None, "user_version", 35)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -1259,6 +1341,86 @@ impl SqliteStore {
         Ok(())
     }
 
+    // Trusted owner only. Grants cover one exact canonical mock read request.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_diagnostic_grant(
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        request: &crate::tool_policy::ToolRequest,
+        expires: std::time::SystemTime,
+        max_calls: u32,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), StorageError> {
+        let expires = i64::try_from(
+            expires
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StorageError::OperationFailed)?
+                .as_secs(),
+        )
+        .map_err(|_| StorageError::OperationFailed)?;
+        if id.is_empty()
+            || id.len() > 128
+            || task.is_empty()
+            || revision < 0
+            || !(1..=100).contains(&max_calls)
+            || request.tool != "read"
+            || request.action != "read"
+            || request.resource.len() > 128
+            || !flat_mock(&request.resource)
+            || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err()
+        {
+            return Err(StorageError::OperationFailed);
+        }
+        let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
+        let changed = tx.execute("INSERT INTO diagnostic_grants (id, task_id, revision, request, expires, remaining) SELECT ?1, id, version, ?4, ?5, ?6 FROM tasks WHERE id=?2 AND version=?3 AND ?5 > CAST(strftime('%s','now') AS INTEGER) AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id,task,revision,request,expires,max_calls])?;
+        if changed != 1 || cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
+        let event = serde_json::json!({"type":"diagnostic_grant_issued", "grant_id":id,"max_calls":max_calls}).to_string();
+        tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Revoke remaining grant uses without altering admitted intents or charges.
+    pub fn revoke_diagnostic_grant(
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
+        let remaining: i64 = tx.query_row(
+            "SELECT remaining FROM diagnostic_grants WHERE id=?1 AND task_id=?2 AND revision=?3",
+            params![id, task, revision], |row| row.get(0),
+        ).map_err(|_| StorageError::OperationFailed)?;
+        tx.execute(
+            "UPDATE diagnostic_grants SET remaining=0 WHERE id=?1 AND task_id=?2 AND revision=?3",
+            params![id, task, revision],
+        )?;
+        let event = serde_json::json!({"type":"diagnostic_grant_revoked","grant_id":id,"remaining":remaining}).to_string();
+        tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::OperationFailed);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     // Trusted owner only: untrusted requests must never reach this method.
     pub fn issue_tool_approval(
         &mut self,
@@ -1475,6 +1637,33 @@ impl SqliteStore {
         claim: Option<&WorkerClaim>,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<bool>, StorageError> {
+        let mut execution_id = id.to_owned();
+        self.consume_tool_authority(
+            id,
+            task,
+            revision,
+            request,
+            contract_expires,
+            claim,
+            cancelled,
+            false,
+            &mut execution_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn consume_tool_authority(
+        &mut self,
+        id: &str,
+        task: &str,
+        revision: i64,
+        request: &crate::tool_policy::ToolRequest,
+        contract_expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+        cancelled: &std::sync::atomic::AtomicBool,
+        grant: bool,
+        execution_id: &mut String,
+    ) -> Result<Option<bool>, StorageError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1513,6 +1702,14 @@ impl SqliteStore {
                 return Ok(Some(false));
             }
         }
+        if grant
+            && (request.tool != "read"
+                || request.action != "read"
+                || !flat_mock(&request.resource)
+                || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err())
+        {
+            return Ok(Some(false));
+        }
         let request = serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
         let now = i64::try_from(
             std::time::SystemTime::now()
@@ -1524,6 +1721,21 @@ impl SqliteStore {
         if std::time::SystemTime::now() >= contract_expires {
             return Ok(Some(false));
         }
+        if grant {
+            let changed = tx.execute("UPDATE diagnostic_grants SET remaining=remaining-1 WHERE id=?1 AND task_id=?2 AND revision=?3 AND request=?4 AND expires>?5 AND remaining>0 AND EXISTS(SELECT 1 FROM tasks WHERE id=?2 AND version=?3) AND NOT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?2)", params![id,task,revision,request,now])?;
+            if changed != 1 {
+                return Ok(Some(false));
+            }
+            *execution_id = tx.query_row(
+                "SELECT 'grant-use:' || lower(hex(randomblob(16)))",
+                [],
+                |r| r.get(0),
+            )?;
+            tx.execute("INSERT INTO tool_approvals (id,task_id,revision,request,expires) SELECT ?1,task_id,revision,request,expires FROM diagnostic_grants WHERE id=?2", params![execution_id.as_str(),id])?;
+            let event = serde_json::json!({"type":"diagnostic_grant_consumed","grant_id":id,"approval_id":execution_id.as_str()}).to_string();
+            tx.execute("INSERT INTO events (task_id,event,revision,occurred_at) VALUES (?1,?2,?3,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,event,revision])?;
+        }
+        let id = execution_id.as_str();
         let changed = tx.execute("UPDATE tool_approvals SET consumed = 1 WHERE id = ?1 AND task_id = ?2 AND revision = ?3 AND request = ?4 AND expires > ?5 AND consumed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?2 AND version = ?3) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?2 AND revision = ?3 AND closed = 1) AND NOT EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id=?2 AND p.request=?4 AND (p.approval_id IS NOT ?1 OR p.status != 'approved' OR p.task_id != ?2 OR p.revision != ?3 OR p.expires <= ?5))", params![id, task, revision, request, now])?;
         if changed != 1 {
             return Ok(Some(false));
@@ -1932,6 +2144,143 @@ impl SqliteStore {
     }
 
     // Reserve before inference; a crash leaves pending set and cannot replay work.
+    /// Save a single completed, public in-process mock read; all other effects stay fenced.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_mock_checkpoint(
+        &mut self,
+        task: &str,
+        revision: i64,
+        approval: &str,
+        request: &crate::tool_policy::ToolRequest,
+        binding: &[u8; 32],
+        value: &str,
+        inference_bound: bool,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
+        if request.tool != "read"
+            || request.action != "read"
+            || request.data_class != crate::tool_policy::DataClass::Public
+            || value.len() > 16384
+            || !flat_mock(&request.resource)
+        {
+            return Ok(None);
+        }
+        let canonical =
+            serde_json::to_string(request).map_err(|_| StorageError::OperationFailed)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+            || !claim_authorized(&tx, task, revision, None)?
+        {
+            return Ok(None);
+        }
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut token = vec![0u8; 32];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut token))
+            .map_err(|_| StorageError::OperationFailed)?;
+        let token_hash = Sha256::digest(&token);
+
+        let changed = tx.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value,live_token) SELECT ?1,?2,?3,?4,?8 WHERE EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_approvals a ON a.task_id=r.task_id AND a.revision=r.revision JOIN tool_executions e ON e.approval_id=a.id JOIN mock_state m ON m.resource=?7 AND m.data_class='public' AND m.value=?4 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND a.id=?5 AND a.request=?6 AND a.consumed=1 AND e.pending=0) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice(), value, approval, canonical, request.resource, token_hash.as_slice()])?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+        {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok((changed == 1).then_some(token))
+    }
+
+    /// Read the exact state that an owner will be asked to authorize.
+    pub fn inspect_mock_resume(
+        &self,
+        task: &str,
+        revision: i64,
+        binding: &[u8; 32],
+        inference_bound: bool,
+    ) -> Result<Option<serde_json::Value>, StorageError> {
+        let binding = effective_mock_binding(&self.db, binding, inference_bound)?;
+        mock_resume_snapshot(&self.db, task, revision, &binding)
+    }
+
+    /// Confirm recovery only against the exact saved contract and current budget.
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_mock_resume(
+        &mut self,
+        task: &str,
+        revision: i64,
+        binding: &[u8; 32],
+        inference_bound: bool,
+        expected: &serde_json::Value,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+    ) -> Result<bool, StorageError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+            || !claim_authorized(&tx, task, revision, None)?
+            || mock_resume_snapshot(&tx, task, revision, &binding)?.as_ref() != Some(expected)
+        {
+            return Ok(false);
+        }
+        let changed = tx.execute("UPDATE mock_observation_checkpoint SET live_token=NULL, authorized=1, budget_used=(SELECT used FROM tool_budget WHERE id=1), budget_limit=(SELECT call_limit FROM tool_budget WHERE id=1), budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool') WHERE task_id=?1 AND revision=?2 AND binding=?3 AND consumed=0 AND (authorized=0 OR budget_used IS NOT (SELECT used FROM tool_budget WHERE id=1) OR budget_limit IS NOT (SELECT call_limit FROM tool_budget WHERE id=1) OR budget_event IS NOT (SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool')) AND EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_budget b ON b.id=1 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.closed=0 AND r.terminal=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND b.used<b.call_limit) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice()])?;
+        if changed == 1 {
+            tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1, '{\"type\":\"checkpoint_resume_authorized\"}', ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, revision])?;
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+        {
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(changed == 1)
+    }
+
+    /// Atomically take the checkpoint: the winner alone may advance; crashes thereafter quarantine.
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_mock_checkpoint(
+        &mut self,
+        task: &str,
+        revision: i64,
+        binding: &[u8; 32],
+        inference_bound: bool,
+        live_token: Option<&[u8]>,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+    ) -> Result<Option<String>, StorageError> {
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+            || !claim_authorized(&tx, task, revision, None)?
+        {
+            return Ok(None);
+        }
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
+        use sha2::{Digest, Sha256};
+        let token_hash = live_token.map(|token| Sha256::digest(token).to_vec());
+        let value: Option<String> = tx.query_row("SELECT c.value FROM mock_observation_checkpoint c JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tasks t ON t.id=c.task_id AND t.version=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0 AND ((?4 IS NOT NULL AND c.authorized=0 AND c.live_token=?4) OR (?4 IS NULL AND c.authorized=1 AND c.budget_used=b.used AND c.budget_limit=b.call_limit AND c.budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'))) AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) AND b.used<b.call_limit", params![task, revision, binding.as_slice(), token_hash], |r| r.get(0)).optional()?;
+        if value.is_some() {
+            tx.execute("UPDATE mock_observation_checkpoint SET consumed=1, authorized=0, live_token=NULL, value='' WHERE task_id=?1 AND revision=?2 AND binding=?3 AND consumed=0", params![task, revision, binding.as_slice()])?;
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+        {
+            return Ok(None);
+        }
+        tx.commit()?;
+        Ok(value)
+    }
+
     pub fn agent_step(
         &mut self,
         task: &str,
@@ -1949,6 +2298,29 @@ impl SqliteStore {
         steps: u32,
         failures: u32,
         claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        self.agent_step_inner(task, revision, steps, failures, claim, false)
+    }
+
+    pub fn fresh_agent_step_with_claim(
+        &mut self,
+        task: &str,
+        revision: i64,
+        steps: u32,
+        failures: u32,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        self.agent_step_inner(task, revision, steps, failures, claim, true)
+    }
+
+    fn agent_step_inner(
+        &mut self,
+        task: &str,
+        revision: i64,
+        steps: u32,
+        failures: u32,
+        claim: Option<&WorkerClaim>,
+        fresh: bool,
     ) -> Result<bool, StorageError> {
         let tx = self
             .db
@@ -1992,6 +2364,15 @@ impl SqliteStore {
         if unclaimed {
             return Ok(false);
         }
+        if fresh
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_runtime WHERE task_id=?1 AND revision=?2)",
+                params![task, revision],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(false);
+        }
         tx.execute("INSERT OR IGNORE INTO agent_runtime (task_id, revision, max_steps, max_failures, steps, failures, pending, terminal) SELECT id, version, ?3, ?4, 0, 0, 0, 0 FROM tasks WHERE id = ?1 AND version = ?2 AND NOT EXISTS (SELECT 1 FROM agent_admission_guard WHERE task_id = ?1 AND revision = ?2)", params![task, revision, steps, failures])?;
         let changed = tx.execute("UPDATE agent_runtime SET steps = steps + 1, pending = 1 WHERE task_id = ?1 AND revision = ?2 AND max_steps = ?3 AND max_failures = ?4 AND steps < max_steps AND failures < max_failures AND pending = 0 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, steps, failures])?;
         if changed == 1 {
@@ -2003,6 +2384,81 @@ impl SqliteStore {
         }
         tx.commit()?;
         Ok(changed == 1)
+    }
+
+    /// Reserve the fixed tracer's second decision without releasing its pending fence.
+    pub fn reserve_second_mock_decision(
+        &mut self,
+        task: &str,
+        revision: i64,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        self.reserve_mock_decision(task, revision, 1, cancelled, expires, claim)
+    }
+
+    /// Atomically reserve the next decision while retaining the reconciliation fence.
+    pub fn reserve_mock_decision(
+        &mut self,
+        task: &str,
+        revision: i64,
+        previous_step: u32,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<bool, StorageError> {
+        if !(1..32).contains(&previous_step) {
+            return Ok(false);
+        }
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !claim_authorized(&tx, task, revision, claim)? {
+            return Ok(false);
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::Cancelled);
+        }
+        if std::time::SystemTime::now() >= expires {
+            return Err(StorageError::Expired);
+        }
+        let pending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1)",
+            [],
+            |r| r.get(0),
+        )?;
+        if pending {
+            let resource: Option<String> = tx
+                .query_row(
+                    "SELECT resource FROM task_queue WHERE task_id=?1 AND revision=?2",
+                    params![task, revision],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let unattributed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id LEFT JOIN task_queue q ON q.task_id=a.task_id WHERE e.pending=1 AND (a.id IS NULL OR a.consumed!=1 OR q.task_id IS NULL OR q.revision!=a.revision))", [], |r| r.get(0))?;
+            if claim.is_none()
+                || unattributed
+                || resource.is_none()
+                || !independent_pending(&tx, task, resource.as_deref().unwrap_or_default())?
+            {
+                return Ok(false);
+            }
+        }
+        let changed = tx.execute("UPDATE agent_runtime SET steps=steps+1 WHERE task_id=?1 AND revision=?2 AND steps=?3 AND steps<max_steps AND failures<max_failures AND pending=1 AND terminal=0 AND closed=0 AND EXISTS (SELECT 1 FROM tasks WHERE id=?1 AND version=?2) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1)", params![task, revision, previous_step])?;
+        if changed != 1 {
+            return Ok(false);
+        }
+        let event = serde_json::json!({"type":"checkpoint","status":"mock_decision","step":previous_step + 1}).to_string();
+        tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1,?3,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task, revision, event])?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(StorageError::Cancelled);
+        }
+        if std::time::SystemTime::now() >= expires {
+            return Err(StorageError::Expired);
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     pub fn finish_agent_step(
@@ -2028,6 +2484,9 @@ impl SqliteStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if !claim_authorized(&tx, task, revision, claim)? {
             return Err(StorageError::OperationFailed);
+        }
+        if agent_has_unresolved_execution(&tx, task)? {
+            return Err(StorageError::ReconciliationRequired);
         }
         let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = ?4 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, failed as i64, terminal as i64])?;
         if changed != 1 {
@@ -2083,6 +2542,9 @@ impl SqliteStore {
         }
         if std::time::SystemTime::now() >= expires {
             return Err(StorageError::Expired);
+        }
+        if agent_has_unresolved_execution(&tx, task)? {
+            return Err(StorageError::ReconciliationRequired);
         }
         let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = 1 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, (outcome == AgentResult::Unverified) as i64])?;
         if changed != 1 {
@@ -2336,6 +2798,11 @@ impl TaskStore for SqliteStore {
 }
 
 #[cfg(test)]
+mod pending_resume_tests {
+    include!("storage_pending_resume_tests.rs");
+}
+
+#[cfg(test)]
 mod backup_tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};
@@ -2408,6 +2875,281 @@ mod backup_tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn second_mock_decision_blocks_unproven_pending_executions() {
+        use crate::tool_policy::ToolRequest;
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let expires = std::time::SystemTime::now() + Duration::from_secs(300);
+        for case in [
+            "own",
+            "unattributed",
+            "unconsumed",
+            "malformed",
+            "unlocked",
+            "revision",
+            "same",
+            "unclaimed",
+        ] {
+            let root = std::env::temp_dir().join(format!(
+                "jarvis-second-pending-{}-{case}",
+                std::process::id()
+            ));
+            let mut store = SqliteStore::create(&root).unwrap();
+            for (id, resource) in [("other", "mock/a"), ("task", "mock/b")] {
+                store
+                    .create_task(
+                        &Task {
+                            id: id.into(),
+                            version: 1,
+                            title: "test".into(),
+                        },
+                        "created",
+                        &[],
+                    )
+                    .unwrap();
+                store.enqueue_task(id, resource).unwrap();
+            }
+            store.set_task_capacity(2).unwrap();
+            store.initialize_tool_budget(2).unwrap();
+            let other = store.claim_task_identity("other").unwrap().unwrap();
+            let claim = store.claim_task_identity("task").unwrap().unwrap();
+            assert!(store
+                .fresh_agent_step_with_claim("task", 1, 2, 1, Some(&claim))
+                .unwrap());
+            let owner = if case == "own" { "task" } else { "other" };
+            let resource = if case == "own" { "mock/b" } else { "mock/a" };
+            let request: ToolRequest = serde_json::from_value(serde_json::json!({"tool":"read","action":"read","resource":resource,"data_class":"public","arguments":{"text":""}})).unwrap();
+            store
+                .issue_tool_approval("pending", owner, 1, &request, expires)
+                .unwrap();
+            let owner_claim = if case == "own" { &claim } else { &other };
+            assert_eq!(
+                store
+                    .consume_tool_approval(
+                        "pending",
+                        owner,
+                        1,
+                        &request,
+                        expires,
+                        Some(owner_claim),
+                        &cancelled
+                    )
+                    .unwrap(),
+                Some(true)
+            );
+            match case {
+                "unattributed" => {
+                    store
+                        .db
+                        .execute(
+                            "UPDATE tool_approvals SET task_id='unknown' WHERE id='pending'",
+                            [],
+                        )
+                        .unwrap();
+                }
+                "unconsumed" => {
+                    store
+                        .db
+                        .execute(
+                            "UPDATE tool_approvals SET consumed=0 WHERE id='pending'",
+                            [],
+                        )
+                        .unwrap();
+                }
+                "malformed" => {
+                    store
+                        .db
+                        .execute(
+                            "UPDATE tool_approvals SET request='invalid' WHERE id='pending'",
+                            [],
+                        )
+                        .unwrap();
+                }
+                "unlocked" => {
+                    store
+                        .db
+                        .execute("DELETE FROM task_resource_locks WHERE task_id='other'", [])
+                        .unwrap();
+                }
+                "revision" => {
+                    store
+                        .db
+                        .execute(
+                            "UPDATE tool_approvals SET revision=2 WHERE id='pending'",
+                            [],
+                        )
+                        .unwrap();
+                }
+                "same" => {
+                    let mut same = serde_json::to_value(&request).unwrap();
+                    same["resource"] = serde_json::json!("mock/b");
+                    store
+                        .db
+                        .execute(
+                            "UPDATE tool_approvals SET request=?1 WHERE id='pending'",
+                            [same.to_string()],
+                        )
+                        .unwrap();
+                }
+                _ => {}
+            }
+            let snapshot = || {
+                store.db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM events), (SELECT used FROM tool_budget)", [], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?,r.get::<_, i64>(2)?,r.get::<_, i64>(3)?))).unwrap()
+            };
+            let before = snapshot();
+            // End the immutable borrow before the mutable transaction.
+            let _ = snapshot;
+            assert!(
+                !store
+                    .reserve_second_mock_decision(
+                        "task",
+                        1,
+                        &cancelled,
+                        expires,
+                        if case == "unclaimed" {
+                            None
+                        } else {
+                            Some(&claim)
+                        }
+                    )
+                    .unwrap(),
+                "{case}"
+            );
+            let after: (i64,i64,i64,i64) = store.db.query_row("SELECT (SELECT steps FROM agent_runtime WHERE task_id='task'), (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT count(*) FROM events), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+            assert_eq!(before, after, "{case}");
+            drop(store);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
+    fn second_mock_decision_is_bounded_and_keeps_pending() {
+        let root =
+            std::env::temp_dir().join(format!("jarvis-second-budget-{}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        for (id, max) in [("one", 1), ("two", 2)] {
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            assert!(store
+                .fresh_agent_step_with_claim(id, 1, max, 1, None)
+                .unwrap());
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let expires = std::time::SystemTime::now() + Duration::from_secs(30);
+            if max == 2 {
+                cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                assert!(matches!(
+                    store.reserve_second_mock_decision(id, 1, &cancel, expires, None),
+                    Err(StorageError::Cancelled)
+                ));
+                cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+                assert!(matches!(
+                    store.reserve_second_mock_decision(
+                        id,
+                        1,
+                        &cancel,
+                        std::time::SystemTime::UNIX_EPOCH,
+                        None
+                    ),
+                    Err(StorageError::Expired)
+                ));
+            }
+            assert_eq!(
+                store
+                    .reserve_second_mock_decision(id, 1, &cancel, expires, None)
+                    .unwrap(),
+                max == 2
+            );
+            assert!(!store
+                .reserve_second_mock_decision(id, 1, &cancel, expires, None)
+                .unwrap());
+            let state: (i64, i64) = store
+                .db
+                .query_row(
+                    "SELECT steps,pending FROM agent_runtime WHERE task_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(state, (i64::from(max), 1));
+            assert!(!store
+                .fresh_agent_step_with_claim(id, 1, max, 1, None)
+                .unwrap());
+        }
+        drop(store);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fresh_agent_admission_rechecks_after_writer_contention() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+        static BLOCKED: AtomicBool = AtomicBool::new(false);
+        BLOCKED.store(false, Ordering::SeqCst);
+        let root =
+            std::env::temp_dir().join(format!("jarvis-fresh-step-lock-{}", std::process::id()));
+        let mut setup = SqliteStore::create(&root).unwrap();
+        setup
+            .create_task(
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        drop(setup);
+        let mut contender = SqliteStore::open(&root).unwrap();
+        contender
+            .db
+            .busy_handler(Some(|attempt| {
+                BLOCKED.store(true, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(1));
+                attempt < 10_000
+            }))
+            .unwrap();
+        let lock = Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let count: i64 = contender
+            .db
+            .query_row("SELECT count(*) FROM agent_runtime", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "admission initially sees no runtime");
+        let worker = std::thread::spawn(move || {
+            contender.fresh_agent_step_with_claim("task", 1, 3, 1, None)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !BLOCKED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let blocked = BLOCKED.load(Ordering::SeqCst);
+        lock.execute_batch("INSERT INTO agent_runtime (task_id,revision,max_steps,max_failures,steps,failures,pending,terminal) VALUES ('task',1,3,1,1,0,0,0); INSERT INTO agent_admission_guard(task_id,revision) VALUES ('task',1); INSERT INTO events(task_id,event,revision,occurred_at) VALUES ('task','writer marker',1,'test');").unwrap();
+        let before: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,closed,max_steps,max_failures,(SELECT count(*) FROM agent_admission_guard),(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).unwrap();
+        lock.execute_batch("COMMIT").unwrap();
+        assert!(!worker.join().unwrap().unwrap());
+        assert!(blocked, "fresh admission must wait for the writer");
+        let after: (i64, i64, i64, i64, i64, i64, i64, i64, i64) = lock.query_row("SELECT steps,pending,terminal,failures,closed,max_steps,max_failures,(SELECT count(*) FROM agent_admission_guard),(SELECT count(*) FROM events) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?,r.get(7)?,r.get(8)?))).unwrap();
+        assert_eq!(before, after);
+        drop(lock);
+        let mut store = SqliteStore::open(&root).unwrap();
+        assert!(
+            store.agent_step("task", 1, 3, 1).unwrap(),
+            "ordinary continuation remains available"
+        );
         drop(store);
         std::fs::remove_dir_all(root).unwrap();
     }

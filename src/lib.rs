@@ -13,6 +13,7 @@ pub struct Event {
 }
 
 pub mod inference;
+pub mod secret_store;
 /// Real inference is only exposed through the policy- and budget-checked CLI.
 ///
 /// ```compile_fail

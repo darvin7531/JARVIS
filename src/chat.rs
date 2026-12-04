@@ -1,6 +1,6 @@
 use crate::provider::{Ollama, Request};
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, RouteError, Tier};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use std::{
     ffi::OsString,
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     models: Vec<Model>,
@@ -22,14 +22,29 @@ pub struct Config {
     limits: Limits,
     budget: Option<Budget>,
 }
-#[derive(Deserialize)]
+impl Config {
+    pub(crate) fn budget_is_in(&self, store: &std::path::Path) -> bool {
+        let Some(budget) = self.budget.as_ref() else {
+            return false;
+        };
+        match (
+            std::fs::canonicalize(&budget.workspace),
+            std::fs::canonicalize(store),
+        ) {
+            (Ok(workspace), Ok(owner)) => workspace == owner,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Budget {
     workspace: std::path::PathBuf,
     limit_tokens: u64,
     max_input_tokens: u32,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Limits {
     max_tokens: u32,
@@ -45,7 +60,7 @@ impl Default for Limits {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Model {
     name: String,
@@ -522,7 +537,7 @@ fn configured_inference(
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
     let proposal_schema = serde_json::json!({"oneOf":[
-        {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object"}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
+        {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false}
     ]});

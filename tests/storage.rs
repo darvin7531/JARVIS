@@ -1,6 +1,88 @@
 use jarvis::storage::{SqliteStore, Task};
 
 #[test]
+fn populated_checkpoint_versions_migrate_without_reviving_authority() {
+    for version in 31..=34 {
+        let root = std::env::temp_dir().join(format!(
+            "checkpoint-migrate-{}-{version}",
+            std::process::id()
+        ));
+        let mut store = SqliteStore::create(&root).unwrap();
+        for id in ["open", "consumed"] {
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+        }
+        drop(store);
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("DROP TABLE mock_observation_checkpoint; CREATE TABLE mock_observation_checkpoint (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, binding BLOB NOT NULL, value TEXT NOT NULL);").unwrap();
+        if version >= 32 {
+            db.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN live_token BLOB; ALTER TABLE mock_observation_checkpoint ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1)); ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_used INTEGER; ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_limit INTEGER;").unwrap();
+        }
+        if version >= 33 {
+            db.execute_batch(
+                "ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;",
+            )
+            .unwrap();
+        }
+        if version >= 34 {
+            db.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1));").unwrap();
+        }
+        db.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value) VALUES ('open',1,X'0102','retained')", []).unwrap();
+        db.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value) VALUES ('consumed',1,X'0304','historical')", []).unwrap();
+        if version >= 32 {
+            db.execute("UPDATE mock_observation_checkpoint SET live_token=X'1234',authorized=1,budget_used=1,budget_limit=3", []).unwrap();
+        }
+        if version >= 33 {
+            db.execute("UPDATE mock_observation_checkpoint SET budget_event=7", [])
+                .unwrap();
+        }
+        if version >= 34 {
+            db.execute(
+                "UPDATE mock_observation_checkpoint SET consumed=1 WHERE task_id='consumed'",
+                [],
+            )
+            .unwrap();
+        }
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        for _ in 0..2 {
+            drop(SqliteStore::open(&root).unwrap());
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let migrated: i64 = db
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(migrated, 35);
+            for (id, value, binding, consumed) in [
+                ("open", "retained", vec![1u8, 2], 0),
+                (
+                    "consumed",
+                    "historical",
+                    vec![3u8, 4],
+                    i64::from(version >= 34),
+                ),
+            ] {
+                let row: (i64, Vec<u8>, String, Option<Vec<u8>>, i64, i64) = db.query_row("SELECT revision,binding,value,live_token,authorized,consumed FROM mock_observation_checkpoint WHERE task_id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
+                assert_eq!(
+                    row,
+                    (1, binding, value.into(), None, 0, consumed),
+                    "version {version}: {id}"
+                );
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
 fn checkpoint_words_in_audit_do_not_control_agent_admission() {
     let root = std::env::temp_dir().join(format!(
         "jarvis-checkpoint-authority-{}",
@@ -61,8 +143,10 @@ fn legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen() {
     assert!(store.agent_step("started", 1, 2, 2).unwrap());
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
-        .unwrap();
+    db.execute_batch(
+        "DROP TABLE mock_observation_checkpoint; DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; PRAGMA user_version=27;",
+    )
+    .unwrap();
     drop(db);
     for _ in 0..2 {
         let mut store = SqliteStore::open(&root).unwrap();
@@ -113,7 +197,7 @@ fn missing_runtime_cannot_escape_guard_by_revision() {
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         if legacy {
-            db.execute_batch("DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
+            db.execute_batch("DROP TABLE mock_observation_checkpoint; DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; PRAGMA user_version=27;")
                 .unwrap();
         } else {
             db.execute("DELETE FROM agent_runtime WHERE task_id='task'", [])
@@ -296,7 +380,7 @@ fn settled_legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
         .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE agent_admission_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 0); PRAGMA user_version=25;").unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE mock_observation_checkpoint; DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 0); PRAGMA user_version=25;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.enqueue_task("old", "resource").is_err());
@@ -323,7 +407,7 @@ fn legacy_snapshot_marker_quarantines_existing_tasks_on_upgrade() {
         .unwrap();
     drop(store);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE agent_admission_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
+    db.execute_batch("CREATE TEMP TABLE saved_tool_budget AS SELECT * FROM tool_budget; DROP TABLE tool_budget; CREATE TABLE tool_budget (id INTEGER PRIMARY KEY CHECK(id = 1), call_limit INTEGER NOT NULL CHECK(call_limit >= 0), used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0 AND used <= call_limit)); INSERT INTO tool_budget SELECT * FROM saved_tool_budget; DROP TABLE saved_tool_budget; DROP TABLE mock_observation_checkpoint; DROP TABLE diagnostic_grants; DROP TABLE agent_admission_guard; DROP TABLE task_restore_quarantine; INSERT INTO inference_budget (id, tokens, pending) VALUES (-1, 0, 1); PRAGMA user_version=25;").unwrap();
     drop(db);
     let mut store = SqliteStore::open(&root).unwrap();
     assert!(store.enqueue_task("old", "resource").is_err());
@@ -420,7 +504,7 @@ fn opens_existing_schema_idempotently() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 35);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -663,7 +747,7 @@ fn migrates_v1_database_forward_without_losing_records() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 29);
+    assert_eq!(version, 35);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
 }
