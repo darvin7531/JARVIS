@@ -479,9 +479,12 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     let denied = spawn("restart").wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
     std::fs::write(&owner_path, original_owner).unwrap();
-    let restarted = spawn("restart").wait_with_output().unwrap();
-    assert!(restarted.status.success());
-    assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&restarted.stdout));
+    let first = spawn("restart");
+    let second = spawn("restart");
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    let results = [String::from_utf8_lossy(&first.stdout), String::from_utf8_lossy(&second.stdout)];
+    assert_eq!(results.iter().filter(|s| s.contains("SCRIPTED_RESULT:Ok(())")).count(), 1, "{results:?}");
     let replay = spawn("restart").wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&replay.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
