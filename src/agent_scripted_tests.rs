@@ -137,24 +137,38 @@ fn scripted_boundary_child() {
         return;
     };
     let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
+    if mode == "authorize" {
+        let root = PathBuf::from(root);
+        let result = authorize_resume(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str());
+        println!("SCRIPTED_RESULT:{result:?}");
+        return;
+    }
     let worker = mode.starts_with("worker_");
     if mode != "restart" && mode != "worker_restart" {
         let after_verify = mode == "verify_crash";
+        let after_checkpoint = matches!(mode.as_str(), "safe_crash" | "safe_cancel");
         let after_reservation = matches!(mode.as_str(), "decision_crash" | "worker_decision_crash");
         let pause: ObserveHook = Box::new(move |cancelled| {
             println!("SCRIPTED_READ_COMPLETE");
             std::io::stdout().flush().unwrap();
             let mut byte = [0];
             std::io::stdin().read_exact(&mut byte).unwrap();
-            if mode == "cancel" {
+            if mode == "cancel" || mode == "safe_cancel" {
                 let deadline = Instant::now() + Duration::from_secs(10);
                 while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 assert!(cancelled.load(Ordering::Relaxed));
+                if mode == "safe_cancel" {
+                    println!("SCRIPTED_CANCEL_OBSERVED");
+                    std::io::stdout().flush().unwrap();
+                    std::io::stdin().read_exact(&mut byte).unwrap();
+                }
             }
         });
-        if after_verify {
+        if after_checkpoint {
+            OBSERVE_AFTER_SAFE_CHECKPOINT.with(|hook| *hook.borrow_mut() = Some(pause));
+        } else if after_verify {
             OBSERVE_AFTER_SECOND_READ.with(|hook| *hook.borrow_mut() = Some(pause));
         } else if after_reservation {
             OBSERVE_SECOND_DECISION.with(|hook| *hook.borrow_mut() = Some(pause));
@@ -410,4 +424,138 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         }
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+#[test]
+fn safe_completed_mock_observation_resumes_after_process_exit() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let root = std::env::temp_dir().join(format!("r07-safe-resume-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+    drop(db);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    std::fs::write(root.join("script.json"), json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string()).unwrap();
+    let spawn = |mode: &str| Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+        .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", mode)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = spawn("safe_crash");
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
+    let denied = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let mut stale_prompt = spawn("authorize");
+    let mut prompt = BufReader::new(stale_prompt.stdout.take().unwrap());
+    loop { line.clear(); assert!(prompt.read_line(&mut line).unwrap() > 0); if line.contains("Type approve or deny:") { break; } }
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.update_budget("tool", 2, 3).unwrap();
+    drop(store);
+    stale_prompt.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let mut result = String::new();
+    std::io::Read::read_to_string(&mut prompt, &mut result).unwrap();
+    stale_prompt.wait().unwrap();
+    assert!(result.contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{result}");
+    SqliteStore::open(&root).unwrap().update_budget("tool", 3, 2).unwrap();
+    let mut authorize = spawn("authorize");
+    authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let authorized = authorize.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&authorized.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&authorized.stdout));
+    child.stdin.take().unwrap().write_all(b"x").unwrap();
+    let mut remaining = String::new();
+    std::io::Read::read_to_string(&mut output, &mut remaining).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert!(remaining.contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{remaining}");
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.update_budget("tool", 2, 3).unwrap();
+    store.update_budget("tool", 3, 2).unwrap();
+    drop(store);
+    let stale = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&stale.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let mut reauthorize = spawn("authorize");
+    reauthorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let renewed = reauthorize.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&renewed.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&renewed.stdout));
+    let owner_path = root.join("owner.json");
+    let original_owner = std::fs::read(&owner_path).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_slice(&original_owner).unwrap();
+    changed["context"] = json!("changed objective");
+    std::fs::write(&owner_path, changed.to_string()).unwrap();
+    let denied = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    std::fs::write(&owner_path, original_owner).unwrap();
+    let first = spawn("restart");
+    let second = spawn("restart");
+    let first = first.wait_with_output().unwrap();
+    let second = second.wait_with_output().unwrap();
+    let results = [String::from_utf8_lossy(&first.stdout), String::from_utf8_lossy(&second.stdout)];
+    assert_eq!(results.iter().filter(|s| s.contains("SCRIPTED_RESULT:Ok(())")).count(), 1, "{results:?}");
+    let replay = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&replay.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify'), (SELECT terminal FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(state, (2,1,1,1));
+    let consumed: (i64, String) = db.query_row("SELECT consumed,value FROM mock_observation_checkpoint WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(consumed, (1, String::new()));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn cancelled_checkpoint_never_resumes_after_crash() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    let root = std::env::temp_dir().join(format!("r07-cancel-resume-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+    drop(db);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    std::fs::write(root.join("script.json"), json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string()).unwrap();
+    let spawn = |mode: &str| Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+        .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", mode)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = spawn("safe_cancel");
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    child.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+    loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_CANCEL_OBSERVED") { break; } }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let restarted = spawn("restart").wait_with_output().unwrap();
+    assert!(restarted.status.success());
+    assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{}", String::from_utf8_lossy(&restarted.stdout));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify'), (SELECT terminal FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(state, (1,1,0,0));
+    drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.reconcile_agent_runtime("task", 1, jarvis::storage::ReconciliationOutcome::Failed, "owner evidence").unwrap();
+    store.update_task(&Task { id: "task".into(), version: 2, title: "next".into() }, "next").unwrap();
+    store.update_budget("tool", 2, 4).unwrap();
+    for id in ["second-first", "second-verify"] { store.issue_tool_approval(id, "task", 2, &request, expiry).unwrap(); }
+    drop(store);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":2,"approval":"second-first","read_approval":"second-verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    let next = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&next.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&next.stdout));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let preserved: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_observation_checkpoint WHERE task_id='task' AND revision=1), (SELECT consumed FROM mock_observation_checkpoint WHERE task_id='task' AND revision=1), (SELECT consumed FROM mock_observation_checkpoint WHERE task_id='task' AND revision=2)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(preserved, ("original".into(),0,1));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
 }
