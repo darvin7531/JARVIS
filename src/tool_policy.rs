@@ -151,6 +151,7 @@ impl ToolDefinition {
             "schema": self.schema(), "authorization": "broker_required",
             "risk": match self.scope { Scope::Read => "read", Scope::Write => "write" },
             "effect": match self.executor { Executor::Echo => "none", Executor::MockRead => "read", Executor::MockWrite => "mock_write" },
+            "resource_dependency": match self.executor { Executor::Echo => "none", Executor::MockRead | Executor::MockWrite => "exclusive_flat_mock" },
             "executor": match self.executor { Executor::Echo => "echo", Executor::MockRead => "mock_read", Executor::MockWrite => "mock_write" },
             "timeout": self.timeout,
             "cancellation": self.cancellation,
@@ -214,12 +215,19 @@ pub(crate) fn valid_action(tool: &str, action: &str) -> bool {
     definition(tool).is_some_and(|tool| tool.action == action)
 }
 
+pub(crate) fn valid_target(tool: &str, resource: &str) -> bool {
+    definition(tool).is_some_and(|tool| match tool.executor {
+        Executor::Echo => !resource.is_empty() && resource.len() <= 128,
+        Executor::MockRead | Executor::MockWrite => crate::storage::flat_mock(resource),
+    })
+}
+
 pub fn validate_request(
     contract: &TaskContract,
     request: &ToolRequest,
 ) -> Result<RegisteredTool, BrokerError> {
     let tool = validate_tool(&request.tool, &request.arguments)?;
-    if request.resource.is_empty() || request.resource.len() > 128 {
+    if !valid_target(&request.tool, &request.resource) {
         return Err(BrokerError::InvalidResource);
     }
     if SystemTime::now() >= contract.expires_at
