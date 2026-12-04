@@ -1173,7 +1173,8 @@ fn run_owner_inner(
     #[cfg(test)]
     if FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get()) {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
-        db.execute_batch("DROP TRIGGER test_reject_read_outcome").unwrap();
+        db.execute_batch("DROP TRIGGER test_reject_read_outcome")
+            .unwrap();
     }
     #[cfg(test)]
     OWNER_AFTER_VERIFY.with(|hook| {
@@ -2298,6 +2299,9 @@ mod tests {
         assert_eq!(runtime, (1, 0));
         drop(db);
         if outcome_only {
+            let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+            db.execute_batch("BEGIN; INSERT INTO events (task_id,event,revision,occurred_at) VALUES ('task','{\"type\":\"checkpoint\"}',1,'test'); ROLLBACK;").unwrap();
+            drop(db);
             let mut store = SqliteStore::open(&path).unwrap();
             assert!(matches!(
                 store.finish_agent_step("task", 1, false, false),
