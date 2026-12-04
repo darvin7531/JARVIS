@@ -267,8 +267,11 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
     )
     .with_diagnostic_grant();
     let wrong = ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
         resource: "mock/other".into(),
-        ..forged.clone()
+        data_class: DataClass::Public,
+        arguments: json!({"text":""}),
     };
     assert_eq!(grant_broker.call(&wrong), Err(BrokerError::Denied));
     assert_eq!(
