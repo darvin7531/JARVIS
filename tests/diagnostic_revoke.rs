@@ -69,6 +69,13 @@ fn owner_revoke_stops_subsequent_reads_and_audits_without_refund() {
     for (task, revision, id) in [("other", 1, "g"), ("task", 2, "g"), ("task", 1, "missing")] {
         assert!(!revoke(task, revision, id).status.success());
     }
+    std::fs::write(&decision, b"deny\n").unwrap();
+    assert!(!revoke("task", 1, "g").status.success());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let before: (i64,i64) = db.query_row("SELECT (SELECT remaining FROM diagnostic_grants WHERE id='g'),(SELECT count(*) FROM events WHERE event LIKE '%diagnostic_grant_revoked%')", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(before, (2, 0));
+    drop(db);
+    std::fs::write(&decision, b"approve\n").unwrap();
     let result = revoke("task", 1, "g");
     assert!(
         result.status.success(),
