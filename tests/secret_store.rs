@@ -9,7 +9,9 @@ use std::{
 fn restart_reader() {
     if let Some(path) = std::env::var_os("JARVIS_SYNTHETIC_STORE") {
         let store = SecretStore::open(std::path::Path::new(&path)).unwrap();
-        let secret = store.read(&CredentialRef::parse("host_1").unwrap()).unwrap();
+        let secret = store
+            .read(&CredentialRef::parse("host_1").unwrap())
+            .unwrap();
         assert!(secret.expose() == b"synthetic-only-credential-do-not-log");
     }
 }
@@ -23,7 +25,10 @@ fn owner_can_create_private_secret_store() {
         .arg(&root)
         .output()
         .unwrap();
-    assert!(output.status.success(), "secret store initialization was rejected");
+    assert!(
+        output.status.success(),
+        "secret store initialization was rejected"
+    );
     assert_eq!(std::fs::metadata(&root).unwrap().mode() & 0o077, 0);
 
     let synthetic = b"synthetic-only-credential-do-not-log";
@@ -39,12 +44,40 @@ fn owner_can_create_private_secret_store() {
     child.stdin.take().unwrap().write_all(synthetic).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
-    assert!(!output.stdout.windows(synthetic.len()).any(|x| x == synthetic));
-    assert!(!output.stderr.windows(synthetic.len()).any(|x| x == synthetic));
+    assert!(!output
+        .stdout
+        .windows(synthetic.len())
+        .any(|x| x == synthetic));
+    assert!(!output
+        .stderr
+        .windows(synthetic.len())
+        .any(|x| x == synthetic));
     let reference = CredentialRef::parse("host_1").unwrap();
     let store = SecretStore::open(&root).unwrap();
     assert!(store.read(&reference).unwrap().expose() == synthetic);
     assert!(store.provision(&reference, b"other").is_err());
+    assert!(store
+        .provision(&CredentialRef::parse("empty").unwrap(), b"")
+        .is_err());
+    assert!(store
+        .provision(&CredentialRef::parse("oversized").unwrap(), &vec![1; 65537])
+        .is_err());
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let identity = Command::new("sudo")
+            .args(["-n", "-u", "nobody", "id", "-u"])
+            .output()
+            .unwrap();
+        assert!(identity.status.success());
+        let uid = std::str::from_utf8(&identity.stdout).unwrap().trim();
+        assert_ne!(uid.parse::<u32>().unwrap(), unsafe { libc::geteuid() });
+        let denied = Command::new("sudo")
+            .args(["-n", "-u", "nobody", "cat"])
+            .arg(root.join("host_1"))
+            .output()
+            .unwrap();
+        assert!(!denied.status.success());
+        assert!(denied.stdout.is_empty());
+    }
     drop(store);
     let restarted = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "restart_reader", "--nocapture"])
@@ -52,8 +85,14 @@ fn owner_can_create_private_secret_store() {
         .output()
         .unwrap();
     assert!(restarted.status.success());
-    assert!(!restarted.stdout.windows(synthetic.len()).any(|x| x == synthetic));
-    assert!(!restarted.stderr.windows(synthetic.len()).any(|x| x == synthetic));
+    assert!(!restarted
+        .stdout
+        .windows(synthetic.len())
+        .any(|x| x == synthetic));
+    assert!(!restarted
+        .stderr
+        .windows(synthetic.len())
+        .any(|x| x == synthetic));
     assert!(CredentialRef::parse("../host_1").is_err());
     assert!(CredentialRef::parse(".pending-host_1").is_err());
     let bad = CredentialRef::parse("link").unwrap();

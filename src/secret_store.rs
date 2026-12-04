@@ -18,15 +18,29 @@ impl CredentialRef {
     pub fn parse(name: &str) -> io::Result<Self> {
         if name.is_empty()
             || name.len() > 64
-            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid credential reference"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid credential reference",
+            ));
         }
         Ok(Self(name.to_owned()))
     }
 }
 
 /// Intentionally does not implement Debug, Display, Clone or Serialize.
+///
+/// ```compile_fail
+/// fn requires_debug<T: std::fmt::Debug>() {}
+/// requires_debug::<jarvis::secret_store::Secret>();
+/// ```
+/// ```compile_fail
+/// fn requires_serialize<T: serde::Serialize>() {}
+/// requires_serialize::<jarvis::secret_store::Secret>();
+/// ```
 pub struct Secret(Vec<u8>);
 
 impl Secret {
@@ -47,10 +61,16 @@ impl SecretStore {
     }
 
     pub fn open(path: &Path) -> io::Result<Self> {
-        let dir = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC).open(path)?;
+        let dir = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)?;
         let meta = dir.metadata()?;
         if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unsafe secret store"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "unsafe secret store",
+            ));
         }
         Ok(Self { dir })
     }
@@ -62,11 +82,19 @@ impl SecretStore {
     /// Creates a new credential; an existing name is never replaced.
     pub fn provision(&self, name: &CredentialRef, value: &[u8]) -> io::Result<()> {
         if value.is_empty() || value.len() > MAX_SECRET {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid secret length"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid secret length",
+            ));
         }
         // ponytail: stale pending files require owner cleanup after crashes; add recovery when needed.
         let pending = self.entry(&format!(".pending-{}", name.0));
-        let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(&pending)?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&pending)?;
         let result = (|| {
             file.write_all(value)?;
             file.sync_all()?;
@@ -82,15 +110,30 @@ impl SecretStore {
 
     /// Caller is trusted Core; references do not themselves grant authorization.
     pub fn read(&self, name: &CredentialRef) -> io::Result<Secret> {
-        let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC).open(self.entry(&name.0))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(self.entry(&name.0))?;
         let meta = file.metadata()?;
-        if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() == 0 || meta.len() > MAX_SECRET as u64 {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unsafe credential file"));
+        if !meta.is_file()
+            || meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o077 != 0
+            || meta.nlink() != 1
+            || meta.len() == 0
+            || meta.len() > MAX_SECRET as u64
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "unsafe credential file",
+            ));
         }
         let mut bytes = Vec::new();
         file.take((MAX_SECRET + 1) as u64).read_to_end(&mut bytes)?;
         if bytes.is_empty() || bytes.len() > MAX_SECRET {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid secret length"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid secret length",
+            ));
         }
         Ok(Secret(bytes))
     }

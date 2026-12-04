@@ -79,21 +79,31 @@ fn run() -> Result<(), Error> {
         }
         let path = args.next().ok_or(Error::InvalidArguments)?;
         if command == "init" && args.next().is_none() {
-            SecretStore::create(std::path::Path::new(&path)).map_err(|_| Error::Chat("secret_store_failed"))?;
+            SecretStore::create(std::path::Path::new(&path))
+                .map_err(|_| Error::Chat("secret_store_failed"))?;
             return Ok(());
         }
         if command != "provision" || args.next().is_none_or(|a| a != "--ref") {
             return Err(Error::InvalidArguments);
         }
-        let name = args.next().and_then(|a| a.into_string().ok()).ok_or(Error::InvalidArguments)?;
+        let name = args
+            .next()
+            .and_then(|a| a.into_string().ok())
+            .ok_or(Error::InvalidArguments)?;
         if args.next().is_some() || unsafe { libc::isatty(0) } == 1 {
             return Err(Error::InvalidArguments);
         }
         let name = CredentialRef::parse(&name).map_err(|_| Error::InvalidArguments)?;
-        let store = SecretStore::open(std::path::Path::new(&path)).map_err(|_| Error::Chat("secret_store_failed"))?;
+        let store = SecretStore::open(std::path::Path::new(&path))
+            .map_err(|_| Error::Chat("secret_store_failed"))?;
         let mut bytes = Vec::new();
-        io::stdin().take(65537).read_to_end(&mut bytes).map_err(|_| Error::Chat("secret_store_failed"))?;
-        store.provision(&name, &bytes).map_err(|_| Error::Chat("secret_store_failed"))?;
+        io::stdin()
+            .take(65537)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Chat("secret_store_failed"))?;
+        store
+            .provision(&name, &bytes)
+            .map_err(|_| Error::Chat("secret_store_failed"))?;
         return Ok(());
     }
     if args.peek().is_some_and(|arg| arg == "tools") {
