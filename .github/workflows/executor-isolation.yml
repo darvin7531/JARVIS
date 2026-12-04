@@ -11,6 +11,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
+          components: rustfmt, clippy
+      - name: Formatting and lint
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
       - run: sudo useradd --system --no-create-home --shell /usr/sbin/nologin jarvis-executor
       - name: Run isolated executor tests
         run: |
