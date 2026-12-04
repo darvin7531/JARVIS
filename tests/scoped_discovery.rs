@@ -9,7 +9,7 @@ fn contract() -> TaskContract {
         scopes: vec![Scope::Write],
         tool: "write".into(),
         action: "write".into(),
-        resource: "private/resource".into(),
+        resource: "mock/private".into(),
         denied_resources: vec![],
         data_class: DataClass::Sensitive,
         permitted_text: "secret-value".into(),
@@ -29,7 +29,7 @@ fn discovery_is_scoped_and_does_not_authorize_execution() {
     );
     let serialized = serde_json::to_string(&tools).unwrap();
     assert!(!serialized.contains("secret-value"));
-    assert!(!serialized.contains("private/resource"));
+    assert!(!serialized.contains("mock/private"));
     let request = ToolRequest {
         tool: c.tool.clone(),
         action: c.action.clone(),
