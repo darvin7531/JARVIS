@@ -328,7 +328,7 @@ impl Broker {
                         executor_uid.as_deref().ok_or(BrokerError::Denied)?,
                         request,
                         || {
-                            store.tool_approval_is_fresh(id).unwrap_or(false)
+                            store.tool_approval_is_fresh(&execution_id).unwrap_or(false)
                                 && store
                                     .dispatch_claim_authorized(task, *revision, self.claim.as_ref())
                                     .unwrap_or(false)
