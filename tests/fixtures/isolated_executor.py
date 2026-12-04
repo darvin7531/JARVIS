@@ -6,7 +6,7 @@ import socket
 import struct
 import sys
 
-path, core_uid, resource = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+path, core_uid, resource, request_log = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.bind(path)
 os.chmod(path, 0o666)
@@ -25,6 +25,9 @@ while True:
             data += part
         if len(data) > 4096:
             continue
+        if data:
+            with open(request_log, 'ab') as log:
+                log.write(data + b'\n')
         try:
             request = json.loads(data)
         except (ValueError, UnicodeDecodeError):

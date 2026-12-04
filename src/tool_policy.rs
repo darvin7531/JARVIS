@@ -492,6 +492,8 @@ fn isolated_read(
         .set_write_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| ())?;
     let payload = serde_json::to_vec(request).map_err(|_| ())?;
+    #[cfg(test)]
+    tests::pause_after_executor_connect();
     if !fresh() {
         return Err(());
     }
@@ -529,6 +531,7 @@ mod tests {
 
     thread_local! {
         static AFTER_INTENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+        static AFTER_EXECUTOR_CONNECT: std::cell::RefCell<Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>)>> = const { std::cell::RefCell::new(None) };
     }
 
     pub(super) fn pause_after_intent() {
@@ -538,6 +541,141 @@ mod tests {
                 barrier.wait();
             }
         });
+    }
+
+    pub(super) fn pause_after_executor_connect() {
+        AFTER_EXECUTOR_CONNECT.with(|hook| {
+            if let Some((ready, resume)) = hook.borrow().as_ref() {
+                ready.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(15)).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires provisioned disposable separate-UID executor"]
+    fn isolated_cancel_or_expiry_after_connect_never_dispatches() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        };
+        for cancel in [true, false] {
+            let root = std::env::temp_dir().join(format!(
+                "jarvis-connect-fresh-{}-{cancel}",
+                std::process::id()
+            ));
+            let mut store = SqliteStore::create(&root).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 1,
+                        title: "fixture".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.initialize_tool_budget(1).unwrap();
+            let resource = format!("mock/fresh-{cancel}");
+            let request = ToolRequest {
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                data_class: DataClass::Public,
+                arguments: serde_json::json!({"text":""}),
+            };
+            let expiry = SystemTime::now() + Duration::from_secs(8);
+            store
+                .issue_tool_approval("one", "task", 1, &request, expiry)
+                .unwrap();
+            let contract = TaskContract {
+                scopes: vec![Scope::Read],
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                denied_resources: vec![],
+                data_class: DataClass::Public,
+                permitted_text: "".into(),
+                expires_at: expiry,
+            };
+            let (ready_tx, ready_rx) = mpsc::sync_channel(0);
+            let (resume_tx, resume_rx) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let worker_cancelled = cancelled.clone();
+            let worker = std::thread::spawn(move || {
+                AFTER_EXECUTOR_CONNECT.with(|h| *h.borrow_mut() = Some((ready_tx, resume_rx)));
+                let mut broker =
+                    Broker::with_approval(contract, store, "one".into(), "task".into(), 1);
+                broker.call_cancellable(&request, &worker_cancelled)
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("broker did not connect");
+            if cancel {
+                cancelled.store(true, Ordering::SeqCst);
+            } else {
+                std::thread::sleep(
+                    expiry.duration_since(SystemTime::now()).unwrap_or_default()
+                        + Duration::from_millis(100),
+                );
+            }
+            resume_tx.send(()).unwrap();
+            assert_eq!(worker.join().unwrap(), Err(BrokerError::OutcomeUncertain));
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT pending FROM tool_executions WHERE approval_id='one')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(state, (1, 1));
+            drop(db);
+            let request = ToolRequest {
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                data_class: DataClass::Public,
+                arguments: serde_json::json!({"text":""}),
+            };
+            let contract = TaskContract {
+                scopes: vec![Scope::Read],
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                denied_resources: vec![],
+                data_class: DataClass::Public,
+                permitted_text: "".into(),
+                expires_at: SystemTime::now() + Duration::from_secs(60),
+            };
+            let mut reopened = Broker::with_approval(
+                contract,
+                SqliteStore::open(&root).unwrap(),
+                "one".into(),
+                "task".into(),
+                1,
+            );
+            assert!(matches!(
+                reopened.call(&request),
+                Err(BrokerError::ReconciliationRequired | BrokerError::Denied)
+            ));
+            drop(reopened);
+            // Synchronize with the single-threaded fixture after the tested connection.
+            let mut probe = std::os::unix::net::UnixStream::connect(
+                std::env::var_os("JARVIS_EXECUTOR_SOCKET").unwrap(),
+            )
+            .unwrap();
+            probe
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            probe.write_all(b"{\"probe\":\"sync\"}").unwrap();
+            probe.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut ignored = Vec::new();
+            probe.read_to_end(&mut ignored).unwrap();
+            let log =
+                std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap())
+                    .unwrap();
+            assert!(
+                log.contains("sync"),
+                "fixture did not process synchronization probe"
+            );
+            assert!(!log.contains(&resource), "stale request reached executor");
+        }
     }
 
     #[test]
