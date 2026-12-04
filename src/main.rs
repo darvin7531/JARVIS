@@ -105,7 +105,10 @@ fn run() -> Result<(), Error> {
             .provision(&name, &bytes)
             .map_err(|error| match error {
                 ProvisionError::NotPublished => Error::Chat("secret_not_published"),
-                ProvisionError::PublishedDurabilityUnknown => Error::Chat("secret_durability_unknown"),
+                ProvisionError::PublicationUnknown => Error::Chat("secret_publication_unknown"),
+                ProvisionError::PublishedDurabilityUnknown => {
+                    Error::Chat("secret_durability_unknown")
+                }
             })?;
         return Ok(());
     }
