@@ -8,7 +8,15 @@ use std::{
 
 #[test]
 fn scripted_read_then_claim_requires_independent_verification() {
-    for case in ["valid", "terminal", "oversize", "sensitive", "false_claim", "outside_scope", "prior_step"] {
+    for case in [
+        "valid",
+        "terminal",
+        "oversize",
+        "sensitive",
+        "false_claim",
+        "outside_scope",
+        "prior_step",
+    ] {
         let root = std::env::temp_dir().join(format!("r07-scripted-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store
@@ -28,7 +36,11 @@ fn scripted_read_then_claim_requires_independent_verification() {
             tool: "read".into(),
             action: "read".into(),
             resource: "mock/item".into(),
-            data_class: if case == "sensitive" { DataClass::Sensitive } else { DataClass::Public },
+            data_class: if case == "sensitive" {
+                DataClass::Sensitive
+            } else {
+                DataClass::Public
+            },
             arguments: json!({"text":""}),
         };
         for id in ["first", "verify"] {
@@ -47,7 +59,14 @@ fn scripted_read_then_claim_requires_independent_verification() {
         };
         db.execute(
             "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item',?1,?2)",
-            rusqlite::params![value, if case == "sensitive" { "sensitive" } else { "public" }],
+            rusqlite::params![
+                value,
+                if case == "sensitive" {
+                    "sensitive"
+                } else {
+                    "public"
+                }
+            ],
         )
         .unwrap();
         drop(db);
@@ -56,7 +75,9 @@ fn scripted_read_then_claim_requires_independent_verification() {
             proposed["resource"] = json!("mock/other");
         }
         let mut owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the observed value.","max_steps":2});
-        if case == "sensitive" { owner["data_class"] = json!("sensitive"); }
+        if case == "sensitive" {
+            owner["data_class"] = json!("sensitive");
+        }
         let script = json!([{"kind":"tool","request":proposed},{"kind":"claim","value":if case == "false_claim" { "forged" } else { value }}]);
         let owner_path = root.join("owner.json");
         let script_path = root.join("script.json");
@@ -108,7 +129,14 @@ fn scripted_read_then_claim_requires_independent_verification() {
         if matches!(case, "valid" | "terminal" | "oversize" | "sensitive") {
             let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(result["status"], "verified");
-            assert_eq!(result["observation_class"], if case == "sensitive" { "sensitive" } else { "public" });
+            assert_eq!(
+                result["observation_class"],
+                if case == "sensitive" {
+                    "sensitive"
+                } else {
+                    "public"
+                }
+            );
             assert_eq!(result["observation_truncated"], case == "oversize");
             let rendered = result["observed"].as_str().unwrap();
             if case == "terminal" {
@@ -121,7 +149,13 @@ fn scripted_read_then_claim_requires_independent_verification() {
             }
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-        let persisted: String = db.query_row("SELECT value FROM mock_state WHERE resource='mock/item'", [], |r| r.get(0)).unwrap();
+        let persisted: String = db
+            .query_row(
+                "SELECT value FROM mock_state WHERE resource='mock/item'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         assert_eq!(persisted, value);
         let steps: i64 = db
             .query_row(
@@ -132,7 +166,10 @@ fn scripted_read_then_claim_requires_independent_verification() {
             .unwrap();
         assert_eq!(
             steps,
-            if matches!(case, "valid" | "terminal" | "oversize" | "sensitive" | "false_claim") {
+            if matches!(
+                case,
+                "valid" | "terminal" | "oversize" | "sensitive" | "false_claim"
+            ) {
                 2
             } else {
                 1
@@ -142,7 +179,10 @@ fn scripted_read_then_claim_requires_independent_verification() {
         let checkpoints: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%\"status\":\"mock_decision\"%' AND event LIKE '%\"step\":2%'", [], |r| r.get(0)).unwrap();
         assert_eq!(
             checkpoints,
-            i64::from(matches!(case, "valid" | "terminal" | "oversize" | "sensitive" | "false_claim")),
+            i64::from(matches!(
+                case,
+                "valid" | "terminal" | "oversize" | "sensitive" | "false_claim"
+            )),
             "{case}"
         );
         if case == "prior_step" {
