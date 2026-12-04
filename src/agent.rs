@@ -1086,6 +1086,14 @@ fn run_owner_inner(
             })?;
         return Err("agent_tool");
     }
+    if !jarvis::tool_policy::supports_independent_verification(if read_only {
+        "read"
+    } else {
+        "write"
+    }) || !jarvis::tool_policy::supports_independent_verification("read")
+    {
+        return Err("agent_verify");
+    }
     if read_only {
         // T0 reads the backing state independently of the broker result.
         let db = rusqlite::Connection::open_with_flags(
@@ -1895,7 +1903,8 @@ fn observe_inner(
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
-    let verified = read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
+    let verified = jarvis::tool_policy::supports_independent_verification("read")
+        && read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
         && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value);
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
