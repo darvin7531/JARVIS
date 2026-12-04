@@ -427,7 +427,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
 }
 #[test]
 fn queued_worker_persists_completed_public_checkpoint() {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::process::{Child, Command, Stdio};
     struct Guard(Child);
     impl Drop for Guard {
@@ -465,6 +465,34 @@ fn queued_worker_persists_completed_public_checkpoint() {
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let count: i64 = db.query_row("SELECT count(*) FROM mock_observation_checkpoint WHERE task_id='task' AND revision=1 AND value='original' AND consumed=0", [], |r| r.get(0)).unwrap();
     assert_eq!(count, 1);
+    let (generation, token): (i64, Vec<u8>) = db.query_row("SELECT claim_generation,claim_token FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    let old: jarvis::storage::WorkerClaim = serde_json::from_value(json!({"task":"task","generation":generation,"token":token})).unwrap();
+    drop(db);
+    let spawn_owner = || Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+        .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", "authorize")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = spawn_owner();
+    let mut second = spawn_owner();
+    let mut out1 = BufReader::new(first.stdout.take().unwrap());
+    let mut out2 = BufReader::new(second.stdout.take().unwrap());
+    for out in [&mut out1, &mut out2] {
+        let mut line = String::new();
+        loop { line.clear(); assert!(out.read_line(&mut line).unwrap() > 0, "owner did not reach confirmation"); if line.contains("Type approve or deny:") { break; } }
+    }
+    first.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    second.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let mut text1 = String::new(); let mut text2 = String::new();
+    std::io::Read::read_to_string(&mut out1, &mut text1).unwrap();
+    std::io::Read::read_to_string(&mut out2, &mut text2).unwrap();
+    first.wait().unwrap(); second.wait().unwrap();
+    assert_eq!([&text1, &text2].iter().filter(|s| s.contains("SCRIPTED_RESULT:Ok(())")).count(), 1, "{text1} / {text2}");
+    let store = SqliteStore::open(&root).unwrap();
+    assert!(!store.worker_claim_matches("task", 1, "mock/item", &old).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64,i64,i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions WHERE approval_id='first'),(SELECT count(*) FROM tool_executions WHERE approval_id='verify'),(SELECT consumed FROM mock_observation_checkpoint WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(state, (1,1,1));
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
