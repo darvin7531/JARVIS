@@ -93,7 +93,11 @@ fn catalog_schema_and_dispatch_share_authority_boundaries() {
             arguments: args,
         };
         let c = TaskContract {
-            scopes: vec![if name == "write" { Scope::Write } else { Scope::Read }],
+            scopes: vec![if name == "write" {
+                Scope::Write
+            } else {
+                Scope::Read
+            }],
             tool: name.into(),
             action: action.into(),
             resource: "mock/item".into(),
@@ -102,12 +106,22 @@ fn catalog_schema_and_dispatch_share_authority_boundaries() {
             permitted_text: text.into(),
             expires_at: SystemTime::now() + Duration::from_secs(60),
         };
-        let mut broker = approved(c, serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap());
-        let mut wrong = serde_json::from_value::<ToolRequest>(serde_json::to_value(&req).unwrap()).unwrap();
+        let mut broker = approved(
+            c,
+            serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap(),
+        );
+        let mut wrong =
+            serde_json::from_value::<ToolRequest>(serde_json::to_value(&req).unwrap()).unwrap();
         wrong.action = "unsupported".into();
-        assert_eq!(broker.execute(&wrong), ExecutionOutcome::NotExecuted(BrokerError::Denied));
+        assert_eq!(
+            broker.execute(&wrong),
+            ExecutionOutcome::NotExecuted(BrokerError::Denied)
+        );
         assert_eq!(broker.executions(), 0);
-        assert_eq!(broker.execute(&req), ExecutionOutcome::Executed(expected.map(str::to_owned)));
+        assert_eq!(
+            broker.execute(&req),
+            ExecutionOutcome::Executed(expected.map(str::to_owned))
+        );
     }
 }
 
