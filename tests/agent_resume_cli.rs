@@ -75,6 +75,28 @@ fn actual_cli_confirms_snapshot_and_consumes_authority_once() {
     std::fs::write(root.join("owner.json"), changed.to_string()).unwrap();
     assert!(!command(&root, true).wait_with_output().unwrap().status.success());
     std::fs::write(root.join("owner.json"), original).unwrap();
+    let mut stale = command(&root, true);
+    let mut prompt = BufReader::new(stale.stdout.take().unwrap());
+    let mut line = String::new();
+    let mut shown = String::new();
+    loop { line.clear(); assert!(prompt.read_line(&mut line).unwrap() > 0); shown.push_str(&line); if line.contains("Type approve or deny:") { break; } }
+    assert!(shown.contains("\"budget_limit\":2") && shown.contains("original"), "{shown}");
+    SqliteStore::open(&root).unwrap().update_budget("tool", 2, 3).unwrap();
+    stale.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    assert!(!stale.wait().unwrap().success());
+    SqliteStore::open(&root).unwrap().update_budget("tool", 3, 2).unwrap();
+    assert!(!command(&root, false).wait_with_output().unwrap().status.success());
+    let mut stale_checkpoint = command(&root, true);
+    let mut checkpoint_prompt = BufReader::new(stale_checkpoint.stdout.take().unwrap());
+    loop { line.clear(); assert!(checkpoint_prompt.read_line(&mut line).unwrap() > 0); if line.contains("Type approve or deny:") { break; } }
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("UPDATE mock_observation_checkpoint SET value='changed' WHERE task_id='task' AND revision=1", []).unwrap();
+    drop(db);
+    stale_checkpoint.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    assert!(!stale_checkpoint.wait().unwrap().success());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("UPDATE mock_observation_checkpoint SET value='original' WHERE task_id='task' AND revision=1", []).unwrap();
+    drop(db);
     let mut cancelled = command(&root, true);
     let mut output = BufReader::new(cancelled.stdout.take().unwrap());
     let mut line = String::new();
