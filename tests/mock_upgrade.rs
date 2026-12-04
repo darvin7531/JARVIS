@@ -99,14 +99,14 @@ fn legacy_mock_requires_explicit_safe_migration() {
         )
         .unwrap();
     assert_eq!(migrated, saved);
-    let (request, consumed): (String, i64) = db
+    let (saved_request, consumed): (String, i64) = db
         .query_row(
             "SELECT request,consumed FROM tool_approvals WHERE id='old'",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!((request, consumed), (old, 0));
+    assert_eq!((saved_request, consumed), (old, 0));
     let count: i64 = db
         .query_row(
             "SELECT count(*) FROM mock_state WHERE resource='task/item'",
