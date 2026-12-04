@@ -461,6 +461,16 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     std::io::Read::read_to_string(&mut output, &mut remaining).unwrap();
     assert!(child.wait().unwrap().success());
     assert!(remaining.contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{remaining}");
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.update_budget("tool", 2, 3).unwrap();
+    store.update_budget("tool", 3, 2).unwrap();
+    drop(store);
+    let stale = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&stale.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let mut reauthorize = spawn("authorize");
+    reauthorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let renewed = reauthorize.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&renewed.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&renewed.stdout));
     let owner_path = root.join("owner.json");
     let original_owner = std::fs::read(&owner_path).unwrap();
     let mut changed: serde_json::Value = serde_json::from_slice(&original_owner).unwrap();

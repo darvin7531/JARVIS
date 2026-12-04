@@ -219,6 +219,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 32 {
         expected.execute_batch(MOCK_RESUME_MIGRATION)?;
     }
+    if version >= 33 {
+        expected.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;")?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -775,7 +778,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=32).contains(&version) {
+        if !(0..=33).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -914,6 +917,10 @@ impl SqliteStore {
         if version < 32 {
             tx.execute_batch(MOCK_RESUME_MIGRATION)?;
             tx.pragma_update(None, "user_version", 32)?;
+        }
+        if version < 33 {
+            tx.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER; UPDATE mock_observation_checkpoint SET authorized=0, live_token=NULL;")?;
+            tx.pragma_update(None, "user_version", 33)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -2119,10 +2126,12 @@ impl SqliteStore {
         {
             return Ok(None);
         }
-        use std::io::Read;
         use sha2::{Digest, Sha256};
+        use std::io::Read;
         let mut token = vec![0u8; 32];
-        std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut token)).map_err(|_| StorageError::OperationFailed)?;
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut f| f.read_exact(&mut token))
+            .map_err(|_| StorageError::OperationFailed)?;
         let token_hash = Sha256::digest(&token);
         let changed = tx.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value,live_token) SELECT ?1,?2,?3,?4,?8 WHERE EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_approvals a ON a.task_id=r.task_id AND a.revision=r.revision JOIN tool_executions e ON e.approval_id=a.id JOIN mock_state m ON m.resource=?7 AND m.data_class='public' AND m.value=?4 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND a.id=?5 AND a.request=?6 AND a.consumed=1 AND e.pending=0) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice(), value, approval, canonical, request.resource, token_hash.as_slice()])?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
@@ -2143,15 +2152,22 @@ impl SqliteStore {
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<bool, StorageError> {
-        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
             || std::time::SystemTime::now() >= expires
             || !claim_authorized(&tx, task, revision, None)?
         {
             return Ok(false);
         }
-        let changed = tx.execute("UPDATE mock_observation_checkpoint SET live_token=NULL, authorized=1, budget_used=(SELECT used FROM tool_budget WHERE id=1), budget_limit=(SELECT call_limit FROM tool_budget WHERE id=1) WHERE task_id=?1 AND revision=?2 AND binding=?3 AND authorized=0 AND EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_budget b ON b.id=1 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.closed=0 AND r.terminal=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND b.used<b.call_limit) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice()])?;
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) || std::time::SystemTime::now() >= expires {
+        let changed = tx.execute("UPDATE mock_observation_checkpoint SET live_token=NULL, authorized=1, budget_used=(SELECT used FROM tool_budget WHERE id=1), budget_limit=(SELECT call_limit FROM tool_budget WHERE id=1), budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool') WHERE task_id=?1 AND revision=?2 AND binding=?3 AND (authorized=0 OR budget_used IS NOT (SELECT used FROM tool_budget WHERE id=1) OR budget_limit IS NOT (SELECT call_limit FROM tool_budget WHERE id=1) OR budget_event IS NOT (SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool')) AND EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_budget b ON b.id=1 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.closed=0 AND r.terminal=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND b.used<b.call_limit) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice()])?;
+        if changed == 1 {
+            tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1, '{\"type\":\"checkpoint_resume_authorized\"}', ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", params![task, revision])?;
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+        {
             return Ok(false);
         }
         tx.commit()?;
@@ -2179,7 +2195,7 @@ impl SqliteStore {
         }
         use sha2::{Digest, Sha256};
         let token_hash = live_token.map(|token| Sha256::digest(token).to_vec());
-        let value: Option<String> = tx.query_row("SELECT c.value FROM mock_observation_checkpoint c JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tasks t ON t.id=c.task_id AND t.version=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND ((?4 IS NOT NULL AND c.authorized=0 AND c.live_token=?4) OR (?4 IS NULL AND c.authorized=1 AND c.budget_used=b.used AND c.budget_limit=b.call_limit)) AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) AND b.used<b.call_limit", params![task, revision, binding.as_slice(), token_hash], |r| r.get(0)).optional()?;
+        let value: Option<String> = tx.query_row("SELECT c.value FROM mock_observation_checkpoint c JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tasks t ON t.id=c.task_id AND t.version=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND ((?4 IS NOT NULL AND c.authorized=0 AND c.live_token=?4) OR (?4 IS NULL AND c.authorized=1 AND c.budget_used=b.used AND c.budget_limit=b.call_limit AND c.budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'))) AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) AND b.used<b.call_limit", params![task, revision, binding.as_slice(), token_hash], |r| r.get(0)).optional()?;
         if value.is_some() {
             tx.execute("DELETE FROM mock_observation_checkpoint WHERE task_id=?1 AND revision=?2 AND binding=?3", params![task, revision, binding.as_slice()])?;
         }
