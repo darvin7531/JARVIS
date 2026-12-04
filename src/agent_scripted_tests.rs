@@ -411,3 +411,39 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+#[test]
+fn safe_completed_mock_observation_resumes_after_process_exit() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    let root = std::env::temp_dir().join(format!("r07-safe-resume-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+    drop(db);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    std::fs::write(root.join("script.json"), json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string()).unwrap();
+    let spawn = |mode: &str| Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+        .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", mode)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = spawn("crash");
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let restarted = spawn("restart").wait_with_output().unwrap();
+    assert!(restarted.status.success());
+    assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&restarted.stdout));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify'), (SELECT terminal FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(state, (2,1,1,1));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
