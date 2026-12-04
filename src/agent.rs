@@ -479,7 +479,10 @@ fn valid_observe_approvals(owner: &Owner) -> bool {
     let mut ids = std::collections::HashSet::new();
     owner.additional_approvals.len() <= 30
         && owner.inert_approval.is_some() == owner.inert_text.is_some()
-        && owner.inert_text.as_ref().is_none_or(|text| text.len() <= 1024)
+        && owner
+            .inert_text
+            .as_ref()
+            .is_none_or(|text| text.len() <= 1024)
         && std::iter::once(&owner.approval)
             .chain(owner.additional_approvals.iter())
             .chain(std::iter::once(&owner.read_approval))
@@ -1298,16 +1301,18 @@ fn observe_inner(
         data_class: owner.data_class,
         arguments: serde_json::json!({"text":""}),
     };
-    let inert_contract = || owner.inert_text.as_ref().map(|text| TaskContract {
-        scopes: vec![Scope::Read],
-        tool: "inert".into(),
-        action: "echo".into(),
-        resource: owner.resource.clone(),
-        denied_resources: vec![],
-        data_class: owner.data_class,
-        permitted_text: text.clone(),
-        expires_at: expires,
-    });
+    let inert_contract = || {
+        owner.inert_text.as_ref().map(|text| TaskContract {
+            scopes: vec![Scope::Read],
+            tool: "inert".into(),
+            action: "echo".into(),
+            resource: owner.resource.clone(),
+            denied_resources: vec![],
+            data_class: owner.data_class,
+            permitted_text: text.clone(),
+            expires_at: expires,
+        })
+    };
     let model_decision = |observations: &[String],
                           completed: &[serde_json::Value]|
      -> Result<MockResult, &'static str> {
@@ -1395,17 +1400,23 @@ fn observe_inner(
         let approval = owner.inert_approval.as_ref().ok_or("agent_tool")?;
         let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         let mut broker = Broker::with_approval(
-            contract, store, approval.clone(), owner.task.clone(), owner.revision,
+            contract,
+            store,
+            approval.clone(),
+            owner.task.clone(),
+            owner.revision,
         );
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        broker.call_cancellable(request, cancelled).map_err(|error| match error {
-            BrokerError::Cancelled => "cancelled",
-            BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
-            BrokerError::ReconciliationRequired => "agent_reconciliation_required",
-            _ => "agent_tool",
-        })
+        broker
+            .call_cancellable(request, cancelled)
+            .map_err(|error| match error {
+                BrokerError::Cancelled => "cancelled",
+                BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
+                BrokerError::ReconciliationRequired => "agent_reconciliation_required",
+                _ => "agent_tool",
+            })
     };
     let proposed = if owner.mode == Mode::ModelObserve {
         match model_decision(&[], &[])? {
@@ -1480,9 +1491,15 @@ fn observe_inner(
                     value = if request.tool == "inert" {
                         inert(&request)?
                     } else {
-                        let approval = owner.diagnostic_grant.as_ref().or_else(|| {
-                            std::iter::once(&owner.approval).chain(owner.additional_approvals.iter()).nth(read_index)
-                        }).ok_or("agent_input")?;
+                        let approval = owner
+                            .diagnostic_grant
+                            .as_ref()
+                            .or_else(|| {
+                                std::iter::once(&owner.approval)
+                                    .chain(owner.additional_approvals.iter())
+                                    .nth(read_index)
+                            })
+                            .ok_or("agent_input")?;
                         read_index += 1;
                         read(approval, &request)?.ok_or("agent_verify")?
                     };
