@@ -768,7 +768,7 @@ fn direct_broker_cannot_bypass_approval_wait_reservation() {
 }
 #[test]
 fn direct_broker_can_use_unrelated_exact_key() {
-    broker_reservation_case("unrelated", "mock/item/child", false);
+    broker_reservation_case("unrelated", "mock/other", false);
 }
 #[test]
 fn direct_broker_can_use_cancelled_reservation() {

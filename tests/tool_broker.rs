@@ -1117,9 +1117,11 @@ fn closed_runtime_denies_unused_approvals_without_charging() {
     let mut write = request();
     write.tool = "write".into();
     write.action = "write".into();
+    write.resource = "mock/item".into();
     let mut write_contract = contract();
     write_contract.tool = "write".into();
     write_contract.action = "write".into();
+    write_contract.resource = "mock/item".into();
     write_contract.scopes = vec![Scope::Write];
     for (id, text) in [("used", "hello"), ("unused", "changed")] {
         write.arguments = json!({"text": text});
@@ -1153,6 +1155,7 @@ fn closed_runtime_denies_unused_approvals_without_charging() {
     let mut write_contract = contract();
     write_contract.tool = "write".into();
     write_contract.action = "write".into();
+    write_contract.resource = "mock/item".into();
     write_contract.scopes = vec![Scope::Write];
     write_contract.permitted_text = "changed".into();
     let mut broker =
@@ -1164,7 +1167,7 @@ fn closed_runtime_denies_unused_approvals_without_charging() {
     assert_eq!(state, (1, 0, 1, 1));
     let value: String = db
         .query_row(
-            "SELECT value FROM mock_state WHERE resource = 'task/item'",
+            "SELECT value FROM mock_state WHERE resource = 'mock/item'",
             [],
             |r| r.get(0),
         )
