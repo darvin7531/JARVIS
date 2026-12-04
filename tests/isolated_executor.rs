@@ -322,13 +322,8 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
         permitted_text: "".into(),
         expires_at: SystemTime::now() + Duration::from_secs(60),
     };
-    let mut restored = Broker::with_approval(
-        contract,
-        snapshot_store,
-        "crash".into(),
-        "crash".into(),
-        1,
-    );
+    let mut restored =
+        Broker::with_approval(contract, snapshot_store, "crash".into(), "crash".into(), 1);
     assert!(matches!(
         restored.call(&crash),
         Err(BrokerError::ReconciliationRequired | BrokerError::Denied)
