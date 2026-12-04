@@ -1159,7 +1159,9 @@ fn run_owner_inner(
         broker = broker.with_claim(claim.clone());
     }
     #[cfg(test)]
-    if FAIL_VERIFICATION.with(|flag| flag.get()) || FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get()) {
+    if FAIL_VERIFICATION.with(|flag| flag.get())
+        || FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get())
+    {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
         db.execute_batch("CREATE TRIGGER test_reject_read_outcome BEFORE INSERT ON events WHEN NEW.event LIKE '%tool_execution_outcome%' BEGIN SELECT RAISE(ABORT, 'test outcome failure'); END;").unwrap();
         if FAIL_VERIFICATION.with(|flag| flag.get()) {
@@ -1168,6 +1170,11 @@ fn run_owner_inner(
     }
     let observed = broker.execute_cancellable(&read, &cancelled);
     drop(broker);
+    #[cfg(test)]
+    if FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get()) {
+        let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("DROP TRIGGER test_reject_read_outcome").unwrap();
+    }
     #[cfg(test)]
     OWNER_AFTER_VERIFY.with(|hook| {
         if let Some(sender) = hook.borrow().as_ref() {
