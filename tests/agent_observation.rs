@@ -49,6 +49,18 @@ fn isolated_agent_requires_independent_external_evidence() {
         "t1-model",
     );
     check_observation(
+        "isolated_wrong",
+        "Report the value",
+        "separate-uid fixture",
+        "t1-model",
+    );
+    check_observation(
+        "isolated_forged",
+        "Report the value",
+        "separate-uid fixture",
+        "t1-model",
+    );
+    check_observation(
         "isolated_present",
         "Report the value",
         "separate-uid fixture",
@@ -170,10 +182,20 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
         .arg(config_path);
     if case == "isolated_missing" {
         command.env_remove("JARVIS_VERIFIER_FILE");
+    } else if case == "isolated_wrong" {
+        let verifier = std::path::PathBuf::from(std::env::var_os("JARVIS_VERIFIER_FILE").unwrap());
+        command.env("JARVIS_VERIFIER_FILE", verifier.with_file_name("other"));
+    } else if case == "isolated_forged" {
+        let forged = root.join("forged-evidence");
+        std::fs::write(&forged, value).unwrap();
+        command.env("JARVIS_VERIFIER_FILE", forged);
     }
     let output = command.output().unwrap();
     let prompt = server.join().unwrap();
-    if case == "isolated_missing" {
+    if matches!(
+        case,
+        "isolated_missing" | "isolated_wrong" | "isolated_forged"
+    ) {
         assert!(
             !output.status.success(),
             "agent verified an isolated observation without independent evidence"

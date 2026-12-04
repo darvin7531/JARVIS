@@ -303,6 +303,14 @@ impl Broker {
                         path,
                         executor_uid.as_deref().ok_or(BrokerError::Denied)?,
                         request,
+                        || {
+                            store.tool_approval_is_fresh(id).unwrap_or(false)
+                                && store
+                                    .dispatch_claim_authorized(task, *revision, self.claim.as_ref())
+                                    .unwrap_or(false)
+                                && SystemTime::now() < contract.expires_at
+                                && !cancelled.load(Ordering::Relaxed)
+                        },
                     )
                     .map_err(|_| BrokerError::OutcomeUncertain)?
                 } else {
@@ -327,23 +335,140 @@ impl Broker {
     }
 }
 
+/// Verify the one synthetic external fixture independently of the executor.
+/// The trusted provisioner maps mock/item to a root-owned immutable file.
+pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::{Component, PathBuf};
+
+    if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()
+        && std::env::var_os("JARVIS_EXECUTOR_UID").is_none()
+    {
+        return true;
+    }
+    if resource != "mock/item" || class != DataClass::Public {
+        return false;
+    }
+    let Some(path) = std::env::var_os("JARVIS_VERIFIER_FILE") else {
+        return false;
+    };
+    let path = std::path::Path::new(&path);
+    if !path.is_absolute() {
+        return false;
+    }
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => current.push(component.as_os_str()),
+            _ => return false,
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        let uid = unsafe { libc::geteuid() };
+        if meta.file_type().is_symlink() || (meta.uid() != 0 && meta.uid() != uid) {
+            return false;
+        }
+        if current != path
+            && (!meta.is_dir() || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0))
+        {
+            return false;
+        }
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o222 != 0 || meta.len() > 4096 {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes).is_ok()
+        && bytes.len() <= 4096
+        && bytes == observed.as_bytes()
+}
+
 // Linux peer credentials authenticate the dedicated executor account, not its
 // output. The caller treats all returned content as untrusted observation data.
+fn connect_executor(path: &std::ffi::OsStr) -> Result<std::os::unix::net::UnixStream, ()> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::{ffi::OsStrExt, net::UnixStream};
+    let bytes = path.as_bytes();
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
+        return Err(());
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in address.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as libc::c_char;
+    }
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(());
+    }
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    let len = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+    if unsafe { libc::connect(fd, &address as *const _ as *const libc::sockaddr, len) } != 0 {
+        let error = std::io::Error::last_os_error().raw_os_error();
+        if error != Some(libc::EINPROGRESS) {
+            return Err(());
+        }
+        let mut poll = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, 1000) } != 1 {
+            return Err(());
+        }
+        let mut error: libc::c_int = 0;
+        let mut len = std::mem::size_of_val(&error) as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                &mut error as *mut _ as *mut _,
+                &mut len,
+            )
+        } != 0
+            || error != 0
+        {
+            return Err(());
+        }
+    }
+    stream.set_nonblocking(false).map_err(|_| ())?;
+    Ok(stream)
+}
+
 fn isolated_read(
     path: &std::ffi::OsStr,
     executor_uid: &std::ffi::OsStr,
     request: &ToolRequest,
+    fresh: impl FnOnce() -> bool,
 ) -> Result<Option<String>, ()> {
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;
-    use std::os::unix::net::UnixStream;
     use std::time::{Duration, Instant};
 
     let uid: libc::uid_t = executor_uid.to_str().ok_or(())?.parse().map_err(|_| ())?;
     if uid == 0 || uid == unsafe { libc::geteuid() } {
         return Err(());
     }
-    let mut socket = UnixStream::connect(path).map_err(|_| ())?;
+    let mut socket = connect_executor(path)?;
     let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     if unsafe {
@@ -367,6 +492,9 @@ fn isolated_read(
         .set_write_timeout(Some(Duration::from_secs(1)))
         .map_err(|_| ())?;
     let payload = serde_json::to_vec(request).map_err(|_| ())?;
+    if !fresh() {
+        return Err(());
+    }
     socket.write_all(&payload).map_err(|_| ())?;
     socket.shutdown(std::net::Shutdown::Write).map_err(|_| ())?;
     let deadline = Instant::now() + Duration::from_secs(1);

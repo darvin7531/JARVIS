@@ -6,7 +6,7 @@ import socket
 import struct
 import sys
 
-path, core_uid = sys.argv[1], int(sys.argv[2])
+path, core_uid, resource = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.bind(path)
 os.chmod(path, 0o666)
@@ -32,4 +32,5 @@ while True:
         if request == {'tool': 'read', 'action': 'read', 'resource': 'mock/crash', 'data_class': 'public', 'arguments': {'text': ''}}:
             os._exit(17)
         if request == {'tool': 'read', 'action': 'read', 'resource': 'mock/item', 'data_class': 'public', 'arguments': {'text': ''}}:
-            conn.sendall(json.dumps('separate-uid fixture').encode())
+            with open(resource, encoding='utf-8') as fixture:
+                conn.sendall(json.dumps(fixture.read(4097)).encode())
