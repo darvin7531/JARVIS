@@ -154,7 +154,11 @@ impl ToolDefinition {
             "executor": match self.executor { Executor::Echo => "echo", Executor::MockRead => "mock_read", Executor::MockWrite => "mock_write" },
             "timeout": self.timeout,
             "cancellation": self.cancellation,
-            "verification": self.verification,
+            "verification": {
+                "capability": self.verification,
+                "performed_by": if self.verification == "independent_read" { "separate_agent_workflow" } else { "none" },
+                "broker_verifies": false,
+            },
         })
     }
 }
