@@ -2080,6 +2080,7 @@ impl SqliteStore {
 
     // Reserve before inference; a crash leaves pending set and cannot replay work.
     /// Save a single completed, public in-process mock read; all other effects stay fenced.
+    #[allow(clippy::too_many_arguments)]
     pub fn save_mock_checkpoint(
         &mut self,
         task: &str,
