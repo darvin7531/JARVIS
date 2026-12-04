@@ -553,5 +553,9 @@ fn cancelled_checkpoint_never_resumes_after_crash() {
     std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":2,"approval":"second-first","read_approval":"second-verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
     let next = spawn("restart").wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&next.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&next.stdout));
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let preserved: (String, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_observation_checkpoint WHERE task_id='task' AND revision=1), (SELECT consumed FROM mock_observation_checkpoint WHERE task_id='task' AND revision=1), (SELECT consumed FROM mock_observation_checkpoint WHERE task_id='task' AND revision=2)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(preserved, ("original".into(),0,1));
+    drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }

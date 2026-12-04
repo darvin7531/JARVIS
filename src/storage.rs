@@ -227,6 +227,9 @@ fn validate_schema(db: &Connection, version: i64) -> Result<(), StorageError> {
     if version >= 34 {
         expected.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1));")?;
     }
+    if version >= 35 {
+        expected.execute_batch(MOCK_CHECKPOINT_PER_REVISION)?;
+    }
     fn definitions(db: &Connection) -> Result<Vec<(String, String)>, StorageError> {
         let mut query = db.prepare(
             "SELECT name, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name",
@@ -279,6 +282,7 @@ pub struct ToolProposal {
 
 const MOCK_CHECKPOINT_SCHEMA: &str = "CREATE TABLE mock_observation_checkpoint (task_id TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, binding BLOB NOT NULL, value TEXT NOT NULL);";
 const MOCK_RESUME_MIGRATION: &str = "ALTER TABLE mock_observation_checkpoint ADD COLUMN live_token BLOB; ALTER TABLE mock_observation_checkpoint ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1)); ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_used INTEGER; ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_limit INTEGER;";
+const MOCK_CHECKPOINT_PER_REVISION: &str = "ALTER TABLE mock_observation_checkpoint RENAME TO old_mock_checkpoint; CREATE TABLE mock_observation_checkpoint (task_id TEXT NOT NULL REFERENCES tasks(id), revision INTEGER NOT NULL, binding BLOB NOT NULL, value TEXT NOT NULL, live_token BLOB, authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1)), budget_used INTEGER, budget_limit INTEGER, budget_event INTEGER, consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1)), PRIMARY KEY(task_id,revision)); INSERT INTO mock_observation_checkpoint SELECT task_id,revision,binding,value,NULL,0,budget_used,budget_limit,budget_event,consumed FROM old_mock_checkpoint; DROP TABLE old_mock_checkpoint;";
 
 pub struct SqliteStore {
     db: Connection,
@@ -783,7 +787,7 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=34).contains(&version) {
+        if !(0..=35).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
@@ -930,6 +934,10 @@ impl SqliteStore {
         if version < 34 {
             tx.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1)); UPDATE mock_observation_checkpoint SET authorized=0, live_token=NULL;")?;
             tx.pragma_update(None, "user_version", 34)?;
+        }
+        if version < 35 {
+            tx.execute_batch(MOCK_CHECKPOINT_PER_REVISION)?;
+            tx.pragma_update(None, "user_version", 35)?;
         }
         tx.commit()?;
         let mode: String = db.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
@@ -2142,7 +2150,7 @@ impl SqliteStore {
             .and_then(|mut f| f.read_exact(&mut token))
             .map_err(|_| StorageError::OperationFailed)?;
         let token_hash = Sha256::digest(&token);
-        tx.execute("DELETE FROM mock_observation_checkpoint WHERE task_id=?1 AND revision<?2 AND consumed=1 AND EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND version=?2)", params![task, revision])?;
+
         let changed = tx.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value,live_token) SELECT ?1,?2,?3,?4,?8 WHERE EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_approvals a ON a.task_id=r.task_id AND a.revision=r.revision JOIN tool_executions e ON e.approval_id=a.id JOIN mock_state m ON m.resource=?7 AND m.data_class='public' AND m.value=?4 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND a.id=?5 AND a.request=?6 AND a.consumed=1 AND e.pending=0) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice(), value, approval, canonical, request.resource, token_hash.as_slice()])?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
             || std::time::SystemTime::now() >= expires

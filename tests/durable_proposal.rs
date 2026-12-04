@@ -102,7 +102,7 @@ fn v24_approved_parked_proposal_does_not_reuse_legacy_approval() {
         drop(broker);
         let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
         let state: (i64, String, Option<String>, i64, i64, i64, i64, i64) = db.query_row("SELECT (SELECT user_version FROM pragma_user_version), q.state, p.approval_id, (SELECT consumed FROM tool_approvals WHERE id='proposal'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state), (SELECT count(*) FROM task_resource_locks) FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key WHERE q.task_id='task'", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))).unwrap();
-        assert_eq!(state, (34, "queued".into(), None, 0, 0, 0, 0, 0));
+        assert_eq!(state, (35, "queued".into(), None, 0, 0, 0, 0, 0));
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
