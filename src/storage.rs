@@ -2158,6 +2158,23 @@ impl SqliteStore {
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<Option<Vec<u8>>, StorageError> {
+        self.save_mock_checkpoint_with_claim(task, revision, approval, request, binding, value, inference_bound, cancelled, expires, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_mock_checkpoint_with_claim(
+        &mut self,
+        task: &str,
+        revision: i64,
+        approval: &str,
+        request: &crate::tool_policy::ToolRequest,
+        binding: &[u8; 32],
+        value: &str,
+        inference_bound: bool,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<Option<Vec<u8>>, StorageError> {
         if request.tool != "read"
             || request.action != "read"
             || request.data_class != crate::tool_policy::DataClass::Public
@@ -2173,7 +2190,7 @@ impl SqliteStore {
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
             || std::time::SystemTime::now() >= expires
-            || !claim_authorized(&tx, task, revision, None)?
+            || !claim_authorized(&tx, task, revision, claim)?
         {
             return Ok(None);
         }
@@ -2256,12 +2273,27 @@ impl SqliteStore {
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<Option<String>, StorageError> {
+        self.take_mock_checkpoint_with_claim(task, revision, binding, inference_bound, live_token, cancelled, expires, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_mock_checkpoint_with_claim(
+        &mut self,
+        task: &str,
+        revision: i64,
+        binding: &[u8; 32],
+        inference_bound: bool,
+        live_token: Option<&[u8]>,
+        cancelled: &std::sync::atomic::AtomicBool,
+        expires: std::time::SystemTime,
+        claim: Option<&WorkerClaim>,
+    ) -> Result<Option<String>, StorageError> {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
             || std::time::SystemTime::now() >= expires
-            || !claim_authorized(&tx, task, revision, None)?
+            || !claim_authorized(&tx, task, revision, claim)?
         {
             return Ok(None);
         }

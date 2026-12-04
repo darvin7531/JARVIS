@@ -1425,11 +1425,9 @@ fn observe_inner(
         return Err("agent_input");
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-    // ponytail: checkpoints remain public, unqueued mock reads; queued recovery
-    // needs claim provenance and a fenced ownership transfer before admission.
+    // Queued checkpoint persistence is claim-fenced; owner recovery remains unavailable.
     let model = owner.mode == Mode::ModelObserve;
-    let binding = if claim.is_none()
-        && (script.is_some() && owner.mode == Mode::Observe
+    let binding = if (script.is_some() && owner.mode == Mode::Observe
             || model && config.is_some_and(|config| config.budget_is_in(&owner.store)))
         && owner.data_class == DataClass::Public
         && owner.diagnostic_grant.is_none()
@@ -1730,7 +1728,7 @@ fn observe_inner(
         if let Some(binding) = binding.as_ref().filter(|_| !model || proposed == request) {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
             if let Some(token) = store
-                .save_mock_checkpoint(
+                .save_mock_checkpoint_with_claim(
                     &owner.task,
                     owner.revision,
                     &owner.approval,
@@ -1740,6 +1738,7 @@ fn observe_inner(
                     model,
                     cancelled,
                     expires,
+                    claim,
                 )
                 .map_err(|_| "agent_storage")?
             {
@@ -1758,7 +1757,7 @@ fn observe_inner(
                     }
                 });
                 value = store
-                    .take_mock_checkpoint(
+                    .take_mock_checkpoint_with_claim(
                         &owner.task,
                         owner.revision,
                         binding,
@@ -1766,6 +1765,7 @@ fn observe_inner(
                         Some(&token),
                         cancelled,
                         expires,
+                        claim,
                     )
                     .map_err(|_| "agent_storage")?
                     .ok_or("agent_steps")?;
