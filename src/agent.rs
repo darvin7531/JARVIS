@@ -1011,7 +1011,10 @@ fn run_owner_inner(
             "agent_outcome_uncertain"
         });
     }
-    if matches!(outcome, ExecutionOutcome::NotExecuted(BrokerError::Cancelled)) {
+    if matches!(
+        outcome,
+        ExecutionOutcome::NotExecuted(BrokerError::Cancelled)
+    ) {
         return Err("cancelled");
     }
     if matches!(outcome, ExecutionOutcome::NotExecuted(_)) {
@@ -1425,7 +1428,8 @@ fn observe_inner(
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        agent_tool_result(broker.execute_cancellable(request, cancelled)).map(Option::unwrap_or_default)
+        agent_tool_result(broker.execute_cancellable(request, cancelled))
+            .map(Option::unwrap_or_default)
     };
     let proposed = if owner.mode == Mode::ModelObserve {
         match model_decision(&[], &[])? {

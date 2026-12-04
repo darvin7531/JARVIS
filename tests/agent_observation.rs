@@ -79,7 +79,11 @@ fn isolated_executor_failure_keeps_agent_intent_and_charge() {
         let mut store = SqliteStore::create(&root).unwrap();
         store
             .create_task(
-                &Task { id: "task".into(), version: 1, title: "test".into() },
+                &Task {
+                    id: "task".into(),
+                    version: 1,
+                    title: "test".into(),
+                },
                 "created",
                 &[],
             )
@@ -87,11 +91,18 @@ fn isolated_executor_failure_keeps_agent_intent_and_charge() {
         store.initialize_tool_budget(2).unwrap();
         let expiry = SystemTime::now() + Duration::from_secs(300);
         let request = ToolRequest {
-            tool: "read".into(), action: "read".into(), resource: "mock/fail".into(),
-            data_class: DataClass::Public, arguments: json!({"text":""}),
+            tool: "read".into(),
+            action: "read".into(),
+            resource: "mock/fail".into(),
+            data_class: DataClass::Public,
+            arguments: json!({"text":""}),
         };
-        store.issue_tool_approval("first", "task", 1, &request, expiry).unwrap();
-        store.issue_tool_approval("verify", "task", 1, &request, expiry).unwrap();
+        store
+            .issue_tool_approval("first", "task", 1, &request, expiry)
+            .unwrap();
+        store
+            .issue_tool_approval("verify", "task", 1, &request, expiry)
+            .unwrap();
         drop(store);
         let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/fail","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":mode,"context":"test","max_steps":2});
         let response = if mode == "observe" {
@@ -103,9 +114,15 @@ fn isolated_executor_failure_keeps_agent_intent_and_charge() {
         let response_path = root.join("response.json");
         std::fs::write(&owner_path, owner.to_string()).unwrap();
         std::fs::write(&response_path, response.to_string()).unwrap();
-        let run = || Command::new(env!("CARGO_BIN_EXE_jarvis"))
-            .args(["agent", "--owner"]).arg(&owner_path)
-            .arg("--mock-response").arg(&response_path).output().unwrap();
+        let run = || {
+            Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["agent", "--owner"])
+                .arg(&owner_path)
+                .arg("--mock-response")
+                .arg(&response_path)
+                .output()
+                .unwrap()
+        };
         let result = run();
         assert!(!result.status.success());
         assert!(String::from_utf8_lossy(&result.stderr).contains("agent_outcome_uncertain"));
@@ -118,8 +135,14 @@ fn isolated_executor_failure_keeps_agent_intent_and_charge() {
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
-    let log = std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap()).unwrap();
-    assert_eq!(log.lines().filter(|line| line.contains("mock/fail")).count(), 2);
+    let log =
+        std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap()).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("mock/fail"))
+            .count(),
+        2
+    );
 }
 
 fn check_observation(case: &str, context: &str, value: &str, model: &str) {
