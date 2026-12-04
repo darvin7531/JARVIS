@@ -339,12 +339,26 @@ fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
 
 // ponytail: flat mock keys only; add dependency tracking before real resources.
 pub fn flat_mock(resource: &str) -> bool {
-    resource.strip_prefix("mock/").is_some_and(|key| {
-        !key.is_empty()
-            && key
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    })
+    resource.len() <= 128
+        && resource.strip_prefix("mock/").is_some_and(|key| {
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+// ponytail: scan legacy locks conservatively; migrate identities before supporting other backends.
+fn mock_locks_safe(db: &Connection) -> Result<bool, StorageError> {
+    let mut locks = db.prepare("SELECT resource FROM task_resource_locks")?;
+    let resources = locks.query_map([], |row| row.get::<_, String>(0))?;
+    for locked in resources {
+        let locked = locked?;
+        if locked.starts_with("mock/") && !flat_mock(&locked) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn budget_within_limit(db: &Connection) -> Result<bool, StorageError> {
@@ -483,6 +497,9 @@ impl SqliteStore {
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {
+        if resource.starts_with("mock/") && !flat_mock(resource) {
+            return Err(StorageError::OperationFailed);
+        }
         let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource, revision) SELECT id, 'queued', ?2, version FROM tasks WHERE id = ?1 AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
@@ -610,6 +627,12 @@ impl SqliteStore {
             )
             .optional()?;
         if let Some(resource) = resource {
+            if resource.starts_with("mock/") && !flat_mock(&resource) {
+                return Ok(false);
+            }
+            if flat_mock(&resource) && !mock_locks_safe(tx)? {
+                return Ok(false);
+            }
             if !independent_pending(tx, task, &resource)? {
                 return Ok(false);
             }
@@ -1436,8 +1459,7 @@ impl SqliteStore {
             || task.is_empty()
             || revision < 0
             || !crate::tool_policy::valid_action(&request.tool, &request.action)
-            || request.resource.is_empty()
-            || request.resource.len() > 128
+            || !crate::tool_policy::valid_target(&request.tool, &request.resource)
             || crate::tool_policy::validate_tool(&request.tool, &request.arguments).is_err()
         {
             return Err(StorageError::OperationFailed);
@@ -1667,6 +1689,12 @@ impl SqliteStore {
             return Ok(None);
         }
         if !claim_authorized(&tx, task, revision, claim)? {
+            return Ok(Some(false));
+        }
+        if matches!(request.tool.as_str(), "read" | "write")
+            && (!crate::tool_policy::valid_target(&request.tool, &request.resource)
+                || !mock_locks_safe(&tx)?)
+        {
             return Ok(Some(false));
         }
         // A claimed task may proceed even when other tasks await the same key;
