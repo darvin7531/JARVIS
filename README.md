@@ -191,6 +191,17 @@ After a crash, inspect and remove the stale socket only after confirming no
 daemon is running. SQLite access through other existing CLI commands is not
 prevented; exclusive operation depends on the trusted operator.
 
+Legacy mock-state keys outside `mock/<flat-id>` are not broker-accessible. To
+move one, stop all clients and preserve a backup, then provide an input file to
+`jarvis agent reconcile --input FILE` containing `operation: "mock_migrate"`,
+`store`, an existing audit `task`, exact `from`, and a distinct canonical `to`.
+Inspect the printed input and type `reconcile` to confirm. The transaction refuses
+an occupied destination or a workspace with live authority, pending work, open
+runtime, active queue or locks. It moves the value and classification unchanged,
+records an audit event, and never rewrites old approvals or their bindings. Issue
+a new approval for the new identity. This is a conservative offline operation,
+not protection against another process with the same UID.
+
 `jarvis client --socket PATH status` returns JSON pairs of queue state and count;
 `inspect TASK` returns a state and revision pair, without task content, checkpoint,
 or authorization material. These read-only commands do not authenticate the owner.

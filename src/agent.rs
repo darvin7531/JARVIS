@@ -135,8 +135,7 @@ pub fn recover(path: &OsStr) -> Result<(), &'static str> {
             task,
             from,
             to,
-        } => SqliteStore::open(&store)
-            .and_then(|mut db| db.migrate_legacy_mock(&task, &from, &to)),
+        } => SqliteStore::open(&store).and_then(|mut db| db.migrate_legacy_mock(&task, &from, &to)),
         RecoveryInput::Tool {
             store,
             approval,

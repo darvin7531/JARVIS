@@ -516,7 +516,8 @@ impl SqliteStore {
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
-        let event = serde_json::json!({"type":"legacy_mock_migrated","from":from,"to":to}).to_string();
+        let event =
+            serde_json::json!({"type":"legacy_mock_migrated","from":from,"to":to}).to_string();
         let audited = tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) SELECT id,?2,version,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM tasks WHERE id=?1", params![task,event])?;
         if audited != 1 {
             return Err(StorageError::OperationFailed);
