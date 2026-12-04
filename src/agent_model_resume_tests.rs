@@ -65,6 +65,7 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     listener.set_nonblocking(true).unwrap();
     let port = listener.local_addr().unwrap().port();
     let (sent, received) = mpsc::channel();
+    let (release, wait_release) = mpsc::channel();
     let provider = std::thread::spawn(move || {
         let until = Instant::now() + Duration::from_secs(90);
         let mut count = 0;
@@ -94,6 +95,9 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
             let body: serde_json::Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
             let prompt = body["prompt"].as_str().unwrap().to_string();
             sent.send((body["model"].clone(), prompt)).unwrap();
+            if count == 1 {
+                wait_release.recv_timeout(Duration::from_secs(30)).unwrap();
+            }
             let decision = if count == 0 {
                 json!({"kind":"tool","request":request})
             } else {
@@ -191,17 +195,19 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         db.execute("UPDATE mock_state SET value='changed' WHERE resource='mock/item'", []).unwrap();
     }
-    let resumed = spawn("restart");
-    let concurrent = spawn("restart");
-    let resumed = resumed.wait_with_output().unwrap();
-    let concurrent = concurrent.wait_with_output().unwrap();
-    let results = [String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&concurrent.stdout)];
-    let expected = if case == "verification_failure" { "MODEL_RESULT:Err(\"agent_verify\")" } else { "MODEL_RESULT:Ok(())" };
-    assert_eq!(results.iter().filter(|result| result.contains(expected)).count(), 1, "{results:?}");
-    assert_eq!(results.iter().filter(|result| result.contains("MODEL_RESULT:Err(\"agent_steps\")")).count(), 1, "{results:?}");
-    let second = received.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut resumed = Guard(spawn("restart"));
+    let second = received.recv_timeout(Duration::from_secs(30)).unwrap();
     assert_eq!(second.0, "model");
     assert!(second.1.contains("original"));
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
+    release.send(()).unwrap();
+    let status = resumed.0.wait().unwrap();
+    let mut text = String::new();
+    resumed.0.stdout.take().unwrap().read_to_string(&mut text).unwrap();
+    let mut stderr = String::new();
+    resumed.0.stderr.take().unwrap().read_to_string(&mut stderr).unwrap();
+    let expected = if case == "verification_failure" { "MODEL_RESULT:Err(\"agent_verify\")" } else { "MODEL_RESULT:Ok(())" };
+    assert!(status.success() && text.contains(expected), "{text} {stderr}");
     provider.join().unwrap();
     assert!(received.try_recv().is_err());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
