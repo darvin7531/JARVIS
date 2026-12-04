@@ -441,6 +441,14 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
     child.kill().unwrap();
     child.wait().unwrap();
+    let owner_path = root.join("owner.json");
+    let original_owner = std::fs::read(&owner_path).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_slice(&original_owner).unwrap();
+    changed["context"] = json!("changed objective");
+    std::fs::write(&owner_path, changed.to_string()).unwrap();
+    let denied = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    std::fs::write(&owner_path, original_owner).unwrap();
     let restarted = spawn("restart").wait_with_output().unwrap();
     assert!(restarted.status.success());
     assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&restarted.stdout));
