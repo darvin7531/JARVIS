@@ -387,6 +387,10 @@ struct Owner {
     additional_approvals: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diagnostic_grant: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inert_approval: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inert_text: Option<String>,
     #[serde(default)]
     mode: Mode,
     read_approval: String,
@@ -474,9 +478,12 @@ enum MockDecision {
 fn valid_observe_approvals(owner: &Owner) -> bool {
     let mut ids = std::collections::HashSet::new();
     owner.additional_approvals.len() <= 30
+        && owner.inert_approval.is_some() == owner.inert_text.is_some()
+        && owner.inert_text.as_ref().is_none_or(|text| text.len() <= 1024)
         && std::iter::once(&owner.approval)
             .chain(owner.additional_approvals.iter())
             .chain(std::iter::once(&owner.read_approval))
+            .chain(owner.inert_approval.iter())
             .all(|id| !id.is_empty() && ids.insert(id))
 }
 
@@ -1291,6 +1298,16 @@ fn observe_inner(
         data_class: owner.data_class,
         arguments: serde_json::json!({"text":""}),
     };
+    let inert_contract = || owner.inert_text.as_ref().map(|text| TaskContract {
+        scopes: vec![Scope::Read],
+        tool: "inert".into(),
+        action: "echo".into(),
+        resource: owner.resource.clone(),
+        denied_resources: vec![],
+        data_class: owner.data_class,
+        permitted_text: text.clone(),
+        expires_at: expires,
+    });
     let model_decision = |observations: &[String],
                           completed: &[serde_json::Value]|
      -> Result<MockResult, &'static str> {
@@ -1304,7 +1321,11 @@ fn observe_inner(
             permitted_text: String::new(),
             expires_at: expires,
         };
-        let tools: Vec<_> = jarvis::tool_policy::discover_tools(&contract)
+        let mut discovered = jarvis::tool_policy::discover_tools(&contract);
+        if let Some(contract) = inert_contract() {
+            discovered.extend(jarvis::tool_policy::discover_tools(&contract));
+        }
+        let tools: Vec<_> = discovered
             .into_iter()
             .map(|tool| serde_json::json!({"name":tool["name"],"action":tool["action"],"argument_schema":tool["arguments"]}))
             .collect();
@@ -1369,6 +1390,23 @@ fn observe_inner(
                 _ => "agent_tool",
             })
     };
+    let inert = |request: &ToolRequest| -> Result<String, &'static str> {
+        let contract = inert_contract().ok_or("agent_tool")?;
+        let approval = owner.inert_approval.as_ref().ok_or("agent_tool")?;
+        let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+        let mut broker = Broker::with_approval(
+            contract, store, approval.clone(), owner.task.clone(), owner.revision,
+        );
+        if let Some(claim) = claim {
+            broker = broker.with_claim(claim.clone());
+        }
+        broker.call_cancellable(request, cancelled).map_err(|error| match error {
+            BrokerError::Cancelled => "cancelled",
+            BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
+            BrokerError::ReconciliationRequired => "agent_reconciliation_required",
+            _ => "agent_tool",
+        })
+    };
     let proposed = if owner.mode == Mode::ModelObserve {
         match model_decision(&[], &[])? {
             MockResult::Tool { request } => request,
@@ -1390,7 +1428,11 @@ fn observe_inner(
             arguments: serde_json::json!({"text":""}),
         }
     };
-    let mut value = read(&owner.approval, &proposed)?.ok_or("agent_verify")?;
+    let mut value = if owner.mode == Mode::ModelObserve && proposed.tool == "inert" {
+        inert(&proposed)?
+    } else {
+        read(&owner.approval, &proposed)?.ok_or("agent_verify")?
+    };
     #[cfg(test)]
     OBSERVE_AFTER_FIRST_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
@@ -1412,7 +1454,7 @@ fn observe_inner(
     let output = if owner.mode == Mode::ModelObserve {
         let mut observations = vec![value.clone()];
         let mut completed = vec![serde_json::json!({"request":proposed,"observation":value})];
-        let mut read_index = 0;
+        let mut read_index = usize::from(proposed.tool == "read");
         let mut result = None;
         for index in 1..owner.max_steps {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
@@ -1435,13 +1477,15 @@ fn observe_inner(
             }
             match model_decision(&observations, &completed)? {
                 MockResult::Tool { request } => {
-                    let approval = owner
-                        .diagnostic_grant
-                        .as_ref()
-                        .or_else(|| owner.additional_approvals.get(read_index))
-                        .ok_or("agent_input")?;
-                    read_index += 1;
-                    value = read(approval, &request)?.ok_or("agent_verify")?;
+                    value = if request.tool == "inert" {
+                        inert(&request)?
+                    } else {
+                        let approval = owner.diagnostic_grant.as_ref().or_else(|| {
+                            std::iter::once(&owner.approval).chain(owner.additional_approvals.iter()).nth(read_index)
+                        }).ok_or("agent_input")?;
+                        read_index += 1;
+                        read(approval, &request)?.ok_or("agent_verify")?
+                    };
                     if value.len() > 16 * 1024 {
                         return Err("agent_input");
                     }

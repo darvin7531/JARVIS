@@ -100,8 +100,10 @@ fn configured_model_decides_again_using_untrusted_observation() {
         ("budget", "repeat"),
         ("disconnect", "repeat"),
         ("two_tools", "repeat"),
+        ("inert_first", "repeat"),
         ("inert_denied", "repeat"),
         ("inert_forged", "repeat"),
+        ("inert_missing", "repeat"),
     ] {
         let root = std::env::temp_dir().join(format!("model-loop-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
@@ -150,7 +152,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let count = if matches!(case, "repeat" | "two_tools") { 3 } else { 2 };
+            let count = if matches!(case, "repeat" | "two_tools" | "inert_first") { 3 } else { 2 };
             let mut prompts = Vec::new();
             for i in 0..count {
                 let deadline = std::time::Instant::now() + Duration::from_secs(20);
@@ -206,7 +208,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     prompts.push(prompt);
                     break;
                 }
-                let decision = if i == 1 && matches!(case, "two_tools" | "inert_denied" | "inert_forged") {
+                let decision = if (i == 0 && case == "inert_first") || (i == 1 && matches!(case, "two_tools" | "inert_denied" | "inert_forged" | "inert_missing")) {
                     let mut request = serde_json::to_value(&inert).unwrap();
                     if case == "inert_forged" { request["arguments"]["text"] = json!("forged"); }
                     json!({"kind":"tool","request":request})
@@ -237,8 +239,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
         });
         let max_steps = if case == "budget" { 2 } else { 3 };
         let mut owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":max_steps});
-        if matches!(case, "two_tools" | "inert_forged") {
-            owner["inert_approval"] = json!("inert");
+        if matches!(case, "two_tools" | "inert_first" | "inert_forged" | "inert_missing") {
+            owner["inert_approval"] = json!(if case == "inert_missing" { "missing" } else { "inert" });
             owner["inert_text"] = json!("repeat");
         }
         let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":10000,"max_input_tokens":4096}});
@@ -253,14 +255,14 @@ fn configured_model_decides_again_using_untrusted_observation() {
             .unwrap();
         assert_eq!(
             output.status.success(),
-            matches!(case, "repeat" | "finish" | "two_tools"),
+            matches!(case, "repeat" | "finish" | "two_tools" | "inert_first"),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
         let prompts = server.join().unwrap();
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
         let names: Vec<_> = first_prompt["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names, if matches!(case, "two_tools" | "inert_forged") { vec!["read", "inert"] } else { vec!["read"] });
+        assert_eq!(names, if matches!(case, "two_tools" | "inert_first" | "inert_forged" | "inert_missing") { vec!["read", "inert"] } else { vec!["read"] });
         assert_eq!(
             first_prompt["tools"][0]["argument_schema"]["type"],
             "object"
@@ -270,11 +272,13 @@ fn configured_model_decides_again_using_untrusted_observation() {
         assert_eq!(first_prompt["completed_actions_untrusted"], json!([]));
         let next_prompt: Value = serde_json::from_str(&prompts[1]).unwrap();
         assert_eq!(next_prompt["observations_untrusted"], json!([value]));
-        assert_eq!(
-            next_prompt["completed_actions_untrusted"],
-            json!([{"request":{"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}},"observation":value}])
-        );
-        if matches!(case, "repeat" | "two_tools") {
+        let first_request = if case == "inert_first" {
+            json!({"tool":"inert","action":"echo","resource":"mock/item","data_class":"public","arguments":{"text":"repeat"}})
+        } else {
+            json!({"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}})
+        };
+        assert_eq!(next_prompt["completed_actions_untrusted"], json!([{"request":first_request,"observation":value}]));
+        if matches!(case, "repeat" | "two_tools" | "inert_first") {
             let final_prompt: Value = serde_json::from_str(&prompts[2]).unwrap();
             assert_eq!(
                 final_prompt["completed_actions_untrusted"]
@@ -289,9 +293,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
         assert_eq!(
             state,
             match case {
-                "repeat" | "two_tools" => (3, 0, 3, 1),
+                "repeat" | "two_tools" | "inert_first" => (3, 0, 3, 1),
                 "finish" => (2, 0, 2, 1),
-                "outside" | "disconnect" | "inert_denied" | "inert_forged" => (2, 1, 1, 0),
+                "outside" | "disconnect" | "inert_denied" | "inert_forged" | "inert_missing" => (2, 1, 1, 0),
                 _ => (2, 1, 2, 0),
             }
         );
@@ -303,8 +307,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
         };
         assert_eq!(charges, (settled, 30 * settled));
         let inert_used: i64 = db.query_row("SELECT count(*) FROM tool_executions WHERE approval_id='inert' AND pending=0", [], |r| r.get(0)).unwrap();
-        assert_eq!(inert_used, i64::from(case == "two_tools"));
-        if matches!(case, "outside" | "budget" | "disconnect" | "inert_denied" | "inert_forged") {
+        assert_eq!(inert_used, i64::from(matches!(case, "two_tools" | "inert_first")));
+        if matches!(case, "outside" | "budget" | "disconnect" | "inert_denied" | "inert_forged" | "inert_missing") {
             let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["agent", "--owner"])
                 .arg(root.join("owner.json"))
