@@ -146,7 +146,7 @@ fn scripted_boundary_child() {
     let worker = mode.starts_with("worker_");
     if mode != "restart" && mode != "worker_restart" {
         let after_verify = mode == "verify_crash";
-        let after_checkpoint = matches!(mode.as_str(), "safe_crash" | "safe_cancel");
+        let after_checkpoint = matches!(mode.as_str(), "safe_crash" | "safe_cancel" | "worker_safe_crash");
         let after_reservation = matches!(mode.as_str(), "decision_crash" | "worker_decision_crash");
         let pause: ObserveHook = Box::new(move |cancelled| {
             println!("SCRIPTED_READ_COMPLETE");
@@ -425,6 +425,50 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+#[test]
+fn queued_worker_persists_completed_public_checkpoint() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    struct Guard(Child);
+    impl Drop for Guard {
+        fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); }
+    }
+    let root = std::env::temp_dir().join(format!("r07-queued-checkpoint-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+    store.enqueue_task("task", "mock/item").unwrap();
+    store.initialize_tool_budget(2).unwrap();
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
+    for id in ["first", "verify"] { store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap(); }
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','original','public')", []).unwrap();
+    drop(db);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    std::fs::write(root.join("script.json"), json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]).to_string()).unwrap();
+    std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"mock_response":root.join("script.json")}]}).to_string()).unwrap();
+    let mut child = Guard(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+        .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", "worker_safe_crash")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let stdout = child.0.stdout.take().unwrap();
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || { for line in BufReader::new(stdout).lines().flatten() { if send.send(line).is_err() { break; } } });
+    let mut reached = false;
+    while let Ok(line) = receive.recv_timeout(Duration::from_secs(30)) {
+        if line.contains("SCRIPTED_READ_COMPLETE") { reached = true; break; }
+    }
+    assert!(reached, "claimed worker never persisted a checkpoint");
+    child.0.kill().unwrap();
+    child.0.wait().unwrap();
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let count: i64 = db.query_row("SELECT count(*) FROM mock_observation_checkpoint WHERE task_id='task' AND revision=1 AND value='original' AND consumed=0", [], |r| r.get(0)).unwrap();
+    assert_eq!(count, 1);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn safe_completed_mock_observation_resumes_after_process_exit() {
     use std::io::{BufRead, BufReader, Write};
