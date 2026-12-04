@@ -1317,14 +1317,23 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
     let model = owner.mode == Mode::ModelObserve;
     let (binding, input) = if model {
         let config = crate::chat::agent_config(response_file)?;
-        (model_checkpoint_binding(&owner, &config)?, serde_json::to_value(config).map_err(|_| "agent_input")?)
+        if !config.budget_is_in(&owner.store) {
+            return Err("agent_input");
+        }
+        (
+            model_checkpoint_binding(&owner, &config)?,
+            serde_json::to_value(config).map_err(|_| "agent_input")?,
+        )
     } else {
         let script: Vec<serde_json::Value> =
             serde_json::from_str(&bounded_file(response_file)?).map_err(|_| "agent_input")?;
         if owner.mode != Mode::Observe || !validate_mock_script(&owner, &script) {
             return Err("agent_input");
         }
-        (mock_checkpoint_binding(&owner, &script)?, serde_json::json!(script))
+        (
+            mock_checkpoint_binding(&owner, &script)?,
+            serde_json::json!(script),
+        )
     };
     if owner.data_class != DataClass::Public
         || owner.diagnostic_grant.is_some()
@@ -1409,7 +1418,8 @@ fn observe_inner(
     // needs claim provenance and a fenced ownership transfer before admission.
     let model = owner.mode == Mode::ModelObserve;
     let binding = if claim.is_none()
-        && (script.is_some() && owner.mode == Mode::Observe || model && config.is_some())
+        && (script.is_some() && owner.mode == Mode::Observe
+            || model && config.is_some_and(|config| config.budget_is_in(&owner.store)))
         && owner.data_class == DataClass::Public
         && owner.diagnostic_grant.is_none()
         && std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()

@@ -367,7 +367,10 @@ fn run() -> Result<(), Error> {
                 return Err(Error::InvalidArguments);
             }
             let owner = args.next().ok_or(Error::InvalidArguments)?;
-            if args.next().is_none_or(|arg| arg != "--mock-response" && arg != "--config") {
+            if args
+                .next()
+                .is_none_or(|arg| arg != "--mock-response" && arg != "--config")
+            {
                 return Err(Error::InvalidArguments);
             }
             let script = args.next().ok_or(Error::InvalidArguments)?;

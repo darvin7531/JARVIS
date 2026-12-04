@@ -22,6 +22,18 @@ pub struct Config {
     limits: Limits,
     budget: Option<Budget>,
 }
+impl Config {
+    pub(crate) fn budget_is_in(&self, store: &std::path::Path) -> bool {
+        let Some(budget) = self.budget.as_ref() else {
+            return false;
+        };
+        match (std::fs::canonicalize(&budget.workspace), std::fs::canonicalize(store)) {
+            (Ok(workspace), Ok(owner)) => workspace == owner,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Budget {

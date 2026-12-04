@@ -142,8 +142,12 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     db.execute("DELETE FROM inference_budget WHERE pending=1 AND id>0", []).unwrap();
     drop(db);
     assert!(received.try_recv().is_err(), "denied restart contacted provider");
-    let resumed = spawn("restart").wait_with_output().unwrap();
-    assert!(String::from_utf8_lossy(&resumed.stdout).contains("MODEL_RESULT:Ok(())"), "{} {}", String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&resumed.stderr));
+    let resumed = spawn("restart");
+    let concurrent = spawn("restart");
+    let resumed = resumed.wait_with_output().unwrap();
+    let concurrent = concurrent.wait_with_output().unwrap();
+    let results = [String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&concurrent.stdout)];
+    assert_eq!(results.iter().filter(|result| result.contains("MODEL_RESULT:Ok(())")).count(), 1, "{results:?}");
     let second = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(second.0, "model");
     assert!(second.1.contains("original"));
