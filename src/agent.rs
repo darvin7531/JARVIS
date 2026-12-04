@@ -1298,7 +1298,9 @@ fn observe_inner(
         data_class: owner.data_class,
         arguments: serde_json::json!({"text":""}),
     };
-    let model_decision = |observations: &[String], completed: &[serde_json::Value]| -> Result<MockResult, &'static str> {
+    let model_decision = |observations: &[String],
+                          completed: &[serde_json::Value]|
+     -> Result<MockResult, &'static str> {
         let contract = TaskContract {
             scopes: vec![Scope::Read],
             tool: "read".into(),

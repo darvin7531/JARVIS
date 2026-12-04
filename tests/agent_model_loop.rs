@@ -251,10 +251,19 @@ fn configured_model_decides_again_using_untrusted_observation() {
         assert_eq!(first_prompt["completed_actions_untrusted"], json!([]));
         let next_prompt: Value = serde_json::from_str(&prompts[1]).unwrap();
         assert_eq!(next_prompt["observations_untrusted"], json!([value]));
-        assert_eq!(next_prompt["completed_actions_untrusted"], json!([{"request":{"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}},"observation":value}]));
+        assert_eq!(
+            next_prompt["completed_actions_untrusted"],
+            json!([{"request":{"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}},"observation":value}])
+        );
         if case == "repeat" {
             let final_prompt: Value = serde_json::from_str(&prompts[2]).unwrap();
-            assert_eq!(final_prompt["completed_actions_untrusted"].as_array().unwrap().len(), 2);
+            assert_eq!(
+                final_prompt["completed_actions_untrusted"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                2
+            );
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (i64, i64, i64, i64) = db.query_row("SELECT steps,pending,(SELECT used FROM tool_budget),(SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0) FROM agent_runtime WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
