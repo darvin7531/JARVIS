@@ -3,10 +3,23 @@ use jarvis::storage::{SqliteStore, Task};
 #[test]
 fn populated_checkpoint_versions_migrate_without_reviving_authority() {
     for version in 31..=34 {
-        let root = std::env::temp_dir().join(format!("checkpoint-migrate-{}-{version}", std::process::id()));
+        let root = std::env::temp_dir().join(format!(
+            "checkpoint-migrate-{}-{version}",
+            std::process::id()
+        ));
         let mut store = SqliteStore::create(&root).unwrap();
         for id in ["open", "consumed"] {
-            store.create_task(&Task { id: id.into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: id.into(),
+                        version: 1,
+                        title: "test".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
         }
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -14,23 +27,55 @@ fn populated_checkpoint_versions_migrate_without_reviving_authority() {
         if version >= 32 {
             db.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN live_token BLOB; ALTER TABLE mock_observation_checkpoint ADD COLUMN authorized INTEGER NOT NULL DEFAULT 0 CHECK(authorized IN (0,1)); ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_used INTEGER; ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_limit INTEGER;").unwrap();
         }
-        if version >= 33 { db.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;").unwrap(); }
-        if version >= 34 { db.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1));").unwrap(); }
+        if version >= 33 {
+            db.execute_batch(
+                "ALTER TABLE mock_observation_checkpoint ADD COLUMN budget_event INTEGER;",
+            )
+            .unwrap();
+        }
+        if version >= 34 {
+            db.execute_batch("ALTER TABLE mock_observation_checkpoint ADD COLUMN consumed INTEGER NOT NULL DEFAULT 0 CHECK(consumed IN (0,1));").unwrap();
+        }
         db.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value) VALUES ('open',1,X'0102','retained')", []).unwrap();
         db.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value) VALUES ('consumed',1,X'0304','historical')", []).unwrap();
-        if version >= 32 { db.execute("UPDATE mock_observation_checkpoint SET live_token=X'1234',authorized=1,budget_used=1,budget_limit=3", []).unwrap(); }
-        if version >= 33 { db.execute("UPDATE mock_observation_checkpoint SET budget_event=7", []).unwrap(); }
-        if version >= 34 { db.execute("UPDATE mock_observation_checkpoint SET consumed=1 WHERE task_id='consumed'", []).unwrap(); }
+        if version >= 32 {
+            db.execute("UPDATE mock_observation_checkpoint SET live_token=X'1234',authorized=1,budget_used=1,budget_limit=3", []).unwrap();
+        }
+        if version >= 33 {
+            db.execute("UPDATE mock_observation_checkpoint SET budget_event=7", [])
+                .unwrap();
+        }
+        if version >= 34 {
+            db.execute(
+                "UPDATE mock_observation_checkpoint SET consumed=1 WHERE task_id='consumed'",
+                [],
+            )
+            .unwrap();
+        }
         db.pragma_update(None, "user_version", version).unwrap();
         drop(db);
         for _ in 0..2 {
             drop(SqliteStore::open(&root).unwrap());
             let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-            let migrated: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            let migrated: i64 = db
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
             assert_eq!(migrated, 35);
-            for (id, value, binding, consumed) in [("open", "retained", vec![1u8, 2], 0), ("consumed", "historical", vec![3u8, 4], i64::from(version >= 34))] {
+            for (id, value, binding, consumed) in [
+                ("open", "retained", vec![1u8, 2], 0),
+                (
+                    "consumed",
+                    "historical",
+                    vec![3u8, 4],
+                    i64::from(version >= 34),
+                ),
+            ] {
                 let row: (i64, Vec<u8>, String, Option<Vec<u8>>, i64, i64) = db.query_row("SELECT revision,binding,value,live_token,authorized,consumed FROM mock_observation_checkpoint WHERE task_id=?1", [id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).unwrap();
-                assert_eq!(row, (1,binding,value.into(),None,0,consumed), "version {version}: {id}");
+                assert_eq!(
+                    row,
+                    (1, binding, value.into(), None, 0, consumed),
+                    "version {version}: {id}"
+                );
             }
         }
         std::fs::remove_dir_all(root).unwrap();
