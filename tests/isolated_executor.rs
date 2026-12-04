@@ -237,29 +237,82 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
     drop(broker);
     let mut store = SqliteStore::open(&root).unwrap();
     let expires = SystemTime::now() + Duration::from_secs(60);
-    store.issue_diagnostic_grant("grant-distinct", "task", 1, &forged, expires, 2, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    store
+        .issue_diagnostic_grant(
+            "grant-distinct",
+            "task",
+            1,
+            &forged,
+            expires,
+            2,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
     let grant_contract = || TaskContract {
-        scopes: vec![Scope::Read], tool: "read".into(), action: "read".into(),
-        resource: "mock/item".into(), denied_resources: vec![], data_class: DataClass::Public,
-        permitted_text: "".into(), expires_at: expires,
+        scopes: vec![Scope::Read],
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/item".into(),
+        denied_resources: vec![],
+        data_class: DataClass::Public,
+        permitted_text: "".into(),
+        expires_at: expires,
     };
-    let mut grant_broker = Broker::with_approval(grant_contract(), store, "grant-distinct".into(), "task".into(), 1).with_diagnostic_grant();
-    let wrong = ToolRequest { resource: "mock/other".into(), ..forged.clone() };
+    let mut grant_broker = Broker::with_approval(
+        grant_contract(),
+        store,
+        "grant-distinct".into(),
+        "task".into(),
+        1,
+    )
+    .with_diagnostic_grant();
+    let wrong = ToolRequest {
+        resource: "mock/other".into(),
+        ..forged.clone()
+    };
     assert_eq!(grant_broker.call(&wrong), Err(BrokerError::Denied));
-    assert_eq!(grant_broker.call(&forged), Ok("separate-uid fixture".into()), "diagnostic grant must dispatch to separate UID");
+    assert_eq!(
+        grant_broker.call(&forged),
+        Ok("separate-uid fixture".into()),
+        "diagnostic grant must dispatch to separate UID"
+    );
     drop(grant_broker);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-    let (approval, pending): (String, i64) = db.query_row("SELECT approval_id,pending FROM tool_executions WHERE approval_id LIKE 'grant-use:%'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    let (approval, pending): (String, i64) = db
+        .query_row(
+            "SELECT approval_id,pending FROM tool_executions WHERE approval_id LIKE 'grant-use:%'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
     assert_ne!(approval, "grant-distinct");
     assert_eq!(pending, 0);
     drop(db);
     let log_path = std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap();
     let before = std::fs::read(&log_path).unwrap();
     let mut store = SqliteStore::open(&root).unwrap();
-    store.revoke_diagnostic_grant("grant-distinct", "task", 1, &std::sync::atomic::AtomicBool::new(false)).unwrap();
-    let mut grant_broker = Broker::with_approval(grant_contract(), store, "grant-distinct".into(), "task".into(), 1).with_diagnostic_grant();
+    store
+        .revoke_diagnostic_grant(
+            "grant-distinct",
+            "task",
+            1,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+    let mut grant_broker = Broker::with_approval(
+        grant_contract(),
+        store,
+        "grant-distinct".into(),
+        "task".into(),
+        1,
+    )
+    .with_diagnostic_grant();
     assert_eq!(grant_broker.call(&forged), Err(BrokerError::Denied));
-    assert_eq!(std::fs::read(&log_path).unwrap(), before, "revoked grant dispatched a request");
+    assert_eq!(
+        std::fs::read(&log_path).unwrap(),
+        before,
+        "revoked grant dispatched a request"
+    );
     drop(grant_broker);
     let mut store = SqliteStore::open(&root).unwrap();
     store
