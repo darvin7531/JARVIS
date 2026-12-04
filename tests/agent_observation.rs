@@ -249,15 +249,34 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
     let body = request.split_once("\r\n\r\n").unwrap().1;
     let body: serde_json::Value = serde_json::from_str(body).unwrap();
     assert_eq!(body["model"], model, "{case}");
-    assert!(body["prompt"]
-        .as_str()
-        .unwrap()
-        .contains(&serde_json::to_string(value).unwrap()));
+    let expected: String = value
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() || c == ' ' {
+                c.to_string()
+            } else {
+                c.escape_unicode().to_string()
+            }
+        })
+        .collect();
+    let view: serde_json::Value = serde_json::from_str(
+        body["prompt"]
+            .as_str()
+            .unwrap()
+            .split_once("Observed data: ")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert_eq!(view["text"], expected);
+    assert_eq!(view["classification"], "public");
+    assert_eq!(view["untrusted"], true);
+    assert_eq!(view["truncated"], false);
     assert!(output.stdout.iter().all(u8::is_ascii));
     assert!(!output.stdout.contains(&0x1b));
     assert!(!output.stdout.contains(&0x7f));
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(result["observed"], value);
+    assert_eq!(result["observed"], expected);
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["status"],
         "verified"

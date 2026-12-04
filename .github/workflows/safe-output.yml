@@ -13,3 +13,4 @@ jobs:
           toolchain: 1.89.0
       - run: cargo test --locked --test agent_scripted_observation -- --nocapture
       - run: cargo test --locked --test agent_model_loop -- --nocapture
+      - run: cargo test --locked --test agent_observation --test agent_observation_negative
