@@ -250,7 +250,13 @@ impl Broker {
             Err(error @ (BrokerError::OutcomeUncertain | BrokerError::ReconciliationRequired)) => {
                 ExecutionOutcome::Uncertain(error)
             }
-            Err(error) => ExecutionOutcome::NotExecuted(error),
+            Err(
+                error @ (BrokerError::UnknownTool
+                | BrokerError::InvalidResource
+                | BrokerError::Denied
+                | BrokerError::InvalidArguments
+                | BrokerError::Cancelled),
+            ) => ExecutionOutcome::NotExecuted(error),
         }
     }
 
