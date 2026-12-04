@@ -150,7 +150,13 @@ fn scripted_read_then_claim_requires_independent_verification() {
         );
         if matches!(
             case,
-            "valid" | "terminal" | "oversize" | "boundary_escape" | "sensitive" | "literal_escape" | "malformed_escape"
+            "valid"
+                | "terminal"
+                | "oversize"
+                | "boundary_escape"
+                | "sensitive"
+                | "literal_escape"
+                | "malformed_escape"
         ) {
             let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(result["status"], "verified");
@@ -162,7 +168,10 @@ fn scripted_read_then_claim_requires_independent_verification() {
                     "public"
                 }
             );
-            assert_eq!(result["observation_truncated"], matches!(case, "oversize" | "boundary_escape"));
+            assert_eq!(
+                result["observation_truncated"],
+                matches!(case, "oversize" | "boundary_escape")
+            );
             let rendered = result["observed"].as_str().unwrap();
             if case == "terminal" {
                 assert!(!rendered.contains('\u{1b}'));
@@ -250,8 +259,8 @@ fn scripted_read_then_claim_requires_independent_verification() {
         assert_eq!(
             counts,
             match case {
-                "valid" | "terminal" | "oversize" | "boundary_escape" | "sensitive" | "literal_escape"
-                | "malformed_escape" => (2, 2, 1),
+                "valid" | "terminal" | "oversize" | "boundary_escape" | "sensitive"
+                | "literal_escape" | "malformed_escape" => (2, 2, 1),
                 "false_claim" | "forged_view" => (1, 1, 1),
                 _ => (0, 0, 1),
             },
