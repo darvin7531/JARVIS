@@ -71,7 +71,29 @@ jobs:
       - name: Reject oversized prompt through budgeted CLI
         run: cargo test --locked --test budget_safety real_ollama_rejects_oversized_prompt -- --ignored
       - name: Model-driven mock loop verification
-        run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
+        run: |
+          python3 -c '
+          from pathlib import Path
+          p = Path("src/agent.rs")
+          s = p.read_text()
+          for a, b in [
+              ("        let output = crate::chat::agent_inference(\n            config.ok_or(\"agent_input\")?,", "        eprintln!(\"[synthetic-diag] prompt={prompt}\");\n        let output = crate::chat::agent_inference(\n            config.ok_or(\"agent_input\")?,"),
+              ("        serde_json::from_str(&output).map_err(|_| \"agent_inference\")", "        eprintln!(\"[synthetic-diag] decision={output}\");\n        serde_json::from_str(&output).map_err(|_| \"agent_inference\")"),
+              ("    if observation.kind != \"claim\" || observation.value != value {", "    eprintln!(\"[synthetic-diag] claim_check kind={} claim={:?} observed={:?}\", observation.kind, observation.value, value);\n    if observation.kind != \"claim\" || observation.value != value {"),
+              ("    let verified = read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())", "    eprintln!(\"[synthetic-diag] verification_read_started\");\n    let verified = read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())"),
+          ]:
+              assert s.count(a) == 1, a
+              s = s.replace(a, b)
+          p.write_text(s)
+          p = Path("tests/agent_model_loop.rs")
+          s = p.read_text()
+          a = "    let db = rusqlite::Connection::open(root.join(\"jarvis.sqlite3\")).unwrap();\n    let state: (i64, i64, i64, i64) = db.query_row"
+          b = "    eprintln!(\"[synthetic-diag] child_stderr={}\", String::from_utf8_lossy(&output.stderr));\n" + a
+          assert s.count(a) == 1
+          p.write_text(s.replace(a, b))
+          '
+          trap 'git checkout -- src/agent.rs tests/agent_model_loop.rs' EXIT
+          cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
       - name: Stop runner
         if: always()
         run: docker rm -f ollama || true
