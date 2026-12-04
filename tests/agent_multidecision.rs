@@ -9,6 +9,7 @@ use std::{
 #[test]
 fn observation_selects_a_second_broker_read_before_verified_claim() {
     let long = format!("{}hidden-tail", "x".repeat(2048));
+    let exact = "x".repeat(2048);
     for (case, value, max_steps) in [
         ("match", "ready", 3),
         ("other", "other", 3),
@@ -16,6 +17,7 @@ fn observation_selects_a_second_broker_read_before_verified_claim() {
         ("outside", "ready", 3),
         ("hidden", long.as_str(), 3),
         ("visible", long.as_str(), 3),
+        ("exact", exact.as_str(), 3),
     ] {
         let root = std::env::temp_dir().join(format!("r07-multi-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
@@ -60,9 +62,10 @@ fn observation_selects_a_second_broker_read_before_verified_claim() {
         let equals = match case {
             "hidden" => value,
             "visible" => &value[..2048],
+            "exact" => value,
             _ => "ready",
         };
-        let claim = if case == "visible" { value } else { "ready" };
+        let claim = if case == "exact" { value } else { "ready" };
         let script = json!([{"kind":"tool","request":read},{"kind":"if_observed","equals":equals,"then":{"kind":"tool","request":second},"else":{"kind":"claim","value":"other"}},{"kind":"claim","value":claim}]);
         let owner_path = root.join("owner.json");
         let script_path = root.join("script.json");
@@ -77,7 +80,7 @@ fn observation_selects_a_second_broker_read_before_verified_claim() {
             .unwrap();
         assert_eq!(
             output.status.success(),
-            matches!(case, "match" | "other" | "visible"),
+            matches!(case, "match" | "other" | "exact"),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -86,9 +89,9 @@ fn observation_selects_a_second_broker_read_before_verified_claim() {
         assert_eq!(
             state,
             match case {
-                "match" | "visible" => (3, 0, 3),
+                "match" | "exact" => (3, 0, 3),
                 "other" => (2, 0, 2),
-                "outside" | "hidden" => (2, 1, 1),
+                "outside" | "hidden" | "visible" => (2, 1, 1),
                 _ => (2, 1, 2),
             }
         );
@@ -101,7 +104,7 @@ fn observation_selects_a_second_broker_read_before_verified_claim() {
             .unwrap();
         assert_eq!(
             verified,
-            i64::from(matches!(case, "match" | "other" | "visible"))
+            i64::from(matches!(case, "match" | "other" | "exact"))
         );
         if case == "match" {
             let third: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%\"status\":\"mock_decision\"%' AND event LIKE '%\"step\":3%'", [], |r| r.get(0)).unwrap();
