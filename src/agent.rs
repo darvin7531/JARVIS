@@ -1159,9 +1159,12 @@ fn run_owner_inner(
         broker = broker.with_claim(claim.clone());
     }
     #[cfg(test)]
-    if FAIL_VERIFICATION.with(|flag| flag.get()) {
+    if FAIL_VERIFICATION.with(|flag| flag.get()) || FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get()) {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
-        db.execute_batch("CREATE TRIGGER test_reject_read_outcome BEFORE INSERT ON events WHEN NEW.event LIKE '%tool_execution_outcome%' BEGIN SELECT RAISE(ABORT, 'test outcome failure'); END; CREATE TRIGGER test_reject_checkpoint BEFORE INSERT ON events WHEN NEW.event LIKE '%checkpoint%' BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER test_reject_read_outcome BEFORE INSERT ON events WHEN NEW.event LIKE '%tool_execution_outcome%' BEGIN SELECT RAISE(ABORT, 'test outcome failure'); END;").unwrap();
+        if FAIL_VERIFICATION.with(|flag| flag.get()) {
+            db.execute_batch("CREATE TRIGGER test_reject_checkpoint BEFORE INSERT ON events WHEN NEW.event LIKE '%checkpoint%' BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END;").unwrap();
+        }
     }
     let observed = broker.execute_cancellable(&read, &cancelled);
     drop(broker);
@@ -1726,6 +1729,7 @@ thread_local! {
     static FAIL_OUTCOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_EXECUTOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_VERIFICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_VERIFICATION_OUTCOME_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DELETE_AFTER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -2218,8 +2222,19 @@ mod tests {
 
     #[test]
     fn verification_uncertainty_survives_checkpoint_store_failure() {
-        let path =
-            std::env::temp_dir().join(format!("agent-read-uncertain-{}", std::process::id()));
+        check_verification_uncertainty(false);
+    }
+
+    #[test]
+    fn verification_outcome_failure_keeps_runtime_pending() {
+        check_verification_uncertainty(true);
+    }
+
+    fn check_verification_uncertainty(outcome_only: bool) {
+        let path = std::env::temp_dir().join(format!(
+            "agent-read-uncertain-{}-{outcome_only}",
+            std::process::id()
+        ));
         let mut store = SqliteStore::create(&path).unwrap();
         store
             .create_task(
@@ -2257,9 +2272,11 @@ mod tests {
             serde_json::to_string(&request("write", "value")).unwrap(),
         )
         .unwrap();
-        FAIL_VERIFICATION.with(|flag| flag.set(true));
+        FAIL_VERIFICATION.with(|flag| flag.set(!outcome_only));
+        FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.set(outcome_only));
         let result = run_owner(owner_path.as_os_str(), proposal_path.as_os_str());
         FAIL_VERIFICATION.with(|flag| flag.set(false));
+        FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.set(false));
         let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource = 'mock/item'), (SELECT pending FROM tool_executions WHERE approval_id = 'read'), (SELECT consumed FROM tool_approvals WHERE id = 'read'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(state, ("value".into(), 1, 1, 2));
