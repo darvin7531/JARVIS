@@ -71,7 +71,7 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "secret") {
-        use jarvis::secret_store::{CredentialRef, SecretStore};
+        use jarvis::secret_store::{CredentialRef, ProvisionError, SecretStore};
         args.next();
         let command = args.next().ok_or(Error::InvalidArguments)?;
         if args.next().is_none_or(|a| a != "--store") {
@@ -103,7 +103,10 @@ fn run() -> Result<(), Error> {
             .map_err(|_| Error::Chat("secret_store_failed"))?;
         store
             .provision(&name, &bytes)
-            .map_err(|_| Error::Chat("secret_store_failed"))?;
+            .map_err(|error| match error {
+                ProvisionError::NotPublished => Error::Chat("secret_not_published"),
+                ProvisionError::PublishedDurabilityUnknown => Error::Chat("secret_durability_unknown"),
+            })?;
         return Ok(());
     }
     if args.peek().is_some_and(|arg| arg == "tools") {

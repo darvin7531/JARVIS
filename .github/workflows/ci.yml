@@ -12,7 +12,7 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
-      - run: cargo test --locked --lib secret_store::crash_tests::crash_after_publication_leaves_readable_credential -- --exact
+      - run: cargo test --locked --lib secret_store::crash_tests
       - run: cargo test --locked --test secret_store
       - run: cargo test --locked --test agent_model_loop
       - run: cargo test --locked --test agent_multidecision
