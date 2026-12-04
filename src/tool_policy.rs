@@ -58,6 +58,15 @@ pub enum BrokerError {
     OutcomeUncertain,
 }
 
+/// Execution certainty is distinct from policy and approval decisions. An uncertain
+/// result must not be replayed or refunded without trusted reconciliation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ExecutionOutcome {
+    Executed(Option<String>),
+    NotExecuted(BrokerError),
+    Uncertain(BrokerError),
+}
+
 const INERT_TEXT_MAX_BYTES: usize = 1024;
 
 /// Argument schema; maxUtf8Bytes counts UTF-8 bytes, not Unicode characters.
@@ -227,6 +236,30 @@ impl Broker {
         self.executions
     }
 
+    pub fn execute(&mut self, request: &ToolRequest) -> ExecutionOutcome {
+        self.execute_cancellable(request, &std::sync::atomic::AtomicBool::new(false))
+    }
+
+    pub fn execute_cancellable(
+        &mut self,
+        request: &ToolRequest,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> ExecutionOutcome {
+        match self.call_inner(request, cancelled) {
+            Ok(value) => ExecutionOutcome::Executed(value),
+            Err(error @ (BrokerError::OutcomeUncertain | BrokerError::ReconciliationRequired)) => {
+                ExecutionOutcome::Uncertain(error)
+            }
+            Err(
+                error @ (BrokerError::UnknownTool
+                | BrokerError::InvalidResource
+                | BrokerError::Denied
+                | BrokerError::InvalidArguments
+                | BrokerError::Cancelled),
+            ) => ExecutionOutcome::NotExecuted(error),
+        }
+    }
+
     pub fn call(&mut self, request: &ToolRequest) -> Result<String, BrokerError> {
         self.call_cancellable(request, &std::sync::atomic::AtomicBool::new(false))
     }
@@ -236,8 +269,10 @@ impl Broker {
         request: &ToolRequest,
         cancelled: &std::sync::atomic::AtomicBool,
     ) -> Result<String, BrokerError> {
-        self.call_inner(request, cancelled)
-            .map(Option::unwrap_or_default)
+        match self.execute_cancellable(request, cancelled) {
+            ExecutionOutcome::Executed(value) => Ok(value.unwrap_or_default()),
+            ExecutionOutcome::NotExecuted(error) | ExecutionOutcome::Uncertain(error) => Err(error),
+        }
     }
 
     /// A read preserves absence separately from an existing empty value.
@@ -249,7 +284,10 @@ impl Broker {
         if request.tool != "read" {
             return Err(BrokerError::Denied);
         }
-        self.call_inner(request, cancelled)
+        match self.execute_cancellable(request, cancelled) {
+            ExecutionOutcome::Executed(value) => Ok(value),
+            ExecutionOutcome::NotExecuted(error) | ExecutionOutcome::Uncertain(error) => Err(error),
+        }
     }
 
     fn call_inner(

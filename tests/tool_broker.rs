@@ -466,6 +466,55 @@ fn backup_does_not_revive_pending_approval() {
 }
 
 #[test]
+fn typed_outcomes_preserve_denial_success_and_uncertainty() {
+    use jarvis::tool_policy::ExecutionOutcome;
+    let path = std::env::temp_dir().join(format!("jarvis-typed-outcome-{}", std::process::id()));
+    let mut store = jarvis::storage::SqliteStore::create(&path).unwrap();
+    create_task(&mut store);
+    store.initialize_tool_budget(2).unwrap();
+    for id in ["one", "two"] {
+        store
+            .issue_tool_approval(
+                id,
+                "task",
+                1,
+                &request(),
+                SystemTime::now() + Duration::from_secs(60),
+            )
+            .unwrap();
+    }
+    let mut broker = Broker::with_approval(contract(), store, "one".into(), "task".into(), 1);
+    let mut denied = request();
+    denied.resource = "other".into();
+    assert_eq!(
+        broker.execute(&denied),
+        ExecutionOutcome::NotExecuted(BrokerError::Denied)
+    );
+    assert_eq!(
+        broker.execute(&request()),
+        ExecutionOutcome::Executed(Some("hello".into()))
+    );
+    assert_eq!(
+        broker.execute(&request()),
+        ExecutionOutcome::NotExecuted(BrokerError::Denied)
+    );
+    let store = jarvis::storage::SqliteStore::open(&path).unwrap();
+    let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_outcome BEFORE UPDATE OF pending ON tool_executions BEGIN SELECT RAISE(ABORT, 'outcome failed'); END;").unwrap();
+    let mut broker = Broker::with_approval(contract(), store, "two".into(), "task".into(), 1);
+    assert_eq!(
+        broker.execute(&request()),
+        ExecutionOutcome::Uncertain(BrokerError::OutcomeUncertain)
+    );
+    assert_eq!(
+        broker.execute(&request()),
+        ExecutionOutcome::Uncertain(BrokerError::ReconciliationRequired)
+    );
+    let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id = 'two'), (SELECT used FROM tool_budget), (SELECT pending FROM tool_executions WHERE approval_id = 'two')", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (1, 2, 1));
+}
+
+#[test]
 fn pending_execution_blocks_task_revision_across_connections() {
     let path = std::env::temp_dir().join(format!("jarvis-pending-revision-{}", std::process::id()));
     let mut store = jarvis::storage::SqliteStore::create(&path).unwrap();
