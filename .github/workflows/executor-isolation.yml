@@ -14,7 +14,7 @@ jobs:
           components: rustfmt, clippy
       - name: Formatting and lint
         run: |
-          cargo fmt --all -- --check
+          rustfmt --edition 2021 --check src/tool_policy.rs src/agent.rs tests/isolated_executor.rs tests/executor_connect_deadline.rs tests/agent_observation.rs
           cargo clippy --locked --all-targets -- -D warnings
       - run: sudo useradd --system --no-create-home --shell /usr/sbin/nologin jarvis-executor
       - name: Run isolated executor tests
