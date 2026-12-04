@@ -2798,6 +2798,11 @@ impl TaskStore for SqliteStore {
 }
 
 #[cfg(test)]
+mod pending_resume_tests {
+    include!("storage_pending_resume_tests.rs");
+}
+
+#[cfg(test)]
 mod backup_tests {
     use super::*;
     use std::{sync::mpsc, time::Duration};

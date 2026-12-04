@@ -12,6 +12,8 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --lib storage::pending_resume_tests -- --nocapture
+      - run: python3 scripts/check_resume_fence_mutations.py
       - run: cargo test --locked --bin jarvis agent::tests::model_resume_after_completed_observation_does_not_repeat_effects -- --exact --nocapture
       - run: cargo test --locked --test storage populated_checkpoint_versions_migrate_without_reviving_authority -- --exact --nocapture
       - run: cargo test --locked --test agent_resume_cli -- --nocapture
