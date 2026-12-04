@@ -66,6 +66,12 @@ use std::{
 #[derive(Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 enum RecoveryInput {
+    MockMigrate {
+        store: PathBuf,
+        task: String,
+        from: String,
+        to: String,
+    },
     Tool {
         store: PathBuf,
         approval: String,
@@ -124,6 +130,13 @@ pub fn recover(path: &OsStr) -> Result<(), &'static str> {
         return Err("agent_denied");
     }
     match input {
+        RecoveryInput::MockMigrate {
+            store,
+            task,
+            from,
+            to,
+        } => SqliteStore::open(&store)
+            .and_then(|mut db| db.migrate_legacy_mock(&task, &from, &to)),
         RecoveryInput::Tool {
             store,
             approval,
