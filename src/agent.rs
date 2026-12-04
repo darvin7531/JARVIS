@@ -1252,17 +1252,23 @@ fn observe_inner(
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     // ponytail: resume only public, unqueued, in-process scripted mock reads;
     // add worker and external-executor checkpoint provenance before expanding scope.
-    let binding = if script.is_some() && claim.is_none() && owner.mode == Mode::Observe
-        && owner.data_class == DataClass::Public && owner.diagnostic_grant.is_none()
+    let binding = if script.is_some()
+        && claim.is_none()
+        && owner.mode == Mode::Observe
+        && owner.data_class == DataClass::Public
+        && owner.diagnostic_grant.is_none()
         && std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()
-        && std::env::var_os("JARVIS_EXECUTOR_UID").is_none() {
+        && std::env::var_os("JARVIS_EXECUTOR_UID").is_none()
+    {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         hash.update(b"jarvis scripted observation checkpoint v1\0");
         hash.update(owner_binding(owner)?);
         hash.update(serde_json::to_vec(script.ok_or("agent_input")?).map_err(|_| "agent_input")?);
         Some(<[u8; 32]>::from(hash.finalize()))
-    } else { None };
+    } else {
+        None
+    };
     let admitted = if script.is_some() || owner.mode == Mode::ModelObserve {
         store.fresh_agent_step_with_claim(
             &owner.task,
@@ -1289,10 +1295,14 @@ fn observe_inner(
     })?;
     let resumed_value = if !admitted {
         match binding.as_ref() {
-            Some(binding) => store.take_mock_checkpoint(&owner.task, owner.revision, binding, cancelled, expires).map_err(|_| "agent_storage")?,
+            Some(binding) => store
+                .take_mock_checkpoint(&owner.task, owner.revision, binding, cancelled, expires)
+                .map_err(|_| "agent_storage")?,
             None => None,
         }
-    } else { None };
+    } else {
+        None
+    };
     if !admitted && resumed_value.is_none() {
         return Err("agent_steps");
     }
@@ -1483,12 +1493,29 @@ fn observe_inner(
     if admitted {
         if let Some(binding) = binding.as_ref() {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-            if store.save_mock_checkpoint(&owner.task, owner.revision, &owner.approval, &proposed, binding, &value, cancelled, expires).map_err(|_| "agent_storage")? {
+            if store
+                .save_mock_checkpoint(
+                    &owner.task,
+                    owner.revision,
+                    &owner.approval,
+                    &proposed,
+                    binding,
+                    &value,
+                    cancelled,
+                    expires,
+                )
+                .map_err(|_| "agent_storage")?
+            {
                 #[cfg(test)]
                 OBSERVE_AFTER_SAFE_CHECKPOINT.with(|hook| {
-                    if let Some(hook) = hook.borrow_mut().take() { hook(cancelled); }
+                    if let Some(hook) = hook.borrow_mut().take() {
+                        hook(cancelled);
+                    }
                 });
-                value = store.take_mock_checkpoint(&owner.task, owner.revision, binding, cancelled, expires).map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
+                value = store
+                    .take_mock_checkpoint(&owner.task, owner.revision, binding, cancelled, expires)
+                    .map_err(|_| "agent_storage")?
+                    .ok_or("agent_steps")?;
             }
         }
     }
