@@ -101,18 +101,23 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
     drop(store);
     if case == "isolated_present" {
         use jarvis::secret_store::{CredentialRef, SecretStore};
-        let secret_dir = std::path::PathBuf::from(std::env::var_os("JARVIS_TEST_SECRET_STORE").unwrap());
-        let secret = SecretStore::open(&secret_dir).unwrap()
-            .read(&CredentialRef::parse("fixture").unwrap()).unwrap();
+        let secret_dir =
+            std::path::PathBuf::from(std::env::var_os("JARVIS_TEST_SECRET_STORE").unwrap());
+        let secret = SecretStore::open(&secret_dir)
+            .unwrap()
+            .read(&CredentialRef::parse("fixture").unwrap())
+            .unwrap();
         assert_eq!(secret.expose(), b"synthetic-cross-boundary-secret-9f2d");
         let attack = "import errno,os,sys\nassert os.geteuid()==int(sys.argv[1]) and os.geteuid()!=int(sys.argv[2])\nassert open(sys.argv[3],'rb').read()==b'separate-uid fixture'\nfor path in sys.argv[4:]:\n try: open(path,'rb')\n except OSError as e: assert e.errno==errno.EACCES\n else: raise AssertionError('executor read protected file')";
-        let status = Command::new("sudo").args(["-u", "jarvis-executor", "python3", "-c", attack])
+        let status = Command::new("sudo")
+            .args(["-u", "jarvis-executor", "python3", "-c", attack])
             .arg(std::env::var_os("JARVIS_EXECUTOR_UID").unwrap())
             .arg(unsafe { libc::geteuid() }.to_string())
             .arg(std::env::var_os("JARVIS_VERIFIER_FILE").unwrap())
             .arg(secret_dir.join("fixture"))
             .arg(root.join("jarvis.sqlite3"))
-            .status().unwrap();
+            .status()
+            .unwrap();
         assert!(status.success(), "executor OS access check failed");
     }
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -232,8 +237,13 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
         assert!(!request.contains(sentinel), "secret reached model request");
         assert!(!String::from_utf8_lossy(&output.stdout).contains(sentinel));
         assert!(!String::from_utf8_lossy(&output.stderr).contains(sentinel));
-        let executor_log = std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap()).unwrap();
-        assert!(!executor_log.contains(sentinel), "secret reached executor log");
+        let executor_log =
+            std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap())
+                .unwrap();
+        assert!(
+            !executor_log.contains(sentinel),
+            "secret reached executor log"
+        );
         assert!(executor_log.contains("mock/item"));
     }
     let body = request.split_once("\r\n\r\n").unwrap().1;

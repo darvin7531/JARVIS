@@ -304,7 +304,8 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
         Err(BrokerError::ReconciliationRequired)
     );
     drop(restarted);
-    let snapshot = std::env::temp_dir().join(format!("jarvis-isolation-snapshot-{}", std::process::id()));
+    let snapshot =
+        std::env::temp_dir().join(format!("jarvis-isolation-snapshot-{}", std::process::id()));
     let source = SqliteStore::open(&root).unwrap();
     source.backup(&snapshot).unwrap();
     drop(source);
@@ -318,13 +319,31 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
         permitted_text: "".into(),
         expires_at: SystemTime::now() + Duration::from_secs(60),
     };
-    let mut restored = Broker::with_approval(contract, SqliteStore::open(&snapshot).unwrap(), "crash".into(), "crash".into(), 1);
-    assert!(matches!(restored.call(&crash), Err(BrokerError::ReconciliationRequired | BrokerError::Denied)));
-    let secret_dir = std::path::PathBuf::from(std::env::var_os("JARVIS_TEST_SECRET_STORE").unwrap());
-    let secret = jarvis::secret_store::SecretStore::open(&secret_dir).unwrap()
-        .read(&jarvis::secret_store::CredentialRef::parse("fixture").unwrap()).unwrap();
+    let mut restored = Broker::with_approval(
+        contract,
+        SqliteStore::open(&snapshot).unwrap(),
+        "crash".into(),
+        "crash".into(),
+        1,
+    );
+    assert!(matches!(
+        restored.call(&crash),
+        Err(BrokerError::ReconciliationRequired | BrokerError::Denied)
+    ));
+    let secret_dir =
+        std::path::PathBuf::from(std::env::var_os("JARVIS_TEST_SECRET_STORE").unwrap());
+    let secret = jarvis::secret_store::SecretStore::open(&secret_dir)
+        .unwrap()
+        .read(&jarvis::secret_store::CredentialRef::parse("fixture").unwrap())
+        .unwrap();
     assert_eq!(secret.expose(), b"synthetic-cross-boundary-secret-9f2d");
-    let log = std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap()).unwrap();
-    assert_eq!(log.lines().filter(|line| line.contains("mock/crash")).count(), 1);
+    let log =
+        std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap()).unwrap();
+    assert_eq!(
+        log.lines()
+            .filter(|line| line.contains("mock/crash"))
+            .count(),
+        1
+    );
     assert!(!log.contains("synthetic-cross-boundary-secret-9f2d"));
 }
