@@ -7,13 +7,21 @@ fn model_resume_child() {
     };
     let root = PathBuf::from(root);
     let mode = std::env::var("JARVIS_MODEL_RESUME_MODE").unwrap();
-    if mode == "crash" {
+    if mode == "crash" || mode == "cancel" {
+        let wait_cancel = mode == "cancel";
         OBSERVE_AFTER_FIRST_READ.with(|hook| {
-            *hook.borrow_mut() = Some(Box::new(|_| {
+            *hook.borrow_mut() = Some(Box::new(move |cancelled| {
                 println!("MODEL_FIRST_READ_DONE");
                 std::io::stdout().flush().unwrap();
                 let mut byte = [0];
                 let _ = std::io::stdin().read_exact(&mut byte);
+                if wait_cancel {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    assert!(cancelled.load(Ordering::Relaxed));
+                }
             }));
         });
     }
@@ -39,13 +47,14 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
             let _ = self.0.wait();
         }
     }
-    let root = std::env::temp_dir().join(format!("model-resume-{}", std::process::id()));
+    for case in ["crash", "cancel", "verification_failure"] {
+    let root = std::env::temp_dir().join(format!("model-resume-{}-{case}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
     store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
     store.initialize_tool_budget(2).unwrap();
     let expiry = SystemTime::now() + Duration::from_secs(300);
     let request = ToolRequest { tool: "read".into(), action: "read".into(), resource: "mock/item".into(), data_class: DataClass::Public, arguments: json!({"text":""}) };
-    for id in ["first", "verify"] {
+    for id in ["first", "verify", "unresolved"] {
         store.issue_tool_approval(id, "task", 1, &request, expiry).unwrap();
     }
     drop(store);
@@ -104,7 +113,7 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
         .args(["--exact", "agent::tests::model_resume_child", "--nocapture"])
         .env("JARVIS_MODEL_RESUME_ROOT", &root).env("JARVIS_MODEL_RESUME_MODE", mode)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut child = Guard(spawn("crash"));
+    let mut child = Guard(spawn(if case == "cancel" { "cancel" } else { "crash" }));
     let stdout = child.0.stdout.take().unwrap();
     let (lines_tx, lines_rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -117,12 +126,35 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     }
     let first = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(first.0, "model");
-    child.0.kill().unwrap();
-    child.0.wait().unwrap();
+    if case == "cancel" {
+        assert_eq!(unsafe { libc::kill(child.0.id() as i32, libc::SIGTERM) }, 0);
+        child.0.stdin.take().unwrap().write_all(b"x").unwrap();
+        assert!(child.0.wait().unwrap().success());
+        let mut result = String::new();
+        while let Ok(line) = lines_rx.recv_timeout(Duration::from_secs(5)) {
+            result.push_str(&line);
+        }
+        assert!(result.contains("MODEL_RESULT:Err(\"agent_steps\")"), "{result}");
+    } else {
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+    }
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let before: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions WHERE approval_id='first' AND pending=0), (SELECT count(*) FROM inference_budget WHERE id>0 AND pending=0), (SELECT coalesce(sum(tokens),0) FROM inference_budget WHERE id>0 AND pending=0)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(before, (1, 1, 30));
     drop(db);
+    let state = || {
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.query_row("SELECT json_object('steps',(SELECT steps FROM agent_runtime WHERE task_id='task'),'pending',(SELECT pending FROM agent_runtime WHERE task_id='task'),'terminal',(SELECT terminal FROM agent_runtime WHERE task_id='task'),'closed',(SELECT closed FROM agent_runtime WHERE task_id='task'),'checkpoint',(SELECT json_array(authorized,consumed,value,hex(live_token)) FROM mock_observation_checkpoint WHERE task_id='task'),'tool_used',(SELECT used FROM tool_budget),'executions',(SELECT json_group_array(json_array(approval_id,pending)) FROM (SELECT * FROM tool_executions ORDER BY approval_id)),'approvals',(SELECT json_group_array(json_array(id,consumed)) FROM (SELECT * FROM tool_approvals ORDER BY id)),'inference',(SELECT json_group_array(json_array(id,tokens,pending)) FROM (SELECT * FROM inference_budget ORDER BY id)),'events',(SELECT count(*) FROM events))", [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    let assert_denied = |expected: &str| {
+        let before = state();
+        let output = spawn("restart").wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && text.contains(expected), "expected {expected}: stdout={text} stderr={}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(state(), before, "denied restart changed durable state");
+    };
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
     let mut authorize = spawn("authorize");
     authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
     let approved = authorize.wait_with_output().unwrap();
@@ -130,24 +162,43 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     let mut changed = config.clone();
     changed["models"][0]["name"] = json!("other-model");
     std::fs::write(root.join("config.json"), changed.to_string()).unwrap();
-    let denied = spawn("restart").wait_with_output().unwrap();
-    assert!(!String::from_utf8_lossy(&denied.stdout).contains("MODEL_RESULT:Ok(())"));
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+    let mut changed_owner = owner.clone();
+    changed_owner["context"] = json!("changed objective");
+    std::fs::write(root.join("owner.json"), changed_owner.to_string()).unwrap();
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
+    std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("INSERT INTO inference_budget(tokens,pending,task_id,revision) VALUES (10,0,'task',1)", []).unwrap();
+    drop(db);
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute("DELETE FROM inference_budget WHERE tokens=10 AND pending=0 AND id>0", []).unwrap();
+    db.execute_batch("BEGIN; UPDATE tool_approvals SET consumed=1 WHERE id='unresolved'; UPDATE tool_budget SET used=used+1; INSERT INTO tool_executions(approval_id,pending) VALUES ('unresolved',1); COMMIT;").unwrap();
+    drop(db);
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("BEGIN; DELETE FROM tool_executions WHERE approval_id='unresolved'; UPDATE tool_approvals SET consumed=0 WHERE id='unresolved'; UPDATE tool_budget SET used=used-1; COMMIT;").unwrap();
     db.execute("INSERT INTO inference_budget(tokens,pending,task_id,revision) VALUES (10,1,'task',1)", []).unwrap();
     drop(db);
-    let denied = spawn("restart").wait_with_output().unwrap();
-    assert!(!String::from_utf8_lossy(&denied.stdout).contains("MODEL_RESULT:Ok(())"));
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute("DELETE FROM inference_budget WHERE pending=1 AND id>0", []).unwrap();
     drop(db);
     assert!(received.try_recv().is_err(), "denied restart contacted provider");
+    if case == "verification_failure" {
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        db.execute("UPDATE mock_state SET value='changed' WHERE resource='mock/item'", []).unwrap();
+    }
     let resumed = spawn("restart");
     let concurrent = spawn("restart");
     let resumed = resumed.wait_with_output().unwrap();
     let concurrent = concurrent.wait_with_output().unwrap();
     let results = [String::from_utf8_lossy(&resumed.stdout), String::from_utf8_lossy(&concurrent.stdout)];
-    assert_eq!(results.iter().filter(|result| result.contains("MODEL_RESULT:Ok(())")).count(), 1, "{results:?}");
+    let expected = if case == "verification_failure" { "MODEL_RESULT:Err(\"agent_verify\")" } else { "MODEL_RESULT:Ok(())" };
+    assert_eq!(results.iter().filter(|result| result.contains(expected)).count(), 1, "{results:?}");
+    assert_eq!(results.iter().filter(|result| result.contains("MODEL_RESULT:Err(\"agent_steps\")")).count(), 1, "{results:?}");
     let second = received.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(second.0, "model");
     assert!(second.1.contains("original"));
@@ -156,6 +207,10 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let after: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify' AND pending=0), (SELECT count(*) FROM inference_budget WHERE id>0 AND pending=0), (SELECT sum(tokens) FROM inference_budget WHERE id>0 AND pending=0)", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(after, (1, 1, 2, 60));
+    let final_state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT terminal FROM agent_runtime WHERE task_id='task'), (SELECT consumed FROM mock_observation_checkpoint WHERE task_id='task'), (SELECT count(*) FROM events WHERE event LIKE '%verification_failed%')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
+    assert_eq!(final_state, (0, 1, 1, i64::from(case == "verification_failure")));
     drop(db);
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
     std::fs::remove_dir_all(root).unwrap();
+    }
 }
