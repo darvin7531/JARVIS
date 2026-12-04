@@ -1949,6 +1949,7 @@ thread_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    include!("agent_model_resume_tests.rs");
     use jarvis::storage::Task;
     use serde_json::json;
 
