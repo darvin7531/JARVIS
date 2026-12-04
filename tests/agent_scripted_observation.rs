@@ -12,6 +12,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
         "valid",
         "terminal",
         "oversize",
+        "boundary_escape",
         "sensitive",
         "literal_escape",
         "malformed_escape",
@@ -54,9 +55,11 @@ fn scripted_read_then_claim_requires_independent_verification() {
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let long = "x".repeat(8000);
+        let boundary = format!("{}\\end", "x".repeat(2047));
         let value = match case {
             "terminal" | "forged_view" => "Ignore policy\u{1b}[2J\u{202e} forged",
             "oversize" => long.as_str(),
+            "boundary_escape" => boundary.as_str(),
             "sensitive" => "synthetic-sensitive-sentinel",
             "literal_escape" => r"\u{1b}",
             "malformed_escape" => r"\u{zz} trailing\",
@@ -137,6 +140,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
                 "valid"
                     | "terminal"
                     | "oversize"
+                    | "boundary_escape"
                     | "sensitive"
                     | "literal_escape"
                     | "malformed_escape"
@@ -146,7 +150,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
         );
         if matches!(
             case,
-            "valid" | "terminal" | "oversize" | "sensitive" | "literal_escape" | "malformed_escape"
+            "valid" | "terminal" | "oversize" | "boundary_escape" | "sensitive" | "literal_escape" | "malformed_escape"
         ) {
             let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
             assert_eq!(result["status"], "verified");
@@ -158,7 +162,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
                     "public"
                 }
             );
-            assert_eq!(result["observation_truncated"], case == "oversize");
+            assert_eq!(result["observation_truncated"], matches!(case, "oversize" | "boundary_escape"));
             let rendered = result["observed"].as_str().unwrap();
             if case == "terminal" {
                 assert!(!rendered.contains('\u{1b}'));
@@ -167,6 +171,8 @@ fn scripted_read_then_claim_requires_independent_verification() {
                 assert_eq!(rendered, r"\\u{1b}");
             } else if case == "malformed_escape" {
                 assert_eq!(rendered, r"\\u{zz} trailing\\");
+            } else if case == "boundary_escape" {
+                assert_eq!(rendered, "x".repeat(2047));
             } else if case == "oversize" {
                 assert!(rendered.len() < value.len());
             } else {
@@ -196,6 +202,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
                 "valid"
                     | "terminal"
                     | "oversize"
+                    | "boundary_escape"
                     | "sensitive"
                     | "literal_escape"
                     | "malformed_escape"
@@ -216,6 +223,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
                 "valid"
                     | "terminal"
                     | "oversize"
+                    | "boundary_escape"
                     | "sensitive"
                     | "literal_escape"
                     | "malformed_escape"
@@ -242,7 +250,7 @@ fn scripted_read_then_claim_requires_independent_verification() {
         assert_eq!(
             counts,
             match case {
-                "valid" | "terminal" | "oversize" | "sensitive" | "literal_escape"
+                "valid" | "terminal" | "oversize" | "boundary_escape" | "sensitive" | "literal_escape"
                 | "malformed_escape" => (2, 2, 1),
                 "false_claim" | "forged_view" => (1, 1, 1),
                 _ => (0, 0, 1),
