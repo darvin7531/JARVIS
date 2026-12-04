@@ -490,6 +490,8 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify'), (SELECT terminal FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(state, (2,1,1,1));
+    let consumed: (i64, String) = db.query_row("SELECT consumed,value FROM mock_observation_checkpoint WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(consumed, (1, String::new()));
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
