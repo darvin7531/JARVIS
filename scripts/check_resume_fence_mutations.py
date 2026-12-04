@@ -9,7 +9,7 @@ original = path.read_text()
 try:
     for stage in ("authorize", "take"):
         start = original.index(f"    pub fn {'authorize_mock_resume' if stage == 'authorize' else 'take_mock_checkpoint'}(")
-        end = original.index("    pub fn " + ("take_mock_checkpoint(" if stage == "authorize" else "agent_step("), start + 1)
+        end = original.index("    pub fn " + ("authorize_queued_mock_resume(" if stage == "authorize" else "agent_step("), start + 1)
         for kind, table in (("tool", "tool_executions"), ("inference", "inference_budget")):
             predicate = f" AND NOT EXISTS(SELECT 1 FROM {table} WHERE pending=1)"
             section = original[start:end]
