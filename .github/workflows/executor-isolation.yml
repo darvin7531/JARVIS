@@ -42,6 +42,7 @@ jobs:
           target/debug/jarvis secret init --store "$JARVIS_TEST_SECRET_STORE"
           printf '%s' 'synthetic-cross-boundary-secret-9f2d' | target/debug/jarvis secret provision --store "$JARVIS_TEST_SECRET_STORE" --ref fixture
           cargo test --locked --test agent_observation isolated_agent_requires_independent_external_evidence -- --ignored --nocapture
+          cargo test --locked --test agent_observation isolated_executor_failure_keeps_agent_intent_and_charge -- --ignored --nocapture
           cargo test --locked --lib tool_policy::tests::isolated_cancel_or_expiry_after_connect_never_dispatches -- --ignored --exact --nocapture
           cargo test --locked --test isolated_executor -- --ignored --nocapture
           cargo test --locked --test executor_connect_deadline -- --ignored --test-threads=1 --nocapture

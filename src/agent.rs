@@ -1,5 +1,7 @@
 use jarvis::storage::{AgentResult, SqliteStore};
-use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
+use jarvis::tool_policy::{
+    Broker, BrokerError, DataClass, ExecutionOutcome, Scope, TaskContract, ToolRequest,
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::provider::{MockProvider, Provider, Request};
@@ -1037,7 +1039,7 @@ fn run_owner_inner(
     } else {
         None
     };
-    let outcome = broker.call_cancellable(&proposal, &cancelled);
+    let outcome = broker.execute_cancellable(&proposal, &cancelled);
     drop(broker);
     #[cfg(test)]
     if let Some(db) = executor_fault {
@@ -1048,16 +1050,20 @@ fn run_owner_inner(
         db.execute_batch("DROP TRIGGER test_reject_outcome")
             .unwrap();
     }
-    if outcome == Err(BrokerError::OutcomeUncertain) {
-        return Err("agent_outcome_uncertain");
+    if let ExecutionOutcome::Uncertain(error) = &outcome {
+        return Err(if *error == BrokerError::ReconciliationRequired {
+            "agent_reconciliation_required"
+        } else {
+            "agent_outcome_uncertain"
+        });
     }
-    if outcome == Err(BrokerError::ReconciliationRequired) {
-        return Err("agent_reconciliation_required");
-    }
-    if outcome == Err(BrokerError::Cancelled) {
+    if matches!(
+        outcome,
+        ExecutionOutcome::NotExecuted(BrokerError::Cancelled)
+    ) {
         return Err("cancelled");
     }
-    if outcome.is_err() {
+    if matches!(outcome, ExecutionOutcome::NotExecuted(_)) {
         let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
         store
             .finish_agent_result_with_claim(
@@ -1099,11 +1105,11 @@ fn run_owner_inner(
         let verified = if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
             || std::env::var_os("JARVIS_EXECUTOR_UID").is_some()
         {
-            matches!(outcome, Ok(ref value) if value == &owner.expected
-                && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, value))
+            matches!(outcome, ExecutionOutcome::Executed(ref value) if value.as_deref().unwrap_or_default() == owner.expected
+                && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, value.as_deref().unwrap_or_default()))
         } else {
             matches!(state, Ok((ref value, Some(ref stored_class))) if value == &owner.expected && stored_class == class)
-                && matches!(outcome, Ok(ref value) if value == &owner.expected)
+                && matches!(outcome, ExecutionOutcome::Executed(ref value) if value.as_deref().unwrap_or_default() == owner.expected)
         };
         #[cfg(test)]
         OWNER_AFTER_VERIFY.with(|hook| {
@@ -1199,12 +1205,23 @@ fn run_owner_inner(
         broker = broker.with_claim(claim.clone());
     }
     #[cfg(test)]
-    if FAIL_VERIFICATION.with(|flag| flag.get()) {
+    if FAIL_VERIFICATION.with(|flag| flag.get())
+        || FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get())
+    {
         let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
-        db.execute_batch("CREATE TRIGGER test_reject_read_outcome BEFORE INSERT ON events WHEN NEW.event LIKE '%tool_execution_outcome%' BEGIN SELECT RAISE(ABORT, 'test outcome failure'); END; CREATE TRIGGER test_reject_checkpoint BEFORE INSERT ON events WHEN NEW.event LIKE '%checkpoint%' BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END;").unwrap();
+        db.execute_batch("CREATE TRIGGER test_reject_read_outcome BEFORE INSERT ON events WHEN NEW.event LIKE '%tool_execution_outcome%' BEGIN SELECT RAISE(ABORT, 'test outcome failure'); END;").unwrap();
+        if FAIL_VERIFICATION.with(|flag| flag.get()) {
+            db.execute_batch("CREATE TRIGGER test_reject_checkpoint BEFORE INSERT ON events WHEN NEW.event LIKE '%checkpoint%' BEGIN SELECT RAISE(ABORT, 'test checkpoint failure'); END;").unwrap();
+        }
     }
-    let observed = broker.read_cancellable(&read, &cancelled);
+    let observed = broker.execute_cancellable(&read, &cancelled);
     drop(broker);
+    #[cfg(test)]
+    if FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.get()) {
+        let db = rusqlite::Connection::open(owner.store.join("jarvis.sqlite3")).unwrap();
+        db.execute_batch("DROP TRIGGER test_reject_read_outcome")
+            .unwrap();
+    }
     #[cfg(test)]
     OWNER_AFTER_VERIFY.with(|hook| {
         if let Some(sender) = hook.borrow().as_ref() {
@@ -1215,16 +1232,14 @@ fn run_owner_inner(
             }
         }
     });
-    if observed.is_ok() && cancelled.load(Ordering::Relaxed) {
+    if matches!(observed, ExecutionOutcome::Executed(_)) && cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
     let status = match observed {
-        Ok(Some(value)) if value == owner.expected => "verified",
-        Ok(_) => "verification_failed",
-        Err(BrokerError::OutcomeUncertain | BrokerError::ReconciliationRequired) => {
-            "verification_uncertain"
-        }
-        Err(_) => "verification_incomplete",
+        ExecutionOutcome::Executed(Some(value)) if value == owner.expected => "verified",
+        ExecutionOutcome::Executed(_) => "verification_failed",
+        ExecutionOutcome::Uncertain(_) => "verification_uncertain",
+        ExecutionOutcome::NotExecuted(_) => "verification_incomplete",
     };
     let storage_error = if status == "verification_uncertain" {
         "agent_verification_uncertain"
@@ -1330,6 +1345,18 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
         return Err("agent_steps");
     }
     Ok(())
+}
+
+fn agent_tool_result(outcome: ExecutionOutcome) -> Result<Option<String>, &'static str> {
+    match outcome {
+        ExecutionOutcome::Executed(value) => Ok(value),
+        ExecutionOutcome::NotExecuted(BrokerError::Cancelled) => Err("cancelled"),
+        ExecutionOutcome::NotExecuted(_) => Err("agent_tool"),
+        ExecutionOutcome::Uncertain(BrokerError::ReconciliationRequired) => {
+            Err("agent_reconciliation_required")
+        }
+        ExecutionOutcome::Uncertain(_) => Err("agent_outcome_uncertain"),
+    }
 }
 
 // One-shot observation deliberately remains pending across all external calls.
@@ -1548,14 +1575,10 @@ fn observe_inner(
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        broker
-            .read_cancellable(request, cancelled)
-            .map_err(|error| match error {
-                BrokerError::Cancelled => "cancelled",
-                BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
-                BrokerError::ReconciliationRequired => "agent_reconciliation_required",
-                _ => "agent_tool",
-            })
+        if request.tool != "read" {
+            return Err("agent_tool");
+        }
+        agent_tool_result(broker.execute_cancellable(request, cancelled))
     };
     let inert = |request: &ToolRequest| -> Result<String, &'static str> {
         let contract = inert_contract().ok_or("agent_tool")?;
@@ -1571,14 +1594,8 @@ fn observe_inner(
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        broker
-            .call_cancellable(request, cancelled)
-            .map_err(|error| match error {
-                BrokerError::Cancelled => "cancelled",
-                BrokerError::OutcomeUncertain => "agent_outcome_uncertain",
-                BrokerError::ReconciliationRequired => "agent_reconciliation_required",
-                _ => "agent_tool",
-            })
+        agent_tool_result(broker.execute_cancellable(request, cancelled))
+            .map(Option::unwrap_or_default)
     };
     let proposed = if owner.mode == Mode::ModelObserve {
         match model_decision(&[], &[])? {
@@ -1925,6 +1942,7 @@ thread_local! {
     static FAIL_OUTCOME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_EXECUTOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static FAIL_VERIFICATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_VERIFICATION_OUTCOME_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static DELETE_AFTER_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -2417,8 +2435,19 @@ mod tests {
 
     #[test]
     fn verification_uncertainty_survives_checkpoint_store_failure() {
-        let path =
-            std::env::temp_dir().join(format!("agent-read-uncertain-{}", std::process::id()));
+        check_verification_uncertainty(false);
+    }
+
+    #[test]
+    fn verification_outcome_failure_keeps_runtime_pending() {
+        check_verification_uncertainty(true);
+    }
+
+    fn check_verification_uncertainty(outcome_only: bool) {
+        let path = std::env::temp_dir().join(format!(
+            "agent-read-uncertain-{}-{outcome_only}",
+            std::process::id()
+        ));
         let mut store = SqliteStore::create(&path).unwrap();
         store
             .create_task(
@@ -2456,9 +2485,11 @@ mod tests {
             serde_json::to_string(&request("write", "value")).unwrap(),
         )
         .unwrap();
-        FAIL_VERIFICATION.with(|flag| flag.set(true));
+        FAIL_VERIFICATION.with(|flag| flag.set(!outcome_only));
+        FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.set(outcome_only));
         let result = run_owner(owner_path.as_os_str(), proposal_path.as_os_str());
         FAIL_VERIFICATION.with(|flag| flag.set(false));
+        FAIL_VERIFICATION_OUTCOME_ONLY.with(|flag| flag.set(false));
         let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
         let state: (String, i64, i64, i64) = db.query_row("SELECT (SELECT value FROM mock_state WHERE resource = 'mock/item'), (SELECT pending FROM tool_executions WHERE approval_id = 'read'), (SELECT consumed FROM tool_approvals WHERE id = 'read'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
         assert_eq!(state, ("value".into(), 1, 1, 2));
@@ -2472,6 +2503,32 @@ mod tests {
             .unwrap();
         assert_eq!(runtime, (1, 0));
         drop(db);
+        if outcome_only {
+            let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+            db.execute_batch("BEGIN; INSERT INTO events (task_id,event,revision,occurred_at) VALUES ('task','{\"type\":\"checkpoint\"}',1,'test'); ROLLBACK;").unwrap();
+            drop(db);
+            let mut store = SqliteStore::open(&path).unwrap();
+            assert!(matches!(
+                store.finish_agent_step("task", 1, false, false),
+                Err(jarvis::storage::StorageError::ReconciliationRequired)
+            ));
+            assert!(matches!(
+                store.finish_agent_result(
+                    "task",
+                    1,
+                    true,
+                    r#"{"type":"checkpoint"}"#,
+                    &AtomicBool::new(false),
+                    expires,
+                ),
+                Err(jarvis::storage::StorageError::ReconciliationRequired)
+            ));
+            drop(store);
+            assert!(run_owner(owner_path.as_os_str(), proposal_path.as_os_str()).is_err());
+            let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT pending FROM tool_executions WHERE approval_id='read'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            assert_eq!(state, (1, 1, 2, 2));
+        }
         std::fs::remove_dir_all(path).unwrap();
     }
 
