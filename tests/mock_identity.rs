@@ -70,8 +70,16 @@ fn mock_identity_is_exact_and_legacy_locks_fail_closed() {
     assert!(!store.claim_task("two").unwrap());
     drop(store);
     let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
-    db.execute("UPDATE task_queue SET resource='mock/./item', state='running' WHERE task_id='legacy'", []).unwrap();
-    db.execute("INSERT INTO task_resource_locks(resource, task_id) VALUES('mock/./item', 'legacy')", []).unwrap();
+    db.execute(
+        "UPDATE task_queue SET resource='mock/./item', state='running' WHERE task_id='legacy'",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO task_resource_locks(resource, task_id) VALUES('mock/./item', 'legacy')",
+        [],
+    )
+    .unwrap();
     drop(db);
     let mut store = SqliteStore::open(&path).unwrap();
     assert!(!store.claim_task("two").unwrap());
