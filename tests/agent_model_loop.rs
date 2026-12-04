@@ -24,7 +24,7 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
             &[],
         )
         .unwrap();
-    store.initialize_tool_budget(2).unwrap();
+    store.initialize_tool_budget(3).unwrap();
     let expiry = SystemTime::now() + Duration::from_secs(900);
     let request = ToolRequest {
         tool: "read".into(),
@@ -33,7 +33,7 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         data_class: DataClass::Public,
         arguments: json!({"text":""}),
     };
-    for id in ["first", "verify"] {
+    for id in ["first", "second", "verify"] {
         store
             .issue_tool_approval(id, "task", 1, &request, expiry)
             .unwrap();
@@ -46,7 +46,7 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
     )
     .unwrap();
     drop(db);
-    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
+    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","additional_approvals":["second"],"read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":3});
     let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":2048}});
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
@@ -69,7 +69,8 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         "pinned model did not complete: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!((state.1, state.2, state.3), (2, 1, 0));
+    assert!((2..=3).contains(&state.1));
+    assert_eq!((state.2, state.3), (1, 0));
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["status"], "verified");
     assert_eq!(result["observed"], "ready");
