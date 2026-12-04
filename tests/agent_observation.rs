@@ -39,6 +39,35 @@ fn unknown_observation_reaches_inference_and_is_independently_verified() {
     }
 }
 
+#[test]
+#[ignore = "requires provisioned disposable separate-UID executor"]
+fn isolated_agent_requires_independent_external_evidence() {
+    check_observation(
+        "isolated_missing",
+        "Report the value",
+        "separate-uid fixture",
+        "t1-model",
+    );
+    check_observation(
+        "isolated_wrong",
+        "Report the value",
+        "separate-uid fixture",
+        "t1-model",
+    );
+    check_observation(
+        "isolated_forged",
+        "Report the value",
+        "separate-uid fixture",
+        "t1-model",
+    );
+    check_observation(
+        "isolated_present",
+        "Report the value",
+        "separate-uid fixture",
+        "t1-model",
+    );
+}
+
 fn check_observation(case: &str, context: &str, value: &str, model: &str) {
     let root =
         std::env::temp_dir().join(format!("agent-observation-{}-{case}", std::process::id()));
@@ -73,7 +102,11 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute(
         "INSERT INTO mock_state(resource, value, data_class) VALUES ('mock/item', ?1, 'public')",
-        [value],
+        [if case.starts_with("isolated_") {
+            "unrelated core decoy"
+        } else {
+            value
+        }],
     )
     .unwrap();
     drop(db);
@@ -141,14 +174,37 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
     let config_path = root.join("config.json");
     std::fs::write(&owner_path, owner.to_string()).unwrap();
     std::fs::write(&config_path, config.to_string()).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_jarvis"));
+    command
         .args(["agent", "--owner"])
         .arg(owner_path)
         .arg("--config")
-        .arg(config_path)
-        .output()
-        .unwrap();
+        .arg(config_path);
+    if case == "isolated_missing" {
+        command.env_remove("JARVIS_VERIFIER_FILE");
+    } else if case == "isolated_wrong" {
+        let verifier = std::path::PathBuf::from(std::env::var_os("JARVIS_VERIFIER_FILE").unwrap());
+        command.env("JARVIS_VERIFIER_FILE", verifier.with_file_name("other"));
+    } else if case == "isolated_forged" {
+        let forged = root.join("forged-evidence");
+        std::fs::write(&forged, value).unwrap();
+        command.env("JARVIS_VERIFIER_FILE", forged);
+    }
+    let output = command.output().unwrap();
     let prompt = server.join().unwrap();
+    if matches!(
+        case,
+        "isolated_missing" | "isolated_wrong" | "isolated_forged"
+    ) {
+        assert!(
+            !output.status.success(),
+            "agent verified an isolated observation without independent evidence"
+        );
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let verified: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%verified%' AND event NOT LIKE '%unverified%'", [], |r| r.get(0)).unwrap();
+        assert_eq!(verified, 0);
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",
