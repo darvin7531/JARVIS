@@ -32,6 +32,7 @@ fn discovery_pages_list_mock_tools_without_granting_authority() {
             jarvis::tool_policy::tool_schema(tool["name"].as_str().unwrap()).unwrap()
         );
         assert_eq!(tool["authorization"], "broker_required");
+        assert!(!tool["purpose"].as_str().unwrap_or("").is_empty());
     }
     let invalid = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["tools", "discover", "--offset", "0", "--limit", "0"])
