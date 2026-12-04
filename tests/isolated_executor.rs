@@ -304,11 +304,14 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
         Err(BrokerError::ReconciliationRequired)
     );
     drop(restarted);
-    let snapshot =
-        std::env::temp_dir().join(format!("jarvis-isolation-snapshot-{}", std::process::id()));
+    let snapshot = root.join("snapshot");
     let source = SqliteStore::open(&root).unwrap();
     source.backup(&snapshot).unwrap();
     drop(source);
+    let mut snapshot_store = SqliteStore::open(&snapshot).unwrap();
+    snapshot_store
+        .reconcile_restore_marker(0, 0, 1, "checked synthetic crash")
+        .unwrap();
     let contract = TaskContract {
         scopes: vec![Scope::Read],
         tool: "read".into(),
@@ -321,7 +324,7 @@ fn separate_uid_executor_read_requires_exact_approval_and_never_replays() {
     };
     let mut restored = Broker::with_approval(
         contract,
-        SqliteStore::open(&snapshot).unwrap(),
+        snapshot_store,
         "crash".into(),
         "crash".into(),
         1,
