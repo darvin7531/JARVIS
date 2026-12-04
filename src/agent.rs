@@ -1376,6 +1376,10 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
         let claim = store.authorize_queued_mock_resume(&owner.task, owner.revision, &owner.resource, &binding, model, &snapshot, &cancelled, expires)
             .map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
         drop(store);
+        #[cfg(test)]
+        QUEUED_RESUME_AFTER_TRANSFER.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() { hook(&cancelled); }
+        });
         return if model {
             let config: crate::chat::Config = serde_json::from_value(input).map_err(|_| "agent_input")?;
             observe_inner(&owner, Some(&config), None, expires, &cancelled, Some(&claim))
@@ -2049,6 +2053,7 @@ type ObserveHook = Box<dyn FnOnce(&Arc<AtomicBool>)>;
 
 #[cfg(test)]
 thread_local! {
+    static QUEUED_RESUME_AFTER_TRANSFER: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_AFTER_FIRST_READ: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_AFTER_SAFE_CHECKPOINT: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };
     static OBSERVE_SECOND_DECISION: std::cell::RefCell<Option<ObserveHook>> = const { std::cell::RefCell::new(None) };

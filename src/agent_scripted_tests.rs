@@ -137,7 +137,15 @@ fn scripted_boundary_child() {
         return;
     };
     let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
-    if mode == "authorize" {
+    if mode == "authorize" || mode == "authorize_hold" {
+        if mode == "authorize_hold" {
+            QUEUED_RESUME_AFTER_TRANSFER.with(|hook| *hook.borrow_mut() = Some(Box::new(|_| {
+                println!("QUEUED_CLAIM_TRANSFERRED");
+                std::io::stdout().flush().unwrap();
+                let mut byte = [0];
+                std::io::stdin().read_exact(&mut byte).unwrap();
+            })));
+        }
         let root = PathBuf::from(root);
         let result = authorize_resume(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str());
         println!("SCRIPTED_RESULT:{result:?}");
@@ -468,6 +476,23 @@ fn queued_worker_persists_completed_public_checkpoint() {
     let (generation, token): (i64, Vec<u8>) = db.query_row("SELECT claim_generation,claim_token FROM task_queue WHERE task_id='task'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
     let old: jarvis::storage::WorkerClaim = serde_json::from_value(json!({"task":"task","generation":generation,"token":token})).unwrap();
     drop(db);
+    let mut holding = Guard(Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
+        .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", "authorize_hold")
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+    let mut hold_out = BufReader::new(holding.0.stdout.take().unwrap());
+    let mut line = String::new();
+    loop { line.clear(); assert!(hold_out.read_line(&mut line).unwrap() > 0); if line.contains("Type approve or deny:") { break; } }
+    holding.0.stdin.as_mut().unwrap().write_all(b"approve\n").unwrap();
+    loop { line.clear(); assert!(hold_out.read_line(&mut line).unwrap() > 0); if line.contains("QUEUED_CLAIM_TRANSFERRED") { break; } }
+    let store = SqliteStore::open(&root).unwrap();
+    assert!(!store.worker_claim_matches("task", 1, "mock/item", &old).unwrap());
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let locked: i64 = db.query_row("SELECT count(*) FROM task_resource_locks WHERE task_id='task' AND resource='mock/item'", [], |r| r.get(0)).unwrap();
+    assert_eq!(locked, 1);
+    drop(db);
+    holding.0.kill().unwrap(); holding.0.wait().unwrap();
     let spawn_owner = || Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "agent::tests::scripted_boundary_child", "--nocapture"])
         .env("JARVIS_SCRIPTED_BOUNDARY_ROOT", &root).env("JARVIS_SCRIPTED_BOUNDARY_MODE", "authorize")
