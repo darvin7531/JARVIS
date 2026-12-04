@@ -70,6 +70,17 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!((state.1, state.2, state.3), (2, 1, 0));
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["observed"], "ready");
+    let value: String = db
+        .query_row(
+            "SELECT value FROM mock_state WHERE resource='mock/item'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(value, "ready");
     println!(
         "model_loop_verified={} calls={} error={}",
         output.status.success(),
@@ -173,8 +184,12 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let text = String::from_utf8(bytes).unwrap();
                 let body: Value =
                     serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-                let arguments = &body["format"]["oneOf"][0]["properties"]["request"]["properties"]["arguments"];
-                assert_eq!(arguments, &json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}));
+                let arguments =
+                    &body["format"]["oneOf"][0]["properties"]["request"]["properties"]["arguments"];
+                assert_eq!(
+                    arguments,
+                    &json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false})
+                );
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
                 if case == "disconnect" && i == 1 {
                     prompts.push(prompt);
@@ -227,7 +242,10 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
         assert_eq!(first_prompt["tools"].as_array().unwrap().len(), 1);
         assert_eq!(first_prompt["tools"][0]["name"], "read");
-        assert_eq!(first_prompt["tools"][0]["argument_schema"]["type"], "object");
+        assert_eq!(
+            first_prompt["tools"][0]["argument_schema"]["type"],
+            "object"
+        );
         assert!(first_prompt["tools"][0].get("arguments").is_none());
         assert_eq!(first_prompt["resource"], "mock/item");
         let next_prompt: Value = serde_json::from_str(&prompts[1]).unwrap();
