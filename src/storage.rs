@@ -318,6 +318,10 @@ fn budget_within_limit(db: &Connection) -> Result<bool, StorageError> {
     Ok(db.query_row("SELECT NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) OR coalesce((SELECT sum(tokens) <= (SELECT tokens FROM inference_budget_limit WHERE id=1) FROM inference_budget), 0)", [], |r| r.get(0))?)
 }
 
+fn agent_has_unresolved_execution(db: &Connection, task: &str) -> Result<bool, StorageError> {
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id WHERE e.pending=1 AND (a.task_id=?1 OR a.task_id IS NULL)) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending=1 AND id>0 AND (task_id=?1 OR task_id IS NULL))", [task], |r| r.get(0))?)
+}
+
 fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bool, StorageError> {
     if !budget_within_limit(db)? {
         return Ok(false);
@@ -2274,6 +2278,9 @@ impl SqliteStore {
         if !claim_authorized(&tx, task, revision, claim)? {
             return Err(StorageError::OperationFailed);
         }
+        if agent_has_unresolved_execution(&tx, task)? {
+            return Err(StorageError::ReconciliationRequired);
+        }
         let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = ?4 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, failed as i64, terminal as i64])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
@@ -2328,6 +2335,9 @@ impl SqliteStore {
         }
         if std::time::SystemTime::now() >= expires {
             return Err(StorageError::Expired);
+        }
+        if agent_has_unresolved_execution(&tx, task)? {
+            return Err(StorageError::ReconciliationRequired);
         }
         let changed = tx.execute("UPDATE agent_runtime SET failures = failures + ?3, pending = 0, terminal = 1 WHERE task_id = ?1 AND revision = ?2 AND pending = 1 AND terminal = 0 AND closed = 0 AND EXISTS (SELECT 1 FROM tasks WHERE id = ?1 AND version = ?2)", params![task, revision, (outcome == AgentResult::Unverified) as i64])?;
         if changed != 1 {

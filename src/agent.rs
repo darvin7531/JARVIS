@@ -2297,6 +2297,29 @@ mod tests {
             .unwrap();
         assert_eq!(runtime, (1, 0));
         drop(db);
+        if outcome_only {
+            let mut store = SqliteStore::open(&path).unwrap();
+            assert!(matches!(
+                store.finish_agent_step("task", 1, false, false),
+                Err(jarvis::storage::StorageError::ReconciliationRequired)
+            ));
+            assert!(matches!(
+                store.finish_agent_result(
+                    "task",
+                    1,
+                    true,
+                    r#"{"type":"checkpoint"}"#,
+                    &AtomicBool::new(false),
+                    expires,
+                ),
+                Err(jarvis::storage::StorageError::ReconciliationRequired)
+            ));
+            drop(store);
+            assert!(run_owner(owner_path.as_os_str(), proposal_path.as_os_str()).is_err());
+            let db = rusqlite::Connection::open(path.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT pending FROM agent_runtime WHERE task_id='task'), (SELECT pending FROM tool_executions WHERE approval_id='read'), (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap();
+            assert_eq!(state, (1, 1, 2, 2));
+        }
         std::fs::remove_dir_all(path).unwrap();
     }
 
