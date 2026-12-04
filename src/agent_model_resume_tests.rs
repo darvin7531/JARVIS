@@ -163,6 +163,8 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
     let approved = authorize.wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&approved.stdout).contains("MODEL_RESULT:Ok(())"), "owner authorization failed after completed observation: stdout={} stderr={}", String::from_utf8_lossy(&approved.stdout), String::from_utf8_lossy(&approved.stderr));
+    let prompt = String::from_utf8_lossy(&approved.stdout);
+    assert!(prompt.contains("Stop all old-version clients") && prompt.contains("independently verify cancellation and effects"), "{prompt}");
     let mut changed = config.clone();
     changed["models"][0]["name"] = json!("other-model");
     std::fs::write(root.join("config.json"), changed.to_string()).unwrap();
@@ -173,6 +175,7 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     std::fs::write(root.join("owner.json"), changed_owner.to_string()).unwrap();
     assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+    // Synthetic durable rows exercise the storage fence; they are not actual dispatches.
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     db.execute("INSERT INTO inference_budget(tokens,pending,task_id,revision) VALUES (10,0,'task',1)", []).unwrap();
     drop(db);
