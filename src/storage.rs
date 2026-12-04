@@ -343,8 +343,16 @@ fn mock_resume_snapshot(
     binding: &[u8; 32],
 ) -> Result<Option<serde_json::Value>, StorageError> {
     let raw: Option<String> = db.query_row("SELECT json_object('value',c.value,'binding',hex(c.binding),'live_token_hash',hex(c.live_token),'authorized',c.authorized,'consumed',c.consumed,'saved_budget_used',c.budget_used,'saved_budget_limit',c.budget_limit,'saved_budget_event',c.budget_event,'task_version',t.version,'steps',r.steps,'max_steps',r.max_steps,'failures',r.failures,'max_failures',r.max_failures,'pending',r.pending,'terminal',r.terminal,'closed',r.closed,'budget_used',b.used,'budget_limit',b.call_limit,'budget_event',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'),'pending_tools',(SELECT count(*) FROM tool_executions WHERE pending=1),'pending_inference',(SELECT count(*) FROM inference_budget WHERE pending=1),'inference_tokens',(SELECT coalesce(sum(tokens),0) FROM inference_budget WHERE id>0),'inference_limit',(SELECT tokens FROM inference_budget_limit WHERE id=1),'inference_audit',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='inference'),'inference_generation',(SELECT coalesce(max(id),0) FROM inference_budget WHERE id>0),'event_generation',(SELECT coalesce(max(id),0) FROM events),'execution_generation',(SELECT coalesce(max(rowid),0) FROM tool_executions)) FROM mock_observation_checkpoint c JOIN tasks t ON t.id=c.task_id JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0", params![task,revision,binding.as_slice()], |r| r.get(0)).optional()?;
-    raw.map(|s| serde_json::from_str(&s).map_err(|_| StorageError::OperationFailed))
-        .transpose()
+    let mut snapshot = raw.map(|s| serde_json::from_str::<serde_json::Value>(&s).map_err(|_| StorageError::OperationFailed)).transpose()?;
+    if let Some(snapshot) = snapshot.as_mut() {
+        use sha2::{Digest, Sha256};
+        let queue: Option<(String, i64, Option<Vec<u8>>, Option<i64>, String, bool)> = db.query_row("SELECT state, claim_generation, claim_token, deadline, resource, EXISTS(SELECT 1 FROM task_resource_locks l WHERE l.task_id=q.task_id AND l.resource=q.resource) FROM task_queue q WHERE task_id=?1", [task], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
+        snapshot["queue"] = match queue {
+            Some((state, generation, token, deadline, resource, locked)) => serde_json::json!({"state":state,"generation":generation,"token_hash":token.map(|t| format!("{:x}", Sha256::digest(t))),"deadline":deadline,"resource":resource,"locked":locked}),
+            None => serde_json::Value::Null,
+        };
+    }
+    Ok(snapshot)
 }
 
 fn mock_class(class: crate::tool_policy::DataClass) -> &'static str {
@@ -2201,7 +2209,10 @@ impl SqliteStore {
         std::fs::File::open("/dev/urandom")
             .and_then(|mut f| f.read_exact(&mut token))
             .map_err(|_| StorageError::OperationFailed)?;
-        let token_hash = Sha256::digest(&token);
+        let mut token_hash = Sha256::digest(&token).to_vec();
+        if let Some(claim) = claim {
+            token_hash.extend_from_slice(&Sha256::digest(&claim.token));
+        }
 
         let changed = tx.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value,live_token) SELECT ?1,?2,?3,?4,?8 WHERE EXISTS(SELECT 1 FROM agent_runtime r JOIN tasks t ON t.id=r.task_id AND t.version=r.revision JOIN tool_approvals a ON a.task_id=r.task_id AND a.revision=r.revision JOIN tool_executions e ON e.approval_id=a.id JOIN mock_state m ON m.resource=?7 AND m.data_class='public' AND m.value=?4 WHERE r.task_id=?1 AND r.revision=?2 AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND a.id=?5 AND a.request=?6 AND a.consumed=1 AND e.pending=0) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task, revision, binding.as_slice(), value, approval, canonical, request.resource, token_hash.as_slice()])?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
@@ -2261,6 +2272,35 @@ impl SqliteStore {
         Ok(changed == 1)
     }
 
+    /// Offline owner reconciliation: caller must stop and reconcile every old process.
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_queued_mock_resume(
+        &mut self, task: &str, revision: i64, resource: &str, binding: &[u8; 32],
+        inference_bound: bool, expected: &serde_json::Value,
+        cancelled: &std::sync::atomic::AtomicBool, expires: std::time::SystemTime,
+    ) -> Result<Option<WorkerClaim>, StorageError> {
+        use sha2::{Digest, Sha256};
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) || std::time::SystemTime::now() >= expires
+            || mock_resume_snapshot(&tx, task, revision, &binding)?.as_ref() != Some(expected) {
+            return Ok(None);
+        }
+        let old: Option<(i64, Vec<u8>, Vec<u8>)> = tx.query_row("SELECT q.claim_generation,q.claim_token,c.live_token FROM task_queue q JOIN task_resource_locks l ON l.task_id=q.task_id AND l.resource=q.resource JOIN mock_observation_checkpoint c ON c.task_id=q.task_id AND c.revision=q.revision JOIN agent_runtime r ON r.task_id=q.task_id AND r.revision=q.revision JOIN tasks t ON t.id=q.task_id AND t.version=q.revision JOIN tool_budget b ON b.id=1 WHERE q.task_id=?1 AND q.revision=?2 AND q.resource=?3 AND q.state='running' AND q.claim_token IS NOT NULL AND (q.deadline IS NULL OR q.deadline>CAST(strftime('%s','now') AS INTEGER)) AND c.binding=?4 AND c.consumed=0 AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND b.used<b.call_limit AND NOT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?1) AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1)", params![task,revision,resource,binding.as_slice()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let Some((generation, old_token, saved)) = old else { return Ok(None); };
+        if saved.len() != 64 || saved[32..] != Sha256::digest(&old_token)[..] { return Ok(None); }
+        let changed = tx.execute("UPDATE task_queue SET claim_generation=claim_generation+1, claim_token=randomblob(32) WHERE task_id=?1 AND state='running' AND claim_generation=?2 AND claim_token=?3", params![task,generation,old_token])?;
+        if changed != 1 { return Ok(None); }
+        let (generation, token): (i64, Vec<u8>) = tx.query_row("SELECT claim_generation,claim_token FROM task_queue WHERE task_id=?1", [task], |r| Ok((r.get(0)?,r.get(1)?)))?;
+        let mut provenance = saved[..32].to_vec();
+        provenance.extend_from_slice(&Sha256::digest(&token));
+        tx.execute("UPDATE mock_observation_checkpoint SET live_token=?3, authorized=1, budget_used=(SELECT used FROM tool_budget WHERE id=1), budget_limit=(SELECT call_limit FROM tool_budget WHERE id=1), budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool') WHERE task_id=?1 AND revision=?2 AND consumed=0", params![task,revision,provenance])?;
+        tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1, '{\"type\":\"offline_queued_checkpoint_resume_authorized\"}', ?2, strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task,revision])?;
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) || std::time::SystemTime::now() >= expires { return Ok(None); }
+        tx.commit()?;
+        Ok(Some(WorkerClaim { task: task.to_owned(), generation, token }))
+    }
+
     /// Atomically take the checkpoint: the winner alone may advance; crashes thereafter quarantine.
     #[allow(clippy::too_many_arguments)]
     pub fn take_mock_checkpoint(
@@ -2299,7 +2339,15 @@ impl SqliteStore {
         }
         let binding = effective_mock_binding(&tx, binding, inference_bound)?;
         use sha2::{Digest, Sha256};
-        let token_hash = live_token.map(|token| Sha256::digest(token).to_vec());
+        let token_hash = live_token.map(|token| {
+            let mut hash = Sha256::digest(token).to_vec();
+            if let Some(claim) = claim { hash.extend_from_slice(&Sha256::digest(&claim.token)); }
+            hash
+        });
+        if let Some(claim) = claim {
+            let saved: Option<Vec<u8>> = tx.query_row("SELECT live_token FROM mock_observation_checkpoint WHERE task_id=?1 AND revision=?2", params![task,revision], |r| r.get(0)).optional()?.flatten();
+            if !saved.as_ref().is_some_and(|s| s.len()==64 && s[32..]==Sha256::digest(&claim.token)[..]) { return Ok(None); }
+        }
         let value: Option<String> = tx.query_row("SELECT c.value FROM mock_observation_checkpoint c JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tasks t ON t.id=c.task_id AND t.version=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0 AND ((?4 IS NOT NULL AND c.authorized=0 AND c.live_token=?4) OR (?4 IS NULL AND c.authorized=1 AND c.budget_used=b.used AND c.budget_limit=b.call_limit AND c.budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'))) AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) AND b.used<b.call_limit", params![task, revision, binding.as_slice(), token_hash], |r| r.get(0)).optional()?;
         if value.is_some() {
             tx.execute("UPDATE mock_observation_checkpoint SET consumed=1, authorized=0, live_token=NULL, value='' WHERE task_id=?1 AND revision=?2 AND binding=?3 AND consumed=0", params![task, revision, binding.as_slice()])?;

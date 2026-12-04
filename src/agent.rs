@@ -1368,9 +1368,21 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
         .inspect_mock_resume(&owner.task, owner.revision, &binding, model)
         .map_err(|_| "agent_storage")?
         .ok_or("agent_steps")?;
-    let details = serde_json::json!({"operation":"authorize_checkpoint_resume","owner":owner,"input":input,"checkpoint":snapshot,"warning":"Stop all old-version clients; inspect the checkpoint and independently verify cancellation and effects before approving. This authorizes one continuation."});
+    let details = serde_json::json!({"operation":"authorize_checkpoint_resume","owner":owner,"input":input,"checkpoint":snapshot,"warning":"OFFLINE PREREQUISITE: stop ALL old workers, daemons and provider/executor processes and independently reconcile their outcomes before approving. Claim replacement cannot stop an already dispatched operation or provide OS fencing or exactly-once execution. This authorizes one continuation."});
     if !owner_decision(&details, expires, &cancelled)? {
         return Err("agent_denied");
+    }
+    if !snapshot["queue"].is_null() {
+        let claim = store.authorize_queued_mock_resume(&owner.task, owner.revision, &owner.resource, &binding, model, &snapshot, &cancelled, expires)
+            .map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
+        drop(store);
+        return if model {
+            let config: crate::chat::Config = serde_json::from_value(input).map_err(|_| "agent_input")?;
+            observe_inner(&owner, Some(&config), None, expires, &cancelled, Some(&claim))
+        } else {
+            let script: Vec<serde_json::Value> = serde_json::from_value(input).map_err(|_| "agent_input")?;
+            observe_inner(&owner, None, Some(&script), expires, &cancelled, Some(&claim))
+        };
     }
     if !store
         .authorize_mock_resume(
@@ -1469,7 +1481,7 @@ fn observe_inner(
     let resumed_value = if !admitted {
         match binding.as_ref() {
             Some(binding) => store
-                .take_mock_checkpoint(
+                .take_mock_checkpoint_with_claim(
                     &owner.task,
                     owner.revision,
                     binding,
@@ -1477,6 +1489,7 @@ fn observe_inner(
                     None,
                     cancelled,
                     expires,
+                    claim,
                 )
                 .map_err(|_| "agent_storage")?,
             None => None,
