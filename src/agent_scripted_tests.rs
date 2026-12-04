@@ -452,6 +452,18 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     loop { line.clear(); assert!(output.read_line(&mut line).unwrap() > 0); if line.contains("SCRIPTED_READ_COMPLETE") { break; } }
     let denied = spawn("restart").wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let mut stale_prompt = spawn("authorize");
+    let mut prompt = BufReader::new(stale_prompt.stdout.take().unwrap());
+    loop { line.clear(); assert!(prompt.read_line(&mut line).unwrap() > 0); if line.contains("Type approve or deny:") { break; } }
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.update_budget("tool", 2, 3).unwrap();
+    drop(store);
+    stale_prompt.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let mut result = String::new();
+    std::io::Read::read_to_string(&mut prompt, &mut result).unwrap();
+    stale_prompt.wait().unwrap();
+    assert!(result.contains("SCRIPTED_RESULT:Err(\"agent_steps\")"), "{result}");
+    SqliteStore::open(&root).unwrap().update_budget("tool", 3, 2).unwrap();
     let mut authorize = spawn("authorize");
     authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
     let authorized = authorize.wait_with_output().unwrap();
@@ -532,5 +544,14 @@ fn cancelled_checkpoint_never_resumes_after_crash() {
     let state: (i64, i64, i64, i64) = db.query_row("SELECT (SELECT used FROM tool_budget), (SELECT count(*) FROM tool_executions WHERE approval_id='first'), (SELECT count(*) FROM tool_executions WHERE approval_id='verify'), (SELECT terminal FROM agent_runtime WHERE task_id='task')", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).unwrap();
     assert_eq!(state, (1,1,0,0));
     drop(db);
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.reconcile_agent_runtime("task", 1, jarvis::storage::ReconciliationOutcome::Failed, "owner evidence").unwrap();
+    store.update_task(&Task { id: "task".into(), version: 2, title: "next".into() }, "next").unwrap();
+    store.update_budget("tool", 2, 4).unwrap();
+    for id in ["second-first", "second-verify"] { store.issue_tool_approval(id, "task", 2, &request, expiry).unwrap(); }
+    drop(store);
+    std::fs::write(root.join("owner.json"), json!({"store":root,"task":"task","revision":2,"approval":"second-first","read_approval":"second-verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Report the value.","max_steps":2}).to_string()).unwrap();
+    let next = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&next.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&next.stdout));
     std::fs::remove_dir_all(root).unwrap();
 }
