@@ -272,7 +272,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             });
             owner["inert_text"] = json!("repeat");
         }
-        let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":10000,"max_input_tokens":4096}});
+        let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("config.json"), config.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
