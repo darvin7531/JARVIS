@@ -1050,8 +1050,15 @@ fn run_owner_inner(
             DataClass::Public => "public",
             DataClass::Sensitive => "sensitive",
         };
-        let verified = matches!(state, Ok((ref value, Some(ref stored_class))) if value == &owner.expected && stored_class == class)
-            && matches!(outcome, Ok(ref value) if value == &owner.expected);
+        let verified = if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
+            || std::env::var_os("JARVIS_EXECUTOR_UID").is_some()
+        {
+            matches!(outcome, Ok(ref value) if value == &owner.expected
+                && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, value))
+        } else {
+            matches!(state, Ok((ref value, Some(ref stored_class))) if value == &owner.expected && stored_class == class)
+                && matches!(outcome, Ok(ref value) if value == &owner.expected)
+        };
         #[cfg(test)]
         OWNER_AFTER_VERIFY.with(|hook| {
             if let Some(sender) = hook.borrow().as_ref() {
@@ -1614,7 +1621,8 @@ fn observe_inner(
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
-    let verified = read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str());
+    let verified = read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
+        && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value);
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {

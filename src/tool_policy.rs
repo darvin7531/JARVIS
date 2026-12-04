@@ -262,6 +262,15 @@ impl Broker {
             return Err(BrokerError::Cancelled);
         }
         let tool = validate_request(&self.contract, request)?;
+        // This mode is deliberately read-only. Never fall back to the in-process
+        // mock if isolation was requested but provisioning or transport fails.
+        let executor_socket = std::env::var_os("JARVIS_EXECUTOR_SOCKET");
+        let executor_uid = std::env::var_os("JARVIS_EXECUTOR_UID");
+        if executor_socket.is_some() != executor_uid.is_some()
+            || (executor_socket.is_some() && !matches!(tool, RegisteredTool::Read { .. }))
+        {
+            return Err(BrokerError::Denied);
+        }
         let contract = &self.contract;
         let (store, id, task, revision) = self.approval.as_mut().ok_or(BrokerError::Denied)?;
         let mut execution_id = id.clone();
@@ -312,9 +321,28 @@ impl Broker {
         self.executions += 1;
         let result = match tool {
             RegisteredTool::Inert { text } => Some(text),
-            RegisteredTool::Read { .. } => store
-                .mock_read(&request.resource, request.data_class)
-                .map_err(|_| BrokerError::OutcomeUncertain)?,
+            RegisteredTool::Read { .. } => {
+                if let Some(path) = executor_socket.as_deref() {
+                    isolated_read(
+                        path,
+                        executor_uid.as_deref().ok_or(BrokerError::Denied)?,
+                        request,
+                        || {
+                            store.tool_approval_is_fresh(id).unwrap_or(false)
+                                && store
+                                    .dispatch_claim_authorized(task, *revision, self.claim.as_ref())
+                                    .unwrap_or(false)
+                                && SystemTime::now() < contract.expires_at
+                                && !cancelled.load(Ordering::Relaxed)
+                        },
+                    )
+                    .map_err(|_| BrokerError::OutcomeUncertain)?
+                } else {
+                    store
+                        .mock_read(&request.resource, request.data_class)
+                        .map_err(|_| BrokerError::OutcomeUncertain)?
+                }
+            }
             RegisteredTool::Write { text } => {
                 store
                     .mock_write(&request.resource, &text, request.data_class)
@@ -331,6 +359,191 @@ impl Broker {
     }
 }
 
+/// Verify the one synthetic external fixture independently of the executor.
+/// The trusted provisioner maps mock/item to a root-owned immutable file.
+pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str) -> bool {
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::path::{Component, PathBuf};
+
+    if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()
+        && std::env::var_os("JARVIS_EXECUTOR_UID").is_none()
+    {
+        return true;
+    }
+    if resource != "mock/item" || class != DataClass::Public {
+        return false;
+    }
+    let Some(path) = std::env::var_os("JARVIS_VERIFIER_FILE") else {
+        return false;
+    };
+    let path = std::path::Path::new(&path);
+    if !path.is_absolute() {
+        return false;
+    }
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::RootDir | Component::Normal(_) => current.push(component.as_os_str()),
+            _ => return false,
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&current) else {
+            return false;
+        };
+        let uid = unsafe { libc::geteuid() };
+        if meta.file_type().is_symlink() || (meta.uid() != 0 && meta.uid() != uid) {
+            return false;
+        }
+        if current != path
+            && (!meta.is_dir() || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0))
+        {
+            return false;
+        }
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o222 != 0 || meta.len() > 4096 {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes).is_ok()
+        && bytes.len() <= 4096
+        && bytes == observed.as_bytes()
+}
+
+// Linux peer credentials authenticate the dedicated executor account, not its
+// output. The caller treats all returned content as untrusted observation data.
+fn connect_executor(path: &std::ffi::OsStr) -> Result<std::os::unix::net::UnixStream, ()> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::{ffi::OsStrExt, net::UnixStream};
+    let bytes = path.as_bytes();
+    let mut address: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= address.sun_path.len() || bytes.contains(&0) {
+        return Err(());
+    }
+    address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, src) in address.sun_path.iter_mut().zip(bytes) {
+        *dst = *src as libc::c_char;
+    }
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_UNIX,
+            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
+            0,
+        )
+    };
+    if fd < 0 {
+        return Err(());
+    }
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    let len = (std::mem::size_of::<libc::sa_family_t>() + bytes.len() + 1) as libc::socklen_t;
+    if unsafe { libc::connect(fd, &address as *const _ as *const libc::sockaddr, len) } != 0 {
+        let error = std::io::Error::last_os_error().raw_os_error();
+        if error != Some(libc::EINPROGRESS) {
+            return Err(());
+        }
+        let mut poll = libc::pollfd {
+            fd: stream.as_raw_fd(),
+            events: libc::POLLOUT,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, 1000) } != 1 {
+            return Err(());
+        }
+        let mut error: libc::c_int = 0;
+        let mut len = std::mem::size_of_val(&error) as libc::socklen_t;
+        if unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_ERROR,
+                &mut error as *mut _ as *mut _,
+                &mut len,
+            )
+        } != 0
+            || error != 0
+        {
+            return Err(());
+        }
+    }
+    stream.set_nonblocking(false).map_err(|_| ())?;
+    Ok(stream)
+}
+
+fn isolated_read(
+    path: &std::ffi::OsStr,
+    executor_uid: &std::ffi::OsStr,
+    request: &ToolRequest,
+    fresh: impl FnOnce() -> bool,
+) -> Result<Option<String>, ()> {
+    use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
+    use std::time::{Duration, Instant};
+
+    let uid: libc::uid_t = executor_uid.to_str().ok_or(())?.parse().map_err(|_| ())?;
+    if uid == 0 || uid == unsafe { libc::geteuid() } {
+        return Err(());
+    }
+    let mut socket = connect_executor(path)?;
+    let mut peer: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    if unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            &mut peer as *mut _ as *mut _,
+            &mut len,
+        )
+    } != 0
+        || len as usize != std::mem::size_of::<libc::ucred>()
+        || peer.uid != uid
+    {
+        return Err(());
+    }
+    socket
+        .set_read_timeout(Some(Duration::from_secs(1)))
+        .map_err(|_| ())?;
+    socket
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .map_err(|_| ())?;
+    let payload = serde_json::to_vec(request).map_err(|_| ())?;
+    #[cfg(test)]
+    tests::pause_after_executor_connect();
+    if !fresh() {
+        return Err(());
+    }
+    socket.write_all(&payload).map_err(|_| ())?;
+    socket.shutdown(std::net::Shutdown::Write).map_err(|_| ())?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut response = Vec::new();
+    loop {
+        let remaining = deadline.checked_duration_since(Instant::now()).ok_or(())?;
+        if remaining.is_zero() {
+            return Err(());
+        }
+        socket.set_read_timeout(Some(remaining)).map_err(|_| ())?;
+        let mut buf = [0; 1024];
+        let n = socket.read(&mut buf).map_err(|_| ())?;
+        if n == 0 {
+            break;
+        }
+        response.extend_from_slice(&buf[..n]);
+        if response.len() > 4096 {
+            return Err(());
+        }
+    }
+    serde_json::from_slice(&response).map_err(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +555,7 @@ mod tests {
 
     thread_local! {
         static AFTER_INTENT: std::cell::RefCell<Option<std::sync::Arc<std::sync::Barrier>>> = const { std::cell::RefCell::new(None) };
+        static AFTER_EXECUTOR_CONNECT: std::cell::RefCell<Option<(std::sync::mpsc::SyncSender<()>, std::sync::mpsc::Receiver<()>)>> = const { std::cell::RefCell::new(None) };
     }
 
     pub(super) fn pause_after_intent() {
@@ -351,6 +565,141 @@ mod tests {
                 barrier.wait();
             }
         });
+    }
+
+    pub(super) fn pause_after_executor_connect() {
+        AFTER_EXECUTOR_CONNECT.with(|hook| {
+            if let Some((ready, resume)) = hook.borrow().as_ref() {
+                ready.send(()).unwrap();
+                resume.recv_timeout(Duration::from_secs(15)).unwrap();
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires provisioned disposable separate-UID executor"]
+    fn isolated_cancel_or_expiry_after_connect_never_dispatches() {
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        };
+        for cancel in [true, false] {
+            let root = std::env::temp_dir().join(format!(
+                "jarvis-connect-fresh-{}-{cancel}",
+                std::process::id()
+            ));
+            let mut store = SqliteStore::create(&root).unwrap();
+            store
+                .create_task(
+                    &Task {
+                        id: "task".into(),
+                        version: 1,
+                        title: "fixture".into(),
+                    },
+                    "created",
+                    &[],
+                )
+                .unwrap();
+            store.initialize_tool_budget(1).unwrap();
+            let resource = format!("mock/fresh-{cancel}");
+            let request = ToolRequest {
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                data_class: DataClass::Public,
+                arguments: serde_json::json!({"text":""}),
+            };
+            let expiry = SystemTime::now() + Duration::from_secs(8);
+            store
+                .issue_tool_approval("one", "task", 1, &request, expiry)
+                .unwrap();
+            let contract = TaskContract {
+                scopes: vec![Scope::Read],
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                denied_resources: vec![],
+                data_class: DataClass::Public,
+                permitted_text: "".into(),
+                expires_at: expiry,
+            };
+            let (ready_tx, ready_rx) = mpsc::sync_channel(0);
+            let (resume_tx, resume_rx) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let worker_cancelled = cancelled.clone();
+            let worker = std::thread::spawn(move || {
+                AFTER_EXECUTOR_CONNECT.with(|h| *h.borrow_mut() = Some((ready_tx, resume_rx)));
+                let mut broker =
+                    Broker::with_approval(contract, store, "one".into(), "task".into(), 1);
+                broker.call_cancellable(&request, &worker_cancelled)
+            });
+            ready_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("broker did not connect");
+            if cancel {
+                cancelled.store(true, Ordering::SeqCst);
+            } else {
+                std::thread::sleep(
+                    expiry.duration_since(SystemTime::now()).unwrap_or_default()
+                        + Duration::from_millis(100),
+                );
+            }
+            resume_tx.send(()).unwrap();
+            assert_eq!(worker.join().unwrap(), Err(BrokerError::OutcomeUncertain));
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let state: (i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT pending FROM tool_executions WHERE approval_id='one')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+            assert_eq!(state, (1, 1));
+            drop(db);
+            let request = ToolRequest {
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                data_class: DataClass::Public,
+                arguments: serde_json::json!({"text":""}),
+            };
+            let contract = TaskContract {
+                scopes: vec![Scope::Read],
+                tool: "read".into(),
+                action: "read".into(),
+                resource: resource.clone(),
+                denied_resources: vec![],
+                data_class: DataClass::Public,
+                permitted_text: "".into(),
+                expires_at: SystemTime::now() + Duration::from_secs(60),
+            };
+            let mut reopened = Broker::with_approval(
+                contract,
+                SqliteStore::open(&root).unwrap(),
+                "one".into(),
+                "task".into(),
+                1,
+            );
+            assert!(matches!(
+                reopened.call(&request),
+                Err(BrokerError::ReconciliationRequired | BrokerError::Denied)
+            ));
+            drop(reopened);
+            // Synchronize with the single-threaded fixture after the tested connection.
+            let mut probe = std::os::unix::net::UnixStream::connect(
+                std::env::var_os("JARVIS_EXECUTOR_SOCKET").unwrap(),
+            )
+            .unwrap();
+            probe
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            probe.write_all(b"{\"probe\":\"sync\"}").unwrap();
+            probe.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut ignored = Vec::new();
+            probe.read_to_end(&mut ignored).unwrap();
+            let log =
+                std::fs::read_to_string(std::env::var_os("JARVIS_EXECUTOR_REQUEST_LOG").unwrap())
+                    .unwrap();
+            assert!(
+                log.contains("sync"),
+                "fixture did not process synchronization probe"
+            );
+            assert!(!log.contains(&resource), "stale request reached executor");
+        }
     }
 
     #[test]
