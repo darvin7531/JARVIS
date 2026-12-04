@@ -1,6 +1,6 @@
 use crate::provider::{Ollama, Request};
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, RouteError, Tier};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use std::{
     ffi::OsString,
@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     models: Vec<Model>,
@@ -22,14 +22,14 @@ pub struct Config {
     limits: Limits,
     budget: Option<Budget>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Budget {
     workspace: std::path::PathBuf,
     limit_tokens: u64,
     max_input_tokens: u32,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct Limits {
     max_tokens: u32,
@@ -45,7 +45,7 @@ impl Default for Limits {
         }
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Model {
     name: String,

@@ -1299,15 +1299,37 @@ fn mock_checkpoint_binding(
     Ok(hash.finalize().into())
 }
 
+fn model_checkpoint_binding(
+    owner: &Owner,
+    config: &crate::chat::Config,
+) -> Result<[u8; 32], &'static str> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"jarvis model observation checkpoint v1\0");
+    hash.update(owner_binding(owner)?);
+    hash.update(serde_json::to_vec(config).map_err(|_| "agent_input")?);
+    Ok(hash.finalize().into())
+}
+
 pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(), &'static str> {
     let owner: Owner =
         serde_json::from_str(&bounded_file(owner_file)?).map_err(|_| "agent_input")?;
-    let script: Vec<serde_json::Value> =
-        serde_json::from_str(&bounded_file(response_file)?).map_err(|_| "agent_input")?;
-    if owner.mode != Mode::Observe
-        || owner.data_class != DataClass::Public
+    let model = owner.mode == Mode::ModelObserve;
+    let (binding, input) = if model {
+        let config = crate::chat::agent_config(response_file)?;
+        (model_checkpoint_binding(&owner, &config)?, serde_json::to_value(config).map_err(|_| "agent_input")?)
+    } else {
+        let script: Vec<serde_json::Value> =
+            serde_json::from_str(&bounded_file(response_file)?).map_err(|_| "agent_input")?;
+        if owner.mode != Mode::Observe || !validate_mock_script(&owner, &script) {
+            return Err("agent_input");
+        }
+        (mock_checkpoint_binding(&owner, &script)?, serde_json::json!(script))
+    };
+    if owner.data_class != DataClass::Public
         || owner.diagnostic_grant.is_some()
-        || !validate_mock_script(&owner, &script)
+        || !jarvis::storage::flat_mock(&owner.resource)
+        || !valid_observe_approvals(&owner)
         || std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
         || std::env::var_os("JARVIS_EXECUTOR_UID").is_some()
     {
@@ -1321,13 +1343,12 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
         .map_err(|_| "agent_signal")?;
     signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
         .map_err(|_| "agent_signal")?;
-    let binding = mock_checkpoint_binding(&owner, &script)?;
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     let snapshot = store
-        .inspect_mock_resume(&owner.task, owner.revision, &binding)
+        .inspect_mock_resume(&owner.task, owner.revision, &binding, model)
         .map_err(|_| "agent_storage")?
         .ok_or("agent_steps")?;
-    let details = serde_json::json!({"operation":"authorize_checkpoint_resume","owner":owner,"script":script,"checkpoint":snapshot,"warning":"Stop all old-version clients; inspect the checkpoint and independently verify cancellation and effects before approving. This authorizes one continuation."});
+    let details = serde_json::json!({"operation":"authorize_checkpoint_resume","owner":owner,"input":input,"checkpoint":snapshot,"warning":"Stop all old-version clients; inspect the checkpoint and independently verify cancellation and effects before approving. This authorizes one continuation."});
     if !owner_decision(&details, expires, &cancelled)? {
         return Err("agent_denied");
     }
@@ -1336,6 +1357,7 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
             &owner.task,
             owner.revision,
             &binding,
+            model,
             &snapshot,
             &cancelled,
             expires,
@@ -1383,20 +1405,21 @@ fn observe_inner(
         return Err("agent_input");
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-    // ponytail: resume only public, unqueued, in-process scripted mock reads;
-    // add worker and external-executor checkpoint provenance before expanding scope.
-    let binding = if script.is_some()
-        && claim.is_none()
-        && owner.mode == Mode::Observe
+    // ponytail: checkpoints remain public, unqueued mock reads; queued recovery
+    // needs claim provenance and a fenced ownership transfer before admission.
+    let model = owner.mode == Mode::ModelObserve;
+    let binding = if claim.is_none()
+        && (script.is_some() && owner.mode == Mode::Observe || model && config.is_some())
         && owner.data_class == DataClass::Public
         && owner.diagnostic_grant.is_none()
         && std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()
         && std::env::var_os("JARVIS_EXECUTOR_UID").is_none()
     {
-        Some(mock_checkpoint_binding(
-            owner,
-            script.ok_or("agent_input")?,
-        )?)
+        Some(if model {
+            model_checkpoint_binding(owner, config.ok_or("agent_input")?)?
+        } else {
+            mock_checkpoint_binding(owner, script.ok_or("agent_input")?)?
+        })
     } else {
         None
     };
@@ -1431,6 +1454,7 @@ fn observe_inner(
                     &owner.task,
                     owner.revision,
                     binding,
+                    model,
                     None,
                     cancelled,
                     expires,
@@ -1597,7 +1621,15 @@ fn observe_inner(
         agent_tool_result(broker.execute_cancellable(request, cancelled))
             .map(Option::unwrap_or_default)
     };
-    let proposed = if owner.mode == Mode::ModelObserve {
+    let proposed = if model && resumed_value.is_some() {
+        ToolRequest {
+            tool: "read".into(),
+            action: "read".into(),
+            resource: owner.resource.clone(),
+            data_class: owner.data_class,
+            arguments: serde_json::json!({"text":""}),
+        }
+    } else if owner.mode == Mode::ModelObserve {
         match model_decision(&[], &[])? {
             MockResult::Tool { request } => request,
             MockResult::Claim { .. } => return Err("agent_inference"),
@@ -1625,17 +1657,19 @@ fn observe_inner(
     } else {
         read(&owner.approval, &proposed)?.ok_or("agent_verify")?
     };
-    #[cfg(test)]
-    OBSERVE_AFTER_FIRST_READ.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook(cancelled);
-        }
-    });
+    if !model {
+        #[cfg(test)]
+        OBSERVE_AFTER_FIRST_READ.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook(cancelled);
+            }
+        });
+    }
     if value.len() > 16 * 1024 {
         return Err("agent_input");
     }
     if admitted {
-        if let Some(binding) = binding.as_ref() {
+        if let Some(binding) = binding.as_ref().filter(|_| !model || proposed == request) {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
             if let Some(token) = store
                 .save_mock_checkpoint(
@@ -1645,11 +1679,20 @@ fn observe_inner(
                     &proposed,
                     binding,
                     &value,
+                    model,
                     cancelled,
                     expires,
                 )
                 .map_err(|_| "agent_storage")?
             {
+                if model {
+                    #[cfg(test)]
+                    OBSERVE_AFTER_FIRST_READ.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().take() {
+                            hook(cancelled);
+                        }
+                    });
+                }
                 #[cfg(test)]
                 OBSERVE_AFTER_SAFE_CHECKPOINT.with(|hook| {
                     if let Some(hook) = hook.borrow_mut().take() {
@@ -1661,6 +1704,7 @@ fn observe_inner(
                         &owner.task,
                         owner.revision,
                         binding,
+                        model,
                         Some(&token),
                         cancelled,
                         expires,

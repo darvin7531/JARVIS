@@ -150,6 +150,7 @@ fn actual_cli_confirms_snapshot_and_consumes_authority_once() {
             &request,
             &binding,
             "original",
+            false,
             &AtomicBool::new(false),
             expiry
         )

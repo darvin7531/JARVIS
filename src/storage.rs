@@ -319,6 +319,23 @@ fn claim_authorized(
 }
 
 // ponytail: unrelated event activity invalidates a prompt; use per-resource generations if contention matters.
+fn effective_mock_binding(
+    db: &Connection,
+    binding: &[u8; 32],
+    inference_bound: bool,
+) -> Result<[u8; 32], StorageError> {
+    if !inference_bound {
+        return Ok(*binding);
+    }
+    use sha2::{Digest, Sha256};
+    let state: String = db.query_row("SELECT json_object('limit',(SELECT tokens FROM inference_budget_limit WHERE id=1),'rows',(SELECT json_group_array(json_object('id',id,'tokens',tokens,'pending',pending,'task',task_id,'revision',revision)) FROM (SELECT id,tokens,pending,task_id,revision FROM inference_budget ORDER BY id)),'audit',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='inference'))", [], |r| r.get(0))?;
+    let mut hash = Sha256::new();
+    hash.update(b"jarvis model checkpoint inference state v1\0");
+    hash.update(binding);
+    hash.update(state.as_bytes());
+    Ok(hash.finalize().into())
+}
+
 fn mock_resume_snapshot(
     db: &Connection,
     task: &str,
@@ -2137,6 +2154,7 @@ impl SqliteStore {
         request: &crate::tool_policy::ToolRequest,
         binding: &[u8; 32],
         value: &str,
+        inference_bound: bool,
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
     ) -> Result<Option<Vec<u8>>, StorageError> {
@@ -2159,6 +2177,7 @@ impl SqliteStore {
         {
             return Ok(None);
         }
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
         use sha2::{Digest, Sha256};
         use std::io::Read;
         let mut token = vec![0u8; 32];
@@ -2183,8 +2202,10 @@ impl SqliteStore {
         task: &str,
         revision: i64,
         binding: &[u8; 32],
+        inference_bound: bool,
     ) -> Result<Option<serde_json::Value>, StorageError> {
-        mock_resume_snapshot(&self.db, task, revision, binding)
+        let binding = effective_mock_binding(&self.db, binding, inference_bound)?;
+        mock_resume_snapshot(&self.db, task, revision, &binding)
     }
 
     /// Confirm recovery only against the exact saved contract and current budget.
@@ -2193,6 +2214,7 @@ impl SqliteStore {
         task: &str,
         revision: i64,
         binding: &[u8; 32],
+        inference_bound: bool,
         expected: &serde_json::Value,
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
@@ -2200,10 +2222,11 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed)
             || std::time::SystemTime::now() >= expires
             || !claim_authorized(&tx, task, revision, None)?
-            || mock_resume_snapshot(&tx, task, revision, binding)?.as_ref() != Some(expected)
+            || mock_resume_snapshot(&tx, task, revision, &binding)?.as_ref() != Some(expected)
         {
             return Ok(false);
         }
@@ -2226,6 +2249,7 @@ impl SqliteStore {
         task: &str,
         revision: i64,
         binding: &[u8; 32],
+        inference_bound: bool,
         live_token: Option<&[u8]>,
         cancelled: &std::sync::atomic::AtomicBool,
         expires: std::time::SystemTime,
@@ -2239,6 +2263,7 @@ impl SqliteStore {
         {
             return Ok(None);
         }
+        let binding = effective_mock_binding(&tx, binding, inference_bound)?;
         use sha2::{Digest, Sha256};
         let token_hash = live_token.map(|token| Sha256::digest(token).to_vec());
         let value: Option<String> = tx.query_row("SELECT c.value FROM mock_observation_checkpoint c JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tasks t ON t.id=c.task_id AND t.version=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0 AND ((?4 IS NOT NULL AND c.authorized=0 AND c.live_token=?4) OR (?4 IS NULL AND c.authorized=1 AND c.budget_used=b.used AND c.budget_limit=b.call_limit AND c.budget_event=(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'))) AND r.steps=1 AND r.pending=1 AND r.terminal=0 AND r.closed=0 AND r.steps<r.max_steps AND r.failures<r.max_failures AND NOT EXISTS(SELECT 1 FROM tool_executions WHERE pending=1) AND NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) AND b.used<b.call_limit", params![task, revision, binding.as_slice(), token_hash], |r| r.get(0)).optional()?;
