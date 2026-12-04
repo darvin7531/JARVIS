@@ -119,6 +119,78 @@ struct ApprovalInput {
     request: ToolRequest,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantInput {
+    store: PathBuf,
+    task: String,
+    revision: i64,
+    grant: String,
+    expires_unix: u64,
+    max_calls: u32,
+    request: ToolRequest,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeGrantInput {
+    store: PathBuf,
+    task: String,
+    revision: i64,
+    grant: String,
+}
+
+pub fn revoke_grant(path: &OsStr) -> Result<(), &'static str> {
+    let input: RevokeGrantInput =
+        serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    let deadline = SystemTime::now()
+        .checked_add(Duration::from_secs(300))
+        .ok_or("agent_input")?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    let details = serde_json::json!({"operation":"revoke_grant","store":input.store,"task":input.task,"revision":input.revision,"grant":input.grant,"warning":"Already admitted calls may still dispatch; no charges or intents are refunded."});
+    if !owner_decision(&details, deadline, &cancelled)? {
+        return Err("agent_denied");
+    }
+    SqliteStore::open(&input.store)
+        .map_err(|_| "agent_storage")?
+        .revoke_diagnostic_grant(&input.grant, &input.task, input.revision, &cancelled)
+        .map_err(|_| "agent_storage")
+}
+
+pub fn grant(path: &OsStr) -> Result<(), &'static str> {
+    let input: GrantInput =
+        serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
+    let expires = UNIX_EPOCH
+        .checked_add(Duration::from_secs(input.expires_unix))
+        .filter(|expiry| *expiry > SystemTime::now())
+        .ok_or("agent_input")?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&cancelled))
+        .map_err(|_| "agent_signal")?;
+    let details = serde_json::json!({"store":input.store,"task":input.task,"revision":input.revision,"grant":input.grant,"expires_unix":input.expires_unix,"max_calls":input.max_calls,"request":input.request});
+    if !owner_decision(&details, expires, &cancelled)? {
+        return Err("agent_denied");
+    }
+    SqliteStore::open(&input.store)
+        .map_err(|_| "agent_storage")?
+        .issue_diagnostic_grant(
+            &input.grant,
+            &input.task,
+            input.revision,
+            &input.request,
+            expires,
+            input.max_calls,
+            &cancelled,
+        )
+        .map_err(|_| "agent_storage")
+}
+
 pub fn approve(path: &OsStr) -> Result<(), &'static str> {
     let input: ApprovalInput =
         serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
@@ -313,6 +385,8 @@ struct Owner {
     approval: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     additional_approvals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    diagnostic_grant: Option<String>,
     #[serde(default)]
     mode: Mode,
     read_approval: String,
@@ -1273,10 +1347,13 @@ fn observe_inner(
         let mut broker = Broker::with_approval(
             contract,
             store,
-            approval.into(),
+            owner.diagnostic_grant.as_deref().unwrap_or(approval).into(),
             owner.task.clone(),
             owner.revision,
         );
+        if owner.diagnostic_grant.is_some() {
+            broker = broker.with_diagnostic_grant();
+        }
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
@@ -1355,8 +1432,9 @@ fn observe_inner(
             match model_decision(&observations)? {
                 MockResult::Tool { request } => {
                     let approval = owner
-                        .additional_approvals
-                        .get(read_index)
+                        .diagnostic_grant
+                        .as_ref()
+                        .or_else(|| owner.additional_approvals.get(read_index))
                         .ok_or("agent_input")?;
                     read_index += 1;
                     value = read(approval, &request)?.ok_or("agent_verify")?;
@@ -1438,8 +1516,9 @@ fn observe_inner(
             match decision {
                 MockResult::Tool { request } => {
                     let approval = owner
-                        .additional_approvals
-                        .get(read_index)
+                        .diagnostic_grant
+                        .as_ref()
+                        .or_else(|| owner.additional_approvals.get(read_index))
                         .ok_or("agent_input")?;
                     read_index += 1;
                     value = read(approval, &request)?.ok_or("agent_verify")?;

@@ -1,0 +1,17 @@
+name: Diagnostic grant acceptance
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  grant:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - run: cargo test --locked --test diagnostic_revoke
+      - run: cargo test --locked --lib tool_policy::tests::revocation_after_admission_preserves_intent_but_blocks_later_calls -- --exact
+      - run: cargo test --locked --test diagnostic_grant
+      - run: cargo test --locked --lib tool_policy::tests::killed_diagnostic_read_keeps_consumed_intent_and_blocks_replay -- --exact
