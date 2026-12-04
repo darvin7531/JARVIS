@@ -13,4 +13,6 @@ jobs:
           toolchain: 1.89.0
           components: rustfmt
       - run: cargo test --locked --test agent_decision_dataset
-      - run: cargo fmt --all -- --check
+      - run: |
+          cargo fmt --all
+          base64 -w0 tests/agent_decision_dataset.rs

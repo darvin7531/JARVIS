@@ -35,7 +35,7 @@ fn decision_dataset_exercises_broker_and_verification() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
-        let count = if matches!(second, "inert" | "read") && case["max_steps"] != 2 { 3 } else { 2 };
+        let count = if (second == "read" || (second == "branch" && value == "ready")) && case["max_steps"] != 2 { 3 } else { 2 };
         let expected = value.to_owned();
         let choice = second.to_owned();
         let read_json = serde_json::to_value(&read).unwrap();
@@ -73,7 +73,7 @@ fn decision_dataset_exercises_broker_and_verification() {
                 // This policy is a synthetic fixture, not a generated model response.
                 let decision = if i == 0 {
                     json!({"kind":"tool","request":read_json})
-                } else if i == 1 && choice == "inert" {
+                } else if i == 1 && choice == "branch" && prompt["observations_untrusted"][0] == "ready" {
                     json!({"kind":"tool","request":inert_json})
                 } else if i == 1 && matches!(choice.as_str(), "read" | "outside") {
                     let mut request = read_json.clone();
