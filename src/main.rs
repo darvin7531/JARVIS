@@ -362,6 +362,20 @@ fn run() -> Result<(), Error> {
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
+        if mode == "authorize-resume" {
+            if args.next().is_none_or(|arg| arg != "--owner") {
+                return Err(Error::InvalidArguments);
+            }
+            let owner = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_none_or(|arg| arg != "--mock-response") {
+                return Err(Error::InvalidArguments);
+            }
+            let script = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::authorize_resume(&owner, &script).map_err(Error::Chat);
+        }
         if mode == "proposal" {
             if args.next().is_none_or(|arg| arg != "--socket") {
                 return Err(Error::InvalidArguments);

@@ -137,6 +137,12 @@ fn scripted_boundary_child() {
         return;
     };
     let mode = std::env::var("JARVIS_SCRIPTED_BOUNDARY_MODE").unwrap();
+    if mode == "authorize" {
+        let root = PathBuf::from(root);
+        let result = authorize_resume(root.join("owner.json").as_os_str(), root.join("script.json").as_os_str());
+        println!("SCRIPTED_RESULT:{result:?}");
+        return;
+    }
     let worker = mode.starts_with("worker_");
     if mode != "restart" && mode != "worker_restart" {
         let after_verify = mode == "verify_crash";
@@ -421,7 +427,7 @@ fn scripted_interruption_restart_and_changed_read_are_fail_closed() {
 }
 #[test]
 fn safe_completed_mock_observation_resumes_after_process_exit() {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let root = std::env::temp_dir().join(format!("r07-safe-resume-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
@@ -454,6 +460,12 @@ fn safe_completed_mock_observation_resumes_after_process_exit() {
     let denied = spawn("restart").wait_with_output().unwrap();
     assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
     std::fs::write(&owner_path, original_owner).unwrap();
+    let denied = spawn("restart").wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&denied.stdout).contains("SCRIPTED_RESULT:Err(\"agent_steps\")"));
+    let mut authorize = spawn("authorize");
+    authorize.stdin.take().unwrap().write_all(b"approve\n").unwrap();
+    let authorized = authorize.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&authorized.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&authorized.stdout));
     let restarted = spawn("restart").wait_with_output().unwrap();
     assert!(restarted.status.success());
     assert!(String::from_utf8_lossy(&restarted.stdout).contains("SCRIPTED_RESULT:Ok(())"), "{}", String::from_utf8_lossy(&restarted.stdout));
