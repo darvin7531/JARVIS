@@ -8,13 +8,8 @@ pub enum Scope {
     Write,
 }
 
-// Legacy scope check; it is not the broker's tool registry.
 pub fn permits(tool: &str, allowed: &[Scope]) -> bool {
-    match tool {
-        "read" | "inert" => allowed.contains(&Scope::Read),
-        "write" => allowed.contains(&Scope::Write),
-        _ => false,
-    }
+    definition(tool).is_some_and(|tool| allowed.contains(&tool.scope))
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -69,26 +64,120 @@ pub enum ExecutionOutcome {
 
 const INERT_TEXT_MAX_BYTES: usize = 1024;
 
-/// Argument schema; maxUtf8Bytes counts UTF-8 bytes, not Unicode characters.
-pub fn tool_schema(name: &str) -> Option<Value> {
-    match name {
-        "inert" | "read" | "write" => Some(serde_json::json!({
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Executor {
+    Echo,
+    MockRead,
+    MockWrite,
+}
+
+struct ToolDefinition {
+    name: &'static str,
+    purpose: &'static str,
+    action: &'static str,
+    scope: Scope,
+    max_text_bytes: usize,
+    executor: Executor,
+    risk: &'static str,
+    effect: &'static str,
+    timeout: &'static str,
+    cancellation: &'static str,
+    verification: &'static str,
+}
+
+// Only the existing synthetic executors belong here. Timeout and cancellation
+// describe the actual boundary, not a promise to interrupt SQLite or an effect.
+static TOOLS: &[ToolDefinition] = &[
+    ToolDefinition {
+        name: "inert",
+        purpose: "Echo permitted synthetic text",
+        action: "echo",
+        scope: Scope::Read,
+        max_text_bytes: INERT_TEXT_MAX_BYTES,
+        executor: Executor::Echo,
+        risk: "read",
+        effect: "none",
+        timeout: "no_hard_execution_timeout",
+        cancellation: "pre_dispatch_only",
+        verification: "none",
+    },
+    ToolDefinition {
+        name: "read",
+        purpose: "Read synthetic mock state",
+        action: "read",
+        scope: Scope::Read,
+        max_text_bytes: 0,
+        executor: Executor::MockRead,
+        risk: "read",
+        effect: "read",
+        timeout: "no_hard_execution_timeout",
+        cancellation: "pre_dispatch_only",
+        verification: "independent_read",
+    },
+    ToolDefinition {
+        name: "write",
+        purpose: "Write synthetic mock state",
+        action: "write",
+        scope: Scope::Write,
+        max_text_bytes: INERT_TEXT_MAX_BYTES,
+        executor: Executor::MockWrite,
+        risk: "write",
+        effect: "mock_write",
+        timeout: "no_hard_execution_timeout",
+        cancellation: "pre_dispatch_only",
+        verification: "independent_read",
+    },
+];
+
+fn definition(name: &str) -> Option<&'static ToolDefinition> {
+    TOOLS.iter().find(|tool| tool.name == name)
+}
+
+impl ToolDefinition {
+    fn schema(&self) -> Value {
+        serde_json::json!({
             "type": "object",
             "required": ["text"],
             "additionalProperties": false,
-            "properties": {"text": {"type": "string", "maxUtf8Bytes": if name == "read" { 0 } else { INERT_TEXT_MAX_BYTES }}}
-        })),
-        _ => None,
+            "properties": {"text": {"type": "string", "maxUtf8Bytes": self.max_text_bytes}}
+        })
+    }
+
+    fn metadata(&self) -> Value {
+        serde_json::json!({
+            "name": self.name, "purpose": self.purpose, "action": self.action,
+            "schema": self.schema(), "authorization": "broker_required",
+            "risk": self.risk, "effect": self.effect,
+            "executor": match self.executor { Executor::Echo => "echo", Executor::MockRead => "mock_read", Executor::MockWrite => "mock_write" },
+            "timeout": self.timeout,
+            "cancellation": self.cancellation,
+            "verification": self.verification,
+        })
     }
 }
 
-fn inert_text(arguments: &Value) -> Option<&str> {
+/// Informational only: enumeration never grants authority.
+pub fn tool_catalog() -> Vec<Value> {
+    TOOLS.iter().map(ToolDefinition::metadata).collect()
+}
+
+/// Absence or an unsupported verification method is never a verification grant.
+pub fn supports_independent_verification(name: &str) -> bool {
+    definition(name).is_some_and(|tool| tool.verification == "independent_read")
+}
+
+/// Argument schema; maxUtf8Bytes counts UTF-8 bytes, not Unicode characters.
+pub fn tool_schema(name: &str) -> Option<Value> {
+    definition(name).map(ToolDefinition::schema)
+}
+
+fn inert_text(arguments: &Value, max_text_bytes: usize) -> Option<&str> {
     let object = arguments.as_object()?;
     if object.len() != 1 {
         return None;
     }
     let text = object.get("text")?.as_str()?;
-    (text.len() <= INERT_TEXT_MAX_BYTES).then_some(text)
+    (text.len() <= max_text_bytes).then_some(text)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,32 +188,19 @@ pub enum RegisteredTool {
 }
 
 pub fn validate_tool(name: &str, arguments: &Value) -> Result<RegisteredTool, BrokerError> {
-    match name {
-        "inert" => Ok(RegisteredTool::Inert {
-            text: inert_text(arguments)
-                .ok_or(BrokerError::InvalidArguments)?
-                .to_owned(),
-        }),
-        "read" => match inert_text(arguments) {
-            Some("") => Ok(RegisteredTool::Read {
-                text: String::new(),
-            }),
-            _ => Err(BrokerError::InvalidArguments),
-        },
-        "write" => Ok(RegisteredTool::Write {
-            text: inert_text(arguments)
-                .ok_or(BrokerError::InvalidArguments)?
-                .to_owned(),
-        }),
-        _ => Err(BrokerError::UnknownTool),
-    }
+    let definition = definition(name).ok_or(BrokerError::UnknownTool)?;
+    let text = inert_text(arguments, definition.max_text_bytes)
+        .ok_or(BrokerError::InvalidArguments)?
+        .to_owned();
+    Ok(match definition.executor {
+        Executor::Echo => RegisteredTool::Inert { text },
+        Executor::MockRead => RegisteredTool::Read { text },
+        Executor::MockWrite => RegisteredTool::Write { text },
+    })
 }
 
 pub(crate) fn valid_action(tool: &str, action: &str) -> bool {
-    matches!(
-        (tool, action),
-        ("inert", "echo") | ("read", "read") | ("write", "write")
-    )
+    definition(tool).is_some_and(|tool| tool.action == action)
 }
 
 pub fn validate_request(
@@ -136,11 +212,7 @@ pub fn validate_request(
         return Err(BrokerError::InvalidResource);
     }
     if SystemTime::now() >= contract.expires_at
-        || !contract.scopes.contains(&if request.tool == "write" {
-            Scope::Write
-        } else {
-            Scope::Read
-        })
+        || !permits(&request.tool, &contract.scopes)
         || request.tool != contract.tool
         || !valid_action(&request.tool, &request.action)
         || request.action != contract.action
@@ -300,6 +372,12 @@ impl Broker {
             return Err(BrokerError::Cancelled);
         }
         let tool = validate_request(&self.contract, request)?;
+        let definition = definition(&request.tool).ok_or(BrokerError::UnknownTool)?;
+        if definition.timeout != "no_hard_execution_timeout"
+            || definition.cancellation != "pre_dispatch_only"
+        {
+            return Err(BrokerError::Denied);
+        }
         // This mode is deliberately read-only. Never fall back to the in-process
         // mock if isolation was requested but provisioning or transport fails.
         let executor_socket = std::env::var_os("JARVIS_EXECUTOR_SOCKET");
@@ -357,9 +435,9 @@ impl Broker {
             return Err(BrokerError::ReconciliationRequired);
         }
         self.executions += 1;
-        let result = match tool {
-            RegisteredTool::Inert { text } => Some(text),
-            RegisteredTool::Read { .. } => {
+        let result = match (definition.executor, tool) {
+            (Executor::Echo, RegisteredTool::Inert { text }) => Some(text),
+            (Executor::MockRead, RegisteredTool::Read { .. }) => {
                 if let Some(path) = executor_socket.as_deref() {
                     isolated_read(
                         path,
@@ -381,12 +459,13 @@ impl Broker {
                         .map_err(|_| BrokerError::OutcomeUncertain)?
                 }
             }
-            RegisteredTool::Write { text } => {
+            (Executor::MockWrite, RegisteredTool::Write { text }) => {
                 store
                     .mock_write(&request.resource, &text, request.data_class)
                     .map_err(|_| BrokerError::OutcomeUncertain)?;
                 Some(text)
             }
+            _ => return Err(BrokerError::ReconciliationRequired),
         };
         #[cfg(test)]
         tests::pause_after_write(cancelled);

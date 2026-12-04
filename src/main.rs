@@ -134,17 +134,10 @@ fn run() -> Result<(), Error> {
         if args.next().is_some() {
             return Err(Error::InvalidArguments);
         }
-        let names = ["inert", "read", "write"];
-        let tools: Vec<_> = names
-            .iter()
-            .skip(offset)
-            .take(limit)
-            .map(|name| {
-                serde_json::json!({"name":name, "schema":jarvis::tool_policy::tool_schema(name), "authorization":"broker_required"})
-            })
-            .collect();
+        let catalog = jarvis::tool_policy::tool_catalog();
+        let tools: Vec<_> = catalog.iter().skip(offset).take(limit).collect();
         let end = offset.saturating_add(tools.len());
-        let next = (end < names.len()).then_some(end);
+        let next = (end < catalog.len()).then_some(end);
         writeln!(
             io::stdout(),
             "{}",

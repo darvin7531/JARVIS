@@ -59,6 +59,59 @@ fn approved(contract: TaskContract, request: ToolRequest) -> Broker {
     approved_with_limit(contract, request, true)
 }
 #[test]
+fn catalog_schema_and_dispatch_share_authority_boundaries() {
+    use jarvis::tool_policy::{
+        supports_independent_verification, tool_catalog, validate_tool, ExecutionOutcome,
+    };
+    assert!(!supports_independent_verification("shell"));
+    assert!(!supports_independent_verification("inert"));
+    assert!(supports_independent_verification("read"));
+    assert!(supports_independent_verification("write"));
+    let catalog = tool_catalog();
+    assert_eq!(catalog.len(), 3);
+    for (entry, text, expected) in [
+        (&catalog[0], "hello", Some("hello")),
+        (&catalog[1], "", None),
+        (&catalog[2], "written", Some("written")),
+    ] {
+        let name = entry["name"].as_str().unwrap();
+        let action = entry["action"].as_str().unwrap();
+        let args = json!({"text": text});
+        assert!(validate_tool(name, &args).is_ok());
+        let limit = entry["schema"]["properties"]["text"]["maxUtf8Bytes"]
+            .as_u64()
+            .unwrap() as usize;
+        assert_eq!(
+            validate_tool(name, &json!({"text": "x".repeat(limit + 1)})),
+            Err(BrokerError::InvalidArguments)
+        );
+        let req = ToolRequest {
+            tool: name.into(),
+            action: action.into(),
+            resource: "mock/item".into(),
+            data_class: DataClass::Public,
+            arguments: args,
+        };
+        let c = TaskContract {
+            scopes: vec![if name == "write" { Scope::Write } else { Scope::Read }],
+            tool: name.into(),
+            action: action.into(),
+            resource: "mock/item".into(),
+            denied_resources: vec![],
+            data_class: DataClass::Public,
+            permitted_text: text.into(),
+            expires_at: SystemTime::now() + Duration::from_secs(60),
+        };
+        let mut broker = approved(c, serde_json::from_value(serde_json::to_value(&req).unwrap()).unwrap());
+        let mut wrong = serde_json::from_value::<ToolRequest>(serde_json::to_value(&req).unwrap()).unwrap();
+        wrong.action = "unsupported".into();
+        assert_eq!(broker.execute(&wrong), ExecutionOutcome::NotExecuted(BrokerError::Denied));
+        assert_eq!(broker.executions(), 0);
+        assert_eq!(broker.execute(&req), ExecutionOutcome::Executed(expected.map(str::to_owned)));
+    }
+}
+
+#[test]
 fn forged_request_grant_cannot_authorize_another_resource() {
     let mut broker = approved(contract(), request());
     let mut forged = request();
