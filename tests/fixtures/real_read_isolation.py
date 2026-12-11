@@ -61,8 +61,11 @@ def main():
         executor(sys.argv[1])
         return
     assert os.geteuid() == 0
+    assert os.stat('/proc/self/ns/net').st_ino != os.stat('/proc/1/ns/net').st_ino
     subprocess.run(['/usr/sbin/ip', 'link', 'set', 'lo', 'up'], check=True)
-    links = os.listdir('/sys/class/net')
+    # sysfs remains mounted in the host network namespace; procfs follows this process.
+    with open('/proc/self/net/dev') as netdev:
+        links = [line[:line.index(':')].strip() for line in list(netdev)[2:]]
     assert links == ['lo'], links
     with tempfile.TemporaryDirectory(prefix='jarvis-read-', dir='/run') as directory:
         os.chmod(directory, 0o755)
