@@ -50,7 +50,9 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
     let db = Connection::open_with_flags(root.join("memory.sqlite3"), flags)?;
-    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;")?;
+    db.execute_batch(
+        "PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;",
+    )?;
     if init {
         db.execute_batch(
             "BEGIN IMMEDIATE;
@@ -72,16 +74,23 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
 }
 
 fn canonical(db: &Connection, alias: &str) -> Result<String> {
-    db.query_row("SELECT host FROM hosts WHERE alias=?", [alias.to_lowercase()], |r| r.get(0))
-        .optional()?
-        .ok_or(DENIED)
+    db.query_row(
+        "SELECT host FROM hosts WHERE alias=?",
+        [alias.to_lowercase()],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(DENIED)
 }
 
 fn register(db: &Connection, host: &str) -> Result<()> {
     if !jarvis::storage::flat_mock(&format!("mock/{host}")) {
         return Err(DENIED);
     }
-    db.execute("INSERT OR IGNORE INTO hosts VALUES (?,?)", [host.to_lowercase(), host.into()])?;
+    db.execute(
+        "INSERT OR IGNORE INTO hosts VALUES (?,?)",
+        [host.to_lowercase(), host.into()],
+    )?;
     if canonical(db, host)? != host {
         return Err(DENIED);
     }
@@ -106,10 +115,16 @@ struct Note {
 }
 
 fn remember(db: &Connection, note: Note, evidence: Option<String>) -> Result<i64> {
-    if note.classification != "public" || note.source.trim().is_empty() || note.source.len() > 256
-        || note.text.trim().is_empty() || note.text.len() > 2048 || note.observed_at <= 0
-        || note.observed_at > now(db)? || note.expires_at <= now(db)?
-        || note.confidence.is_some_and(|c| c > 100) {
+    if note.classification != "public"
+        || note.source.trim().is_empty()
+        || note.source.len() > 256
+        || note.text.trim().is_empty()
+        || note.text.len() > 2048
+        || note.observed_at <= 0
+        || note.observed_at > now(db)?
+        || note.expires_at <= now(db)?
+        || note.confidence.is_some_and(|c| c > 100)
+    {
         return Err(DENIED);
     }
     register(db, &note.host)?;
@@ -136,7 +151,9 @@ fn phrase(query: &str) -> Result<String> {
 
 fn recall(db: &Connection, host: &str, query: &str) -> Result<Vec<Value>> {
     // Host and freshness filtering precede indexing, including ranking statistics.
-    db.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS temp.hits USING fts5(body); DELETE FROM hits;")?;
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS temp.hits USING fts5(body); DELETE FROM hits;",
+    )?;
     db.execute("INSERT INTO hits(rowid,body) SELECT id,body FROM entries WHERE host=? AND body IS NOT NULL AND observed<=unixepoch() AND expires>unixepoch()", [host])?;
     let mut stmt = db.prepare("SELECT id,source,observed,expires,entries.body,episode,evidence,confidence FROM hits JOIN entries ON entries.id=hits.rowid WHERE hits MATCH ? AND host=? AND expires>unixepoch() ORDER BY rank,observed DESC,id DESC LIMIT 8")?;
     let rows = stmt.query_map(params![phrase(query)?,host], |row| {
@@ -150,17 +167,42 @@ pub(crate) fn context(root: &Path, host: &str, query: &str) -> Result<Vec<Value>
     recall(&db, host, query)
 }
 
-pub(crate) fn verified(root: &Path, host: &str, task: &str, revision: i64, value: &str) -> Result<()> {
-    let db = open(root, false)?;
-    let observed = now(&db)?;
+pub(crate) fn verified(
+    root: &Path,
+    host: &str,
+    task: &str,
+    revision: i64,
+    value: &str,
+) -> Result<()> {
+    let mut db = open(root, false)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let observed = now(&tx)?;
     let source = format!("task:{task}:{revision}");
+    let evidence = digest(value);
+    let previous: Option<String> = tx
+        .query_row(
+            "SELECT evidence FROM entries WHERE host=? AND episode=1 AND body IS NOT NULL
+             AND expires>unixepoch() ORDER BY observed DESC,id DESC LIMIT 1",
+            [host],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let change = match previous {
+        None => "First current observation",
+        Some(old) if old == evidence => "Unchanged since previous check",
+        Some(_) => "Changed since previous check",
+    };
     let note = Note {
-        host: host.into(), classification: "public".into(), source,
-        observed_at: observed, expires_at: observed + 86400 * 30,
-        text: format!("Verified public read of {host} by independent readback."),
+        host: host.into(),
+        classification: "public".into(),
+        source,
+        observed_at: observed,
+        expires_at: observed + 86400 * 30,
+        text: format!("Verified public read of {host} by independent readback. {change}."),
         confidence: Some(100),
     };
-    remember(&db, note, Some(digest(value)))?;
+    remember(&tx, note, Some(evidence))?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -174,12 +216,19 @@ fn forget(db: &Connection, host: &str, id: i64) -> Result<()> {
 
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let args: Vec<_> = args.collect();
-    let [action, root, tail @ ..] = args.as_slice() else { return Err(Error::InvalidArguments) };
+    let [action, root, tail @ ..] = args.as_slice() else {
+        return Err(Error::InvalidArguments);
+    };
     let root = Path::new(root);
-    let args = tail.iter().map(|s| s.to_str().ok_or(Error::InvalidArguments)).collect::<Result<Vec<_>>>()?;
+    let args = tail
+        .iter()
+        .map(|s| s.to_str().ok_or(Error::InvalidArguments))
+        .collect::<Result<Vec<_>>>()?;
     let action = action.to_str().ok_or(Error::InvalidArguments)?;
     if action == "search" && !root.is_dir() {
-        let [host, query] = args.as_slice() else { return Err(Error::InvalidArguments) };
+        let [host, query] = args.as_slice() else {
+            return Err(Error::InvalidArguments);
+        };
         let notes: Vec<Note> = input(root)?;
         phrase(query)?;
         return output(&search(&notes, host, query).map_err(|_| DENIED)?);
@@ -199,31 +248,47 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         ("add", [file]) => json!({"id":remember(&tx,input(Path::new(file))?,None)?}),
         ("alias", [host, alias]) => {
             register(&tx, host)?;
-            if alias.len()>128 || !alias.chars().any(char::is_alphanumeric) || alias.chars().any(char::is_control) { return Err(DENIED); }
-            tx.execute("INSERT INTO hosts VALUES (?,?)", params![alias.to_lowercase(),host])?;
+            if alias.len() > 128
+                || !alias.chars().any(char::is_alphanumeric)
+                || alias.chars().any(char::is_control)
+            {
+                return Err(DENIED);
+            }
+            tx.execute(
+                "INSERT INTO hosts VALUES (?,?)",
+                params![alias.to_lowercase(), host],
+            )?;
             json!({"host":host})
         }
         ("unalias", [host, alias]) => {
-            if tx.execute("DELETE FROM hosts WHERE alias=? AND host=? AND alias<>lower(host)",params![alias.to_lowercase(),host])? != 1 { return Err(DENIED); }
+            if tx.execute(
+                "DELETE FROM hosts WHERE alias=? AND host=? AND alias<>lower(host)",
+                params![alias.to_lowercase(), host],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
             json!({"removed":true})
         }
-        ("search", [host, query]) => json!(recall(&tx,&canonical(&tx,host)?,query)?),
+        ("search", [host, query]) => json!(recall(&tx, &canonical(&tx, host)?, query)?),
         ("forget", [host, id]) => {
-            forget(&tx,&canonical(&tx,host)?,id.parse().map_err(|_|DENIED)?)?;
+            forget(&tx, &canonical(&tx, host)?, id.parse().map_err(|_| DENIED)?)?;
             json!({"removed":true})
         }
         ("stale", [host]) => {
             let mut stmt=tx.prepare("SELECT id FROM entries WHERE host=? AND body IS NOT NULL AND expires<=unixepoch() LIMIT 32")?;
-            let ids=stmt.query_map([canonical(&tx,host)?],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let ids = stmt
+                .query_map([canonical(&tx, host)?], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             json!({"recheck":ids})
         }
         ("run", [host, hash, owner]) => {
-            let host=canonical(&tx,host)?;
-            let skill=skills::active(&tx,&host,hash)?;
+            let host = canonical(&tx, host)?;
+            let skill = skills::active(&tx, &host, hash)?;
             tx.commit()?;
-            return skill.run(root,&host,Path::new(owner));
+            return skill.run(root, &host, Path::new(owner));
         }
-        (_, [host, rest @ ..]) => skills::manage(&tx,action,&canonical(&tx,host)?,rest)?,
+        (_, [host, rest @ ..]) => skills::manage(&tx, action, &canonical(&tx, host)?, rest)?,
         _ => return Err(Error::InvalidArguments),
     };
     tx.commit()?;
