@@ -134,6 +134,10 @@ static TOOLS: &[ToolDefinition] = &[
 ];
 
 fn definition(name: &str) -> Option<&'static ToolDefinition> {
+    // Only the disposable CI harness registers this tool. Never a runtime switch.
+    if name == "runner_read" && option_env!("JARVIS_R07_CI") != Some("fixture") {
+        return None;
+    }
     TOOLS.iter().find(|tool| {
         tool.name == name
             && matches!(
@@ -441,11 +445,8 @@ impl Broker {
         {
             return Err(BrokerError::Denied);
         }
-        // Only the disposable CI harness builds this path. Never a runtime switch.
         if matches!(tool, RegisteredTool::RunnerRead { .. })
-            && (option_env!("JARVIS_R07_CI") != Some("fixture")
-                || !runner_isolated()
-                || !runner_socket_trusted())
+            && (!runner_isolated() || !runner_socket_trusted())
         {
             return Err(BrokerError::Denied);
         }

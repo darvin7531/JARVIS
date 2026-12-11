@@ -462,7 +462,7 @@ fn queued_worker_persists_completed_public_checkpoint() {
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
     let stdout = child.0.stdout.take().unwrap();
     let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || { for line in BufReader::new(stdout).lines().flatten() { if send.send(line).is_err() { break; } } });
+    std::thread::spawn(move || { for line in BufReader::new(stdout).lines().map_while(Result::ok) { if send.send(line).is_err() { break; } } });
     let mut reached = false;
     while let Ok(line) = receive.recv_timeout(Duration::from_secs(30)) {
         if line.contains("SCRIPTED_READ_COMPLETE") { reached = true; break; }

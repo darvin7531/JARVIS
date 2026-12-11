@@ -15,17 +15,16 @@ fn discovery_pages_list_mock_tools_without_granting_authority() {
         );
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
-    let pages: Vec<_> = (0..4).map(|i| run(&i.to_string())).collect();
+    let pages: Vec<_> = (0..3).map(|i| run(&i.to_string())).collect();
     let names: Vec<_> = pages
         .iter()
         .map(|p| p["tools"][0]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["inert", "read", "runner_read", "write"]);
+    assert_eq!(names, ["inert", "read", "write"]);
     assert_eq!(pages[0]["next_offset"], 1);
     assert_eq!(pages[1]["next_offset"], 2);
-    assert_eq!(pages[2]["next_offset"], 3);
-    assert!(pages[3]["next_offset"].is_null());
-    assert!(run("4")["tools"].as_array().unwrap().is_empty());
+    assert!(pages[2]["next_offset"].is_null());
+    assert!(run("3")["tools"].as_array().unwrap().is_empty());
     for page in pages {
         let tool = &page["tools"][0];
         assert_eq!(
@@ -36,7 +35,7 @@ fn discovery_pages_list_mock_tools_without_granting_authority() {
         assert!(!tool["purpose"].as_str().unwrap_or("").is_empty());
         let verification = &tool["verification"];
         assert_eq!(verification["broker_verifies"], false);
-        if tool["name"] == "inert" || tool["name"] == "runner_read" {
+        if tool["name"] == "inert" {
             assert_eq!(verification["capability"], "none");
             assert_eq!(verification["performed_by"], "none");
         } else {
