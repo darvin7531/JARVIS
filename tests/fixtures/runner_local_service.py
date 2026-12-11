@@ -56,7 +56,7 @@ def main():
             time.sleep(.05)
         else:
             raise RuntimeError('service unavailable')
-        subprocess.run([sys.argv[1], '--ignored', '--exact', 'approved_runner_read_is_durable_and_single_use'],
+        subprocess.run([sys.argv[1], '--ignored', '--exact', os.environ.get('JARVIS_FIXTURE_TEST', 'approved_runner_read_is_durable_and_single_use')],
                        check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'},
                        user=22002, group=22002, extra_groups=(), close_fds=True,
                        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (0, 0)))

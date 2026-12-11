@@ -24,3 +24,30 @@ fn approved_runner_read_is_durable_and_single_use() {
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+#[ignore = "requires disposable Actions namespace fixture"]
+fn agent_dispatches_approved_runner_read_without_claiming_verification() {
+    use std::time::UNIX_EPOCH;
+    let root = std::env::temp_dir().join(format!("jarvis-runner-agent-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.create_task(&Task { id: "task".into(), version: 1, title: "fixture".into() }, "created", &[]).unwrap();
+    store.initialize_tool_budget(1).unwrap();
+    let request = ToolRequest { tool: "runner_read".into(), action: "read".into(), resource: "fixture/item".into(), data_class: DataClass::Public, arguments: serde_json::json!({"text": RUNNER_FINGERPRINT, "endpoint": RUNNER_ENDPOINT}) };
+    let expiry = SystemTime::now() + Duration::from_secs(60);
+    store.issue_tool_approval("one", "task", 1, &request, expiry).unwrap();
+    drop(store);
+    let owner = serde_json::json!({"store":root,"task":"task","revision":1,"approval":"one","read_approval":"verify","read_tool":"runner_read","resource":"fixture/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"observe","context":"Read the fixture","max_steps":2});
+    let script = serde_json::json!([{ "kind":"tool", "request":request }, { "kind":"claim", "value":"fixture value" }]);
+    std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+    std::fs::write(root.join("script.json"), script.to_string()).unwrap();
+    let output = std::process::Command::new("/tmp/jarvis-r07-agent")
+        .args(["agent", "--owner"]).arg(root.join("owner.json"))
+        .arg("--mock-response").arg(root.join("script.json")).output().unwrap();
+    assert!(!output.status.success(), "runner observation must remain unverified");
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+    assert_eq!(state, (1, 0, 1), "{}", String::from_utf8_lossy(&output.stderr));
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}

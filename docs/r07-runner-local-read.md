@@ -16,3 +16,11 @@ runner, exclusive dedicated UIDs, a clean process environment and no secrets.
 Do not enable it on a persistent host or with untrusted processes holding those
 UIDs. A missing namespace, identity or transport fails closed. Service output is
 untrusted and independent verification is not implemented.
+
+For a foreground scripted `observe` or configured `model_observe` run, the
+owner can set `read_tool` to `runner_read` and `resource` to `fixture/item`.
+The one-use approval must already cover the exact canonical public request;
+discovery and the objective grant no authority. Diagnostic grants, inert and
+write tools, queued mock workers and checkpoint resume are not enabled for
+this path. A completed observation remains unverified: the agent returns
+`agent_verify` rather than treating the service response as independent proof.
