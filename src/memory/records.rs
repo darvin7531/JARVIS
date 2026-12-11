@@ -82,7 +82,10 @@ pub(super) fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
 }
 
 pub(super) fn export(db: &Connection, host: &str, after: &str) -> Result<Value> {
-    let after: u64 = after.parse().map_err(|_| DENIED)?;
+    let after: i64 = after.parse().map_err(|_| DENIED)?;
+    if after < 0 {
+        return Err(DENIED);
+    }
     let mut stmt = db.prepare(
         "SELECT *, observed>unixepoch() OR expires<=unixepoch() AS stale FROM entries
          WHERE host=? AND body IS NOT NULL AND id>? ORDER BY id LIMIT 32",

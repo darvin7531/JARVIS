@@ -130,6 +130,8 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     assert_eq!(call("export", &["alpha", "0"], true), revised);
     assert_eq!(call("export", &["lab", "0"], true), json!([]));
     assert_eq!(call("export", &["alpha", &id], true), json!([]));
+    call("export", &["alpha", "-1"], false);
+    call("export", &["alpha", "9223372036854775808"], false);
     call("forget", &["beta", &id], false);
     call("forget", &["alpha", &id], true);
     call("correct", &["alpha", &id, "2", path], false);
