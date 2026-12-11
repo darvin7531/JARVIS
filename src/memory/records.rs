@@ -1,0 +1,92 @@
+use super::*;
+
+pub(super) fn migrate(db: &mut Connection) -> Result<()> {
+    let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
+    if version(db)? == 1 {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    match version(&tx)? {
+        0 => tx.execute_batch(
+            "ALTER TABLE entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+             ALTER TABLE entries ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version=1;",
+        )?,
+        1 => (),
+        _ => return Err(DENIED),
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+pub(super) fn valid(class: &str, body: &str, confidence: Option<u8>) -> bool {
+    class == "public"
+        && !body.trim().is_empty()
+        && body.len() <= 2048
+        && !body.contains('\0')
+        && confidence.is_none_or(|c| c <= 100)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Correction {
+    classification: String,
+    text: String,
+    confidence: Option<u8>,
+}
+
+pub(super) fn correct(
+    db: &Connection,
+    host: &str,
+    id: &str,
+    revision: &str,
+    file: &Path,
+) -> Result<Value> {
+    let id: i64 = id.parse().map_err(|_| DENIED)?;
+    let revision: i64 = revision.parse().map_err(|_| DENIED)?;
+    let edit: Correction = input(file)?;
+    if !valid(&edit.classification, &edit.text, edit.confidence) {
+        return Err(DENIED);
+    }
+    let next = revision.checked_add(1).ok_or(DENIED)?;
+    if db.execute(
+        "UPDATE entries SET body=?,confidence=?,corrected=1,revision=?
+         WHERE host=? AND id=? AND revision=? AND episode=0 AND body IS NOT NULL
+         AND observed<=unixepoch() AND expires>unixepoch()",
+        params![
+            edit.text,
+            edit.confidence.unwrap_or(0),
+            next,
+            host,
+            id,
+            revision
+        ],
+    )? != 1
+    {
+        return Err(DENIED);
+    }
+    Ok(json!({"id":id,"revision":next}))
+}
+
+pub(super) fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id":row.get::<_,i64>("id")?, "host":row.get::<_,String>("host")?,
+        "source":row.get::<_,String>("source")?, "classification":"public",
+        "observed_at":row.get::<_,i64>("observed")?, "expires_at":row.get::<_,i64>("expires")?,
+        "text":row.get::<_,String>("body")?, "episode":row.get::<_,bool>("episode")?,
+        "evidence_sha256":row.get::<_,Option<String>>("evidence")?,
+        "confidence":row.get::<_,u8>("confidence")?, "untrusted":true,
+        "revision":row.get::<_,i64>("revision")?, "corrected":row.get::<_,bool>("corrected")?,
+        "stale":row.get::<_,bool>("stale")?
+    }))
+}
+
+pub(super) fn export(db: &Connection, host: &str, after: &str) -> Result<Value> {
+    let after: u64 = after.parse().map_err(|_| DENIED)?;
+    let mut stmt = db.prepare(
+        "SELECT *, observed>unixepoch() OR expires<=unixepoch() AS stale FROM entries
+         WHERE host=? AND body IS NOT NULL AND id>? ORDER BY id LIMIT 32",
+    )?;
+    let rows = stmt.query_map(params![host, after], record)?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
+}

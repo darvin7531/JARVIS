@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+mod records;
 mod skills;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -49,7 +50,7 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
     if init {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
     }
-    let db = Connection::open_with_flags(root.join("memory.sqlite3"), flags)?;
+    let mut db = Connection::open_with_flags(root.join("memory.sqlite3"), flags)?;
     db.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;",
     )?;
@@ -70,6 +71,7 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
              COMMIT;",
         )?;
     }
+    records::migrate(&mut db)?;
     Ok(db)
 }
 
@@ -115,15 +117,12 @@ struct Note {
 }
 
 fn remember(db: &Connection, note: Note, evidence: Option<String>) -> Result<i64> {
-    if note.classification != "public"
+    if !records::valid(&note.classification, &note.text, note.confidence)
         || note.source.trim().is_empty()
         || note.source.len() > 256
-        || note.text.trim().is_empty()
-        || note.text.len() > 2048
         || note.observed_at <= 0
         || note.observed_at > now(db)?
         || note.expires_at <= now(db)?
-        || note.confidence.is_some_and(|c| c > 100)
     {
         return Err(DENIED);
     }
@@ -133,10 +132,11 @@ fn remember(db: &Connection, note: Note, evidence: Option<String>) -> Result<i64
     let id = db.query_row(
         "INSERT INTO entries(host,origin,source,observed,expires,body,episode,evidence,confidence)
          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(origin) DO UPDATE SET
-         body=excluded.body,observed=excluded.observed,expires=excluded.expires,confidence=excluded.confidence
+         body=excluded.body,observed=excluded.observed,expires=excluded.expires,confidence=excluded.confidence,
+         revision=entries.revision+1,corrected=0
          WHERE entries.body IS NOT NULL AND entries.episode=0 AND excluded.observed>entries.observed
          RETURNING id",
-        params![note.host,origin,note.source,note.observed_at,note.expires_at,note.text,episode,evidence,note.confidence.unwrap_or(100)],
+        params![note.host,origin,note.source,note.observed_at,note.expires_at,note.text,episode,evidence,note.confidence.unwrap_or(0)],
         |r| r.get(0),
     )?;
     Ok(id)
@@ -155,10 +155,12 @@ fn recall(db: &Connection, host: &str, query: &str) -> Result<Vec<Value>> {
         "CREATE VIRTUAL TABLE IF NOT EXISTS temp.hits USING fts5(body); DELETE FROM hits;",
     )?;
     db.execute("INSERT INTO hits(rowid,body) SELECT id,body FROM entries WHERE host=? AND body IS NOT NULL AND observed<=unixepoch() AND expires>unixepoch()", [host])?;
-    let mut stmt = db.prepare("SELECT id,source,observed,expires,entries.body,episode,evidence,confidence FROM hits JOIN entries ON entries.id=hits.rowid WHERE hits MATCH ? AND host=? AND expires>unixepoch() ORDER BY rank,observed DESC,id DESC LIMIT 8")?;
-    let rows = stmt.query_map(params![phrase(query)?,host], |row| {
-        Ok(json!({"id":row.get::<_,i64>(0)?,"host":host,"source":row.get::<_,String>(1)?,"observed_at":row.get::<_,i64>(2)?,"expires_at":row.get::<_,i64>(3)?,"text":row.get::<_,String>(4)?,"episode":row.get::<_,bool>(5)?,"evidence_sha256":row.get::<_,Option<String>>(6)?,"confidence":row.get::<_,u8>(7)?,"untrusted":true}))
-    })?;
+    let mut stmt = db.prepare(
+        "SELECT entries.*,0 AS stale FROM hits JOIN entries ON entries.id=hits.rowid
+         WHERE hits MATCH ? AND host=? AND body IS NOT NULL AND observed<=unixepoch()
+         AND expires>unixepoch() ORDER BY rank,observed DESC,id DESC LIMIT 8",
+    )?;
+    let rows = stmt.query_map(params![phrase(query)?, host], records::record)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
@@ -271,6 +273,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             json!({"removed":true})
         }
         ("search", [host, query]) => json!(recall(&tx, &canonical(&tx, host)?, query)?),
+        ("correct", [host, id, revision, file]) => {
+            records::correct(&tx, &canonical(&tx, host)?, id, revision, Path::new(file))?
+        }
+        ("export", [host, after]) => records::export(&tx, &canonical(&tx, host)?, after)?,
         ("forget", [host, id]) => {
             forget(&tx, &canonical(&tx, host)?, id.parse().map_err(|_| DENIED)?)?;
             json!({"removed":true})

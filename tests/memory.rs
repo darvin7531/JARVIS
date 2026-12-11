@@ -83,19 +83,20 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     assert_eq!(call("search", &["alpha", "Caddy"], true), json!([]));
     assert_eq!(call("stale", &["alpha"], true)["recheck"], json!([1]));
     call("add", &[path], false);
+    assert_eq!(call("export", &["alpha", "0"], true)[0]["stale"], true);
+    let edit = json!({"classification":"public","text":"Traefik proxy"});
+    std::fs::write(&file, edit.to_string()).unwrap();
+    call("correct", &["alpha", &id, "1", path], false);
     note["observed_at"] = json!(now);
     std::fs::write(&file, note.to_string()).unwrap();
     call("add", &[path], true);
     // Reopen a populated baseline database without the new columns.
-    if db.prepare("SELECT revision FROM entries").is_ok()
-    {
-        db.execute_batch(
-            "ALTER TABLE entries DROP COLUMN revision;
-             ALTER TABLE entries DROP COLUMN corrected;
-             PRAGMA user_version=0;",
-        )
-        .unwrap();
-    }
+    db.execute_batch(
+        "ALTER TABLE entries DROP COLUMN revision;
+         ALTER TABLE entries DROP COLUMN corrected;
+         PRAGMA user_version=0;",
+    )
+    .unwrap();
     let current = call("search", &["дом", "proxy"], true);
     assert_eq!(current[0]["revision"], 1);
     let mut newer = note.clone();
@@ -112,7 +113,9 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     assert_eq!(changed[0]["revision"], 2);
     assert_eq!(changed[0]["confidence"], 0);
     call("forget", &["alpha", &other], true);
-    let edit = json!({"classification":"public","text":"Traefik proxy"});
+    let secret = json!({"classification":"secret","text":"not public"});
+    std::fs::write(&file, secret.to_string()).unwrap();
+    call("correct", &["alpha", &id, "1", path], false);
     std::fs::write(&file, edit.to_string()).unwrap();
     call("correct", &["beta", &id, "1", path], false);
     call("correct", &["дом", &id, "1", path], true);
