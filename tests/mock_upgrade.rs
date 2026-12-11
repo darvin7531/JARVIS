@@ -78,6 +78,9 @@ fn legacy_mock_requires_explicit_safe_migration() {
     assert_eq!(saved, ("old value".into(), "sensitive".into()));
     db.execute("UPDATE tool_approvals SET expires=1 WHERE id='old'", [])
         .unwrap();
+    std::fs::write(&input, json!({"operation":"mock_migrate","store":workspace,"task":"task","from":"task/item","to":"mock/item","data_class":"public"}).to_string()).unwrap();
+    assert!(!run("reconcile\n"));
+    std::fs::write(&input, json!({"operation":"mock_migrate","store":workspace,"task":"task","from":"task/item","to":"mock/item"}).to_string()).unwrap();
     db.execute(
         "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','other','public')",
         [],
