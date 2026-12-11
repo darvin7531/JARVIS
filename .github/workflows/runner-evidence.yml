@@ -17,8 +17,15 @@ jobs:
           printf '%s' '{"tool":"runner_read","action":"read","resource":"fixture/item","data_class":"public","endpoint":"/run/jarvis-r07-read/service.sock","operation":"afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275","value":"fixture value"}' | sudo tee /run/jarvis-r07-evidence/fixture.json >/dev/null
           sudo chown root:root /run/jarvis-r07-evidence/fixture.json
           sudo chmod 444 /run/jarvis-r07-evidence/fixture.json
-      - run: cargo test --locked --test runner_evidence -- --ignored
+      - name: Test as unprivileged dedicated agent UID
+        run: |
+          cargo test --locked --test runner_evidence --test runner_evidence_missing --no-run
+          for test in runner_evidence runner_evidence_missing; do
+            bin=$(find target/debug/deps -maxdepth 1 -name "$test-*" -type f -executable -print -quit)
+            sudo install -m 755 "$bin" "/tmp/$test"
+          done
+          sudo setpriv --reuid=22002 --regid=22002 --clear-groups /tmp/runner_evidence --ignored
       - name: Missing evidence fails closed
         run: |
           sudo rm /run/jarvis-r07-evidence/fixture.json
-          cargo test --locked --test runner_evidence_missing
+          sudo setpriv --reuid=22002 --regid=22002 --clear-groups /tmp/runner_evidence_missing

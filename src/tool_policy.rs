@@ -616,7 +616,7 @@ pub fn verify_runner_evidence(request: &ToolRequest, observed: &str) -> Option<S
             return None;
         }
     }
-    if unsafe { libc::geteuid() } == 0
+    if unsafe { libc::geteuid() } != 22002
         || request.tool != "runner_read"
         || request.action != "read"
         || request.resource != "fixture/item"
