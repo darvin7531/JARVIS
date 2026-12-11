@@ -68,6 +68,7 @@ const INERT_TEXT_MAX_BYTES: usize = 1024;
 enum Executor {
     Echo,
     MockRead,
+    RunnerRead,
     MockWrite,
 }
 
@@ -109,6 +110,17 @@ static TOOLS: &[ToolDefinition] = &[
         verification: "independent_read",
     },
     ToolDefinition {
+        name: "runner_read",
+        purpose: "Read the isolated runner fixture",
+        action: "read",
+        scope: Scope::Read,
+        max_text_bytes: 64,
+        executor: Executor::RunnerRead,
+        timeout: "no_hard_execution_timeout",
+        cancellation: "pre_dispatch_only",
+        verification: "none",
+    },
+    ToolDefinition {
         name: "write",
         purpose: "Write synthetic mock state",
         action: "write",
@@ -128,6 +140,7 @@ fn definition(name: &str) -> Option<&'static ToolDefinition> {
                 (tool.scope, tool.executor, tool.verification),
                 (Scope::Read, Executor::Echo, "none")
                     | (Scope::Read, Executor::MockRead, "independent_read")
+                    | (Scope::Read, Executor::RunnerRead, "none")
                     | (Scope::Write, Executor::MockWrite, "independent_read")
             )
             && tool.timeout == "no_hard_execution_timeout"
@@ -137,6 +150,9 @@ fn definition(name: &str) -> Option<&'static ToolDefinition> {
 
 impl ToolDefinition {
     fn schema(&self) -> Value {
+        if self.executor == Executor::RunnerRead {
+            return serde_json::json!({"type":"object", "required":["text", "endpoint"], "additionalProperties":false, "properties":{"text":{"const":RUNNER_FINGERPRINT}, "endpoint":{"const":RUNNER_ENDPOINT}}});
+        }
         serde_json::json!({
             "type": "object",
             "required": ["text"],
@@ -150,9 +166,9 @@ impl ToolDefinition {
             "name": self.name, "purpose": self.purpose, "action": self.action,
             "schema": self.schema(), "authorization": "broker_required",
             "risk": match self.scope { Scope::Read => "read", Scope::Write => "write" },
-            "effect": match self.executor { Executor::Echo => "none", Executor::MockRead => "read", Executor::MockWrite => "mock_write" },
-            "resource_dependency": match self.executor { Executor::Echo => "none", Executor::MockRead | Executor::MockWrite => "exclusive_flat_mock" },
-            "executor": match self.executor { Executor::Echo => "echo", Executor::MockRead => "mock_read", Executor::MockWrite => "mock_write" },
+            "effect": match self.executor { Executor::Echo => "none", Executor::MockRead | Executor::RunnerRead => "read", Executor::MockWrite => "mock_write" },
+            "resource_dependency": match self.executor { Executor::Echo => "none", Executor::MockRead | Executor::MockWrite => "exclusive_flat_mock", Executor::RunnerRead => "fixed_runner_fixture" },
+            "executor": match self.executor { Executor::Echo => "echo", Executor::MockRead => "mock_read", Executor::RunnerRead => "runner_read", Executor::MockWrite => "mock_write" },
             "timeout": self.timeout,
             "cancellation": self.cancellation,
             "verification": {
@@ -196,17 +212,28 @@ fn inert_text(arguments: &Value, max_text_bytes: usize) -> Option<&str> {
 pub enum RegisteredTool {
     Inert { text: String },
     Read { text: String },
+    RunnerRead { text: String },
     Write { text: String },
 }
 
 pub fn validate_tool(name: &str, arguments: &Value) -> Result<RegisteredTool, BrokerError> {
     let definition = definition(name).ok_or(BrokerError::UnknownTool)?;
-    let text = inert_text(arguments, definition.max_text_bytes)
-        .ok_or(BrokerError::InvalidArguments)?
-        .to_owned();
+    let text = if definition.executor == Executor::RunnerRead {
+        let object = arguments.as_object().ok_or(BrokerError::InvalidArguments)?;
+        if object.len() != 2 || object.get("endpoint").and_then(Value::as_str) != Some(RUNNER_ENDPOINT) {
+            return Err(BrokerError::InvalidArguments);
+        }
+        object.get("text").and_then(Value::as_str).ok_or(BrokerError::InvalidArguments)?
+    } else {
+        inert_text(arguments, definition.max_text_bytes).ok_or(BrokerError::InvalidArguments)?
+    }.to_owned();
+    if definition.executor == Executor::RunnerRead && text != RUNNER_FINGERPRINT {
+        return Err(BrokerError::InvalidArguments);
+    }
     Ok(match definition.executor {
         Executor::Echo => RegisteredTool::Inert { text },
         Executor::MockRead => RegisteredTool::Read { text },
+        Executor::RunnerRead => RegisteredTool::RunnerRead { text },
         Executor::MockWrite => RegisteredTool::Write { text },
     })
 }
@@ -217,6 +244,7 @@ pub(crate) fn valid_action(tool: &str, action: &str) -> bool {
 
 pub(crate) fn valid_target(tool: &str, resource: &str) -> bool {
     definition(tool).is_some_and(|tool| match tool.executor {
+        Executor::RunnerRead => resource == "fixture/item",
         Executor::Echo => !resource.is_empty() && resource.len() <= 128,
         Executor::MockRead | Executor::MockWrite => crate::storage::flat_mock(resource),
     })
@@ -238,12 +266,14 @@ pub fn validate_request(
         || request.resource != contract.resource
         || contract.denied_resources.contains(&request.resource)
         || request.data_class != contract.data_class
+        || (request.tool == "runner_read" && request.data_class != DataClass::Public)
     {
         return Err(BrokerError::Denied);
     }
     let text = match &tool {
         RegisteredTool::Inert { text }
         | RegisteredTool::Read { text }
+        | RegisteredTool::RunnerRead { text }
         | RegisteredTool::Write { text } => text,
     };
     if text != &contract.permitted_text {
@@ -260,7 +290,11 @@ pub fn discover_tools(contract: &TaskContract) -> Vec<Value> {
         action: contract.action.clone(),
         resource: contract.resource.clone(),
         data_class: contract.data_class,
-        arguments: serde_json::json!({"text": contract.permitted_text}),
+        arguments: if contract.tool == "runner_read" {
+            serde_json::json!({"text": contract.permitted_text, "endpoint": RUNNER_ENDPOINT})
+        } else {
+            serde_json::json!({"text": contract.permitted_text})
+        },
     };
     if validate_request(contract, &request).is_err() {
         return vec![];
@@ -401,6 +435,9 @@ impl Broker {
         {
             return Err(BrokerError::Denied);
         }
+        if matches!(tool, RegisteredTool::RunnerRead { .. }) && !runner_isolated() {
+            return Err(BrokerError::Denied);
+        }
         let contract = &self.contract;
         let (store, id, task, revision) = self.approval.as_mut().ok_or(BrokerError::Denied)?;
         let mut execution_id = id.clone();
@@ -472,6 +509,17 @@ impl Broker {
                         .mock_read(&request.resource, request.data_class)
                         .map_err(|_| BrokerError::OutcomeUncertain)?
                 }
+            }
+            (Executor::RunnerRead, RegisteredTool::RunnerRead { .. }) => {
+                isolated_read(
+                    std::ffi::OsStr::new(RUNNER_ENDPOINT),
+                    std::ffi::OsStr::new("22001"), request,
+                    || runner_isolated()
+                        && store.tool_approval_is_fresh(&execution_id).unwrap_or(false)
+                        && store.dispatch_claim_authorized(task, *revision, self.claim.as_ref()).unwrap_or(false)
+                        && SystemTime::now() < contract.expires_at
+                        && !cancelled.load(Ordering::Relaxed),
+                ).map_err(|_| BrokerError::OutcomeUncertain)?
             }
             (Executor::MockWrite, RegisteredTool::Write { text }) => {
                 store
@@ -548,6 +596,26 @@ pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str
     file.take(4097).read_to_end(&mut bytes).is_ok()
         && bytes.len() <= 4096
         && bytes == observed.as_bytes()
+}
+
+// The fingerprint identifies the fixed socket, peer UID, and operation; it is
+// carried in the approved request, not selected from the environment.
+pub const RUNNER_ENDPOINT: &str = "/run/jarvis-r07-read/service.sock";
+pub const RUNNER_FINGERPRINT: &str = "afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275";
+
+fn runner_isolated() -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let namespace = || -> Option<bool> {
+        let current = std::fs::metadata("/proc/self/ns/net").ok()?;
+        let host = std::fs::metadata("/proc/1/ns/net").ok()?;
+        let links = std::fs::read_to_string("/proc/net/dev").ok()?;
+        let interfaces: Vec<_> = links.lines().skip(2).filter_map(|line| line.split_once(':').map(|(name, _)| name.trim())).collect();
+        Some((current.dev(), current.ino()) != (host.dev(), host.ino()) && interfaces == ["lo"])
+    };
+    let mut limit = unsafe { std::mem::zeroed::<libc::rlimit>() };
+    (unsafe { libc::geteuid() == 22002 && libc::getgroups(0, std::ptr::null_mut()) == 0
+        && libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0 && limit.rlim_cur == 0 && limit.rlim_max == 0 })
+        && namespace() == Some(true)
 }
 
 // Linux peer credentials authenticate the dedicated executor account, not its
