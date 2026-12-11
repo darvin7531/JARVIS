@@ -507,9 +507,7 @@ pub fn verify_isolated_evidence(request: &ToolRequest, observed: &str) -> Option
     {
         return None;
     }
-    let Some(path) = std::env::var_os("JARVIS_VERIFIER_FILE") else {
-        return None;
-    };
+    let path = std::env::var_os("JARVIS_VERIFIER_FILE")?;
     let path = std::path::Path::new(&path);
     if !path.is_absolute() {
         return None;
