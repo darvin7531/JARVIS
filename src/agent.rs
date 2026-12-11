@@ -1370,19 +1370,48 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
         return Err("agent_denied");
     }
     if !snapshot["queue"].is_null() {
-        let claim = store.authorize_queued_mock_resume(&owner.task, owner.revision, &owner.resource, &binding, model, &snapshot, &cancelled, expires)
-            .map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
+        let claim = store
+            .authorize_queued_mock_resume(
+                &owner.task,
+                owner.revision,
+                &owner.resource,
+                &binding,
+                model,
+                &snapshot,
+                &cancelled,
+                expires,
+            )
+            .map_err(|_| "agent_storage")?
+            .ok_or("agent_steps")?;
         drop(store);
         #[cfg(test)]
         QUEUED_RESUME_AFTER_TRANSFER.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().take() { hook(&cancelled); }
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook(&cancelled);
+            }
         });
         return if model {
-            let config: crate::chat::Config = serde_json::from_value(input).map_err(|_| "agent_input")?;
-            observe_inner(&owner, Some(&config), None, expires, &cancelled, Some(&claim))
+            let config: crate::chat::Config =
+                serde_json::from_value(input).map_err(|_| "agent_input")?;
+            observe_inner(
+                &owner,
+                Some(&config),
+                None,
+                expires,
+                &cancelled,
+                Some(&claim),
+            )
         } else {
-            let script: Vec<serde_json::Value> = serde_json::from_value(input).map_err(|_| "agent_input")?;
-            observe_inner(&owner, None, Some(&script), expires, &cancelled, Some(&claim))
+            let script: Vec<serde_json::Value> =
+                serde_json::from_value(input).map_err(|_| "agent_input")?;
+            observe_inner(
+                &owner,
+                None,
+                Some(&script),
+                expires,
+                &cancelled,
+                Some(&claim),
+            )
         };
     }
     if !store
@@ -1441,7 +1470,7 @@ fn observe_inner(
     // Queued checkpoint persistence is claim-fenced; owner recovery remains unavailable.
     let model = owner.mode == Mode::ModelObserve;
     let binding = if (script.is_some() && owner.mode == Mode::Observe
-            || model && config.is_some_and(|config| config.budget_is_in(&owner.store)))
+        || model && config.is_some_and(|config| config.budget_is_in(&owner.store)))
         && owner.data_class == DataClass::Public
         && owner.diagnostic_grant.is_none()
         && std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()
