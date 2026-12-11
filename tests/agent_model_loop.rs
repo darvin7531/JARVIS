@@ -489,8 +489,15 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 "repeat" | "two_tools" | "inert_first" | "write_sequence" => (3, 0, 3, 1),
                 "write_replay" => (3, 1, 2, 0),
                 "finish" | "terminal" | "oversize" => (2, 0, 2, 1),
-                "outside" | "injection" | "disconnect" | "inert_denied" | "inert_forged"
-                | "inert_missing" | "inert_twice" | "write_forged" | "write_unapproved"
+                "outside"
+                | "injection"
+                | "disconnect"
+                | "inert_denied"
+                | "inert_forged"
+                | "inert_missing"
+                | "inert_twice"
+                | "write_forged"
+                | "write_unapproved"
                 | "write_class_mismatch" => (2, 1, 1, 0),
                 _ => (2, 1, 2, 0),
             }

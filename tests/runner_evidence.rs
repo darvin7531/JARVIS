@@ -1,4 +1,6 @@
-use jarvis::tool_policy::{verify_runner_evidence, DataClass, ToolRequest, RUNNER_ENDPOINT, RUNNER_OPERATION_ID};
+use jarvis::tool_policy::{
+    verify_runner_evidence, DataClass, ToolRequest, RUNNER_ENDPOINT, RUNNER_OPERATION_ID,
+};
 
 #[test]
 #[ignore = "requires root-provisioned disposable CI evidence"]
