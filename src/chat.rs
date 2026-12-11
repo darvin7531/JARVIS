@@ -537,10 +537,11 @@ fn configured_inference(
     }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
+    let claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
     let proposal_schema = serde_json::json!({"oneOf":[
         {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
-        {"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false}
+        claim_schema
     ]});
     let result = Ollama {
         port: config.models[index].port,
@@ -556,13 +557,7 @@ fn configured_inference(
             }
         },
         Some(budget.max_input_tokens),
-        claim_only.map(|only| {
-            if only {
-                &proposal_schema["oneOf"][2]
-            } else {
-                &proposal_schema
-            }
-        }),
+        claim_only.map(|only| if only { &claim_schema } else { &proposal_schema }),
     );
     {
         let (store, id) = &mut reservation;
