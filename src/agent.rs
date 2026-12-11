@@ -1787,6 +1787,7 @@ fn observe_inner(
             arguments: serde_json::json!({"text":""}),
         }
     };
+    let was_resumed = resumed_value.is_some();
     let mut value = if let Some(value) = resumed_value {
         value
     } else if owner.mode == Mode::ModelObserve && proposed.tool == "inert" {
@@ -2028,10 +2029,21 @@ fn observe_inner(
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
-    let verified = owner.read_tool.is_none()
-        && jarvis::tool_policy::supports_independent_verification("read")
-        && read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
-        && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value);
+    let runner_digest = if owner.read_tool.as_deref() == Some("runner_read")
+        && owner.max_steps == 2
+        && !was_resumed
+    {
+        jarvis::tool_policy::verify_runner_evidence(&proposed, &value)
+    } else {
+        None
+    };
+    let verified = if owner.read_tool.is_some() {
+        runner_digest.is_some()
+    } else {
+        jarvis::tool_policy::supports_independent_verification("read")
+            && read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
+            && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value)
+    };
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
@@ -2081,7 +2093,7 @@ fn observe_inner(
             } else {
                 AgentResult::Unverified
             },
-            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes}).to_string(),
+            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes,"evidence_sha256":runner_digest}).to_string(),
             cancelled,
             expires,
             claim,

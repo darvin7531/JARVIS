@@ -602,6 +602,56 @@ pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str
         && bytes == observed.as_bytes()
 }
 
+/// Verify only the fixed CI fixture against root-provisioned, read-only evidence.
+/// Root and the dedicated service account are trusted; this is not attestation.
+pub fn verify_runner_evidence(request: &ToolRequest, observed: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for key in ["CapEff:", "CapPrm:", "CapAmb:"] {
+        let value = status.lines().find_map(|line| line.strip_prefix(key))?;
+        if u64::from_str_radix(value.trim(), 16).ok()? != 0 {
+            return None;
+        }
+    }
+    if unsafe { libc::geteuid() } != 22002
+        || request.tool != "runner_read"
+        || request.action != "read"
+        || request.resource != "fixture/item"
+        || request.data_class != DataClass::Public
+        || request.arguments != serde_json::json!({"text": RUNNER_OPERATION_ID, "endpoint": RUNNER_ENDPOINT})
+    {
+        return None;
+    }
+    for path in ["/", "/run", "/run/jarvis-r07-evidence"] {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open("/run/jarvis-r07-evidence/fixture.json")
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o222 != 0 || meta.len() > 4096 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(4097).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let expected = serde_json::json!({"tool":"runner_read", "action":"read", "resource":"fixture/item", "data_class":"public", "endpoint":RUNNER_ENDPOINT, "operation":RUNNER_OPERATION_ID, "value":observed});
+    if serde_json::from_slice::<serde_json::Value>(&bytes).ok()? != expected {
+        return None;
+    }
+    Some(format!("{:x}", Sha256::digest(&bytes)))
+}
+
 // This constant binds the approved request to an operation; it is not authentication.
 pub const RUNNER_ENDPOINT: &str = "/run/jarvis-r07-read/service.sock";
 pub const RUNNER_OPERATION_ID: &str = "afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275";
