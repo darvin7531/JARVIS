@@ -1,0 +1,17 @@
+name: Disposable read isolation prerequisite
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  namespace-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run namespace and peer-identity fixture
+        run: |
+          set -eu
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 \
+            unshare --net -- /usr/bin/python3 tests/fixtures/real_read_isolation.py
