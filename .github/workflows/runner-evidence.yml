@@ -1,0 +1,24 @@
+name: runner evidence
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - name: Provision independent synthetic evidence
+        run: |
+          sudo install -d -o root -g root -m 755 /run/jarvis-r07-evidence
+          printf '%s' '{"tool":"runner_read","action":"read","resource":"fixture/item","data_class":"public","endpoint":"/run/jarvis-r07-read/service.sock","operation":"afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275","value":"fixture value"}' | sudo tee /run/jarvis-r07-evidence/fixture.json >/dev/null
+          sudo chown root:root /run/jarvis-r07-evidence/fixture.json
+          sudo chmod 444 /run/jarvis-r07-evidence/fixture.json
+      - run: cargo test --locked --test runner_evidence -- --ignored
+      - name: Missing evidence fails closed
+        run: |
+          sudo rm /run/jarvis-r07-evidence/fixture.json
+          cargo test --locked --test runner_evidence_missing
