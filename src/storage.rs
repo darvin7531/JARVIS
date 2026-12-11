@@ -350,7 +350,8 @@ fn mock_resume_snapshot(
         .transpose()?;
     if let Some(snapshot) = snapshot.as_mut() {
         use sha2::{Digest, Sha256};
-        let queue: Option<(String, i64, Option<Vec<u8>>, Option<i64>, String, bool)> = db.query_row("SELECT state, claim_generation, claim_token, deadline, resource, EXISTS(SELECT 1 FROM task_resource_locks l WHERE l.task_id=q.task_id AND l.resource=q.resource) FROM task_queue q WHERE task_id=?1", [task], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
+        type QueueSnapshot = (String, i64, Option<Vec<u8>>, Option<i64>, String, bool);
+        let queue: Option<QueueSnapshot> = db.query_row("SELECT state, claim_generation, claim_token, deadline, resource, EXISTS(SELECT 1 FROM task_resource_locks l WHERE l.task_id=q.task_id AND l.resource=q.resource) FROM task_queue q WHERE task_id=?1", [task], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
         snapshot["queue"] = match queue {
             Some((state, generation, token, deadline, resource, locked)) => {
                 serde_json::json!({"state":state,"generation":generation,"token_hash":token.map(|t| format!("{:x}", Sha256::digest(t))),"deadline":deadline,"resource":resource,"locked":locked})
