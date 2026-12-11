@@ -557,7 +557,13 @@ fn configured_inference(
             }
         },
         Some(budget.max_input_tokens),
-        claim_only.map(|only| if only { &claim_schema } else { &proposal_schema }),
+        claim_only.map(|only| {
+            if only {
+                &claim_schema
+            } else {
+                &proposal_schema
+            }
+        }),
     );
     {
         let (store, id) = &mut reservation;
