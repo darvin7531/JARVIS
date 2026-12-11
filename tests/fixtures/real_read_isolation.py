@@ -74,13 +74,23 @@ def main():
         shutil.copyfile(__file__, script)
         os.chmod(script, 0o644)
         path = directory + '/service.sock'
-        with socket.socket(socket.AF_UNIX) as listener:
+        os.chown(directory, SERVICE_UID, -1)
+        os.seteuid(SERVICE_UID)
+        try:
+            listener = socket.socket(socket.AF_UNIX)
             listener.bind(path)
             os.chmod(path, 0o666)
             listener.listen(2)
+        finally:
+            os.seteuid(0)
+            os.chown(directory, 0, -1)
+        with listener:
             pid = os.fork()
             if pid == 0:
-                service(listener)
+                try:
+                    service(listener)
+                except BaseException:
+                    os._exit(1)
                 os._exit(0)
             listener.close()
             try:
