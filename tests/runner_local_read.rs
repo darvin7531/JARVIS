@@ -27,7 +27,7 @@ fn approved_runner_read_is_durable_and_single_use() {
 
 #[test]
 #[ignore = "requires disposable Actions namespace fixture"]
-fn agent_dispatches_approved_runner_read_without_claiming_verification() {
+fn agent_verifies_approved_runner_read() {
     use std::time::UNIX_EPOCH;
     let root = std::env::temp_dir().join(format!("jarvis-runner-agent-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
@@ -41,14 +41,18 @@ fn agent_dispatches_approved_runner_read_without_claiming_verification() {
     let script = serde_json::json!([{ "kind":"tool", "request":request }, { "kind":"claim", "value":"fixture value" }]);
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("script.json"), script.to_string()).unwrap();
-    let output = std::process::Command::new("/tmp/jarvis-r07-agent")
+    let output = std::process::Command::new("/agent")
         .args(["agent", "--owner"]).arg(root.join("owner.json"))
         .arg("--mock-response").arg(root.join("script.json")).output().unwrap();
-    assert!(!output.status.success(), "runner observation must remain unverified");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("agent_verify"));
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["status"], "verified");
+    assert_eq!(report["observed"], "fixture value");
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-    assert_eq!(state, (1, 0, 1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(state, (1, 0, 1));
+    let digest: String = db.query_row("SELECT json_extract(event,'$.evidence_sha256') FROM events WHERE json_extract(event,'$.status')='verified'", [], |r| r.get(0)).unwrap();
+    assert_eq!(Some(digest), jarvis::tool_policy::verify_runner_evidence(&request, "fixture value"));
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }

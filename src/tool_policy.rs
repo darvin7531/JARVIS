@@ -435,8 +435,12 @@ impl Broker {
         {
             return Err(BrokerError::Denied);
         }
-        // Disabled until the remaining sandbox protections are independently verified.
-        if matches!(tool, RegisteredTool::RunnerRead { .. }) {
+        // Only the disposable CI harness builds this path. Never a runtime switch.
+        if matches!(tool, RegisteredTool::RunnerRead { .. })
+            && (option_env!("JARVIS_R07_CI") != Some("fixture")
+                || !runner_isolated()
+                || !runner_socket_trusted())
+        {
             return Err(BrokerError::Denied);
         }
         let contract = &self.contract;
@@ -663,23 +667,20 @@ fn runner_socket_trusted() -> bool {
             m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0
         })
     }) && std::fs::symlink_metadata(RUNNER_ENDPOINT).is_ok_and(|m| {
-        m.file_type().is_socket() && m.uid() == 0 && m.mode() & 0o7777 == 0o666
+        m.file_type().is_socket() && m.uid() == 0 && m.gid() == 22002 && m.mode() & 0o7777 == 0o660
     })
 }
 
 fn runner_isolated() -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let namespace = || -> Option<bool> {
-        let current = std::fs::metadata("/proc/self/ns/net").ok()?;
-        let host = std::fs::metadata("/proc/1/ns/net").ok()?;
-        let links = std::fs::read_to_string("/proc/net/dev").ok()?;
-        let interfaces: Vec<_> = links.lines().skip(2).filter_map(|line| line.split_once(':').map(|(name, _)| name.trim())).collect();
-        Some((current.dev(), current.ino()) != (host.dev(), host.ino()) && interfaces == ["lo"])
+    let Ok(links) = std::fs::read_to_string("/proc/self/net/dev") else {
+        return false;
     };
+    let mut interfaces = links.lines().skip(2).filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()));
     let mut limit = unsafe { std::mem::zeroed::<libc::rlimit>() };
     (unsafe { libc::geteuid() == 22002 && libc::getgroups(0, std::ptr::null_mut()) == 0
         && libc::getrlimit(libc::RLIMIT_CORE, &mut limit) == 0 && limit.rlim_cur == 0 && limit.rlim_max == 0 })
-        && namespace() == Some(true)
+        && unsafe { libc::prctl(libc::PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0) == 1 }
+        && interfaces.next() == Some("lo") && interfaces.next().is_none()
 }
 
 // Linux peer credentials authenticate the dedicated executor account, not its

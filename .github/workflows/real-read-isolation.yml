@@ -1,4 +1,4 @@
-name: Disposable read isolation prerequisite
+name: R07 isolated runner read
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -13,16 +13,27 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
-      - name: Build runner-local broker check
+      - name: Exercise authenticated, approved read in a disposable root
+        env:
+          JARVIS_R07_CI: fixture
         run: |
-          cargo test --locked --lib --no-run --message-format=json > "$RUNNER_TEMP/build.json"
-          python3 -c 'import json,sys; print(next(x["executable"] for x in map(json.loads, open(sys.argv[1])) if x.get("reason") == "compiler-artifact" and x.get("profile", {}).get("test") and x.get("executable")))' "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/check-path"
-          cp "$(cat "$RUNNER_TEMP/check-path")" /tmp/jarvis-r07-runner-check
-          chmod 755 /tmp/jarvis-r07-runner-check
-      - name: Check socket authentication
-        run: |
+          set -eu
+          cargo test --locked --lib --test runner_local_read --no-run --message-format=json > "$RUNNER_TEMP/build.json"
+          jail=$(sudo mktemp -d /run/jarvis.XXXXXXXX)
+          sudo chmod 755 "$jail"
+          sudo install -d -m 755 "$jail"/{empty,proc,run/jarvis-r07-read,run/jarvis-r07-evidence}
+          sudo install -d -o 22002 -g 22002 -m 700 "$jail/tmp"
+          sudo install -m 755 target/debug/jarvis "$jail/agent"
+          for pair in jarvis:check runner_local_read:test; do
+            bin=$(jq -ser --arg name "${pair%:*}" '.[] | select(.reason=="compiler-artifact" and .profile.test and .target.name==$name and .executable!=null) | .executable' "$RUNNER_TEMP/build.json")
+            sudo install -m 755 "$bin" "$jail/${pair#*:}"
+          done
+          ldd "$jail"/{agent,check,test} | awk '/=> \//{print $3} /^[[:space:]]*\/.*ld-linux/{print $1}' | sort -u | xargs sudo cp -L --parents -t "$jail"
+          printf '%s' '{"tool":"runner_read","action":"read","resource":"fixture/item","data_class":"public","endpoint":"/run/jarvis-r07-read/service.sock","operation":"afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275","value":"fixture value"}' | sudo tee "$jail/run/jarvis-r07-evidence/fixture.json" >/dev/null
+          sudo chmod 444 "$jail/run/jarvis-r07-evidence/fixture.json"
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 \
-            unshare --net -- /usr/bin/python3 tests/fixtures/runner_local_service.py /tmp/jarvis-r07-runner-check
+            setpriv --no-new-privs unshare --net --ipc --mount --pid --fork --kill-child -- \
+            /usr/bin/python3 -I tests/fixtures/runner_local_service.py "$jail" </dev/null
       - name: Run namespace and peer-identity fixture
         run: |
           set -eu
