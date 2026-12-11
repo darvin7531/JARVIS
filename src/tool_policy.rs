@@ -109,17 +109,8 @@ static TOOLS: &[ToolDefinition] = &[
         cancellation: "pre_dispatch_only",
         verification: "independent_read",
     },
-    ToolDefinition {
-        name: "runner_read",
-        purpose: "Read the isolated runner fixture",
-        action: "read",
-        scope: Scope::Read,
-        max_text_bytes: 64,
-        executor: Executor::RunnerRead,
-        timeout: "no_hard_execution_timeout",
-        cancellation: "pre_dispatch_only",
-        verification: "none",
-    },
+    // runner_read is intentionally unregistered until its isolation and peer
+    // authentication can be enforced, not inferred from a UID or namespace.
     ToolDefinition {
         name: "write",
         purpose: "Write synthetic mock state",
