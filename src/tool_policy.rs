@@ -609,6 +609,13 @@ pub fn verify_runner_evidence(request: &ToolRequest, observed: &str) -> Option<S
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    for key in ["CapEff:", "CapPrm:", "CapAmb:"] {
+        let value = status.lines().find_map(|line| line.strip_prefix(key))?;
+        if u64::from_str_radix(value.trim(), 16).ok()? != 0 {
+            return None;
+        }
+    }
     if unsafe { libc::geteuid() } == 0
         || request.tool != "runner_read"
         || request.action != "read"
