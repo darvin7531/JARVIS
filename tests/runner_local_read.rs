@@ -45,6 +45,7 @@ fn agent_dispatches_approved_runner_read_without_claiming_verification() {
         .args(["agent", "--owner"]).arg(root.join("owner.json"))
         .arg("--mock-response").arg(root.join("script.json")).output().unwrap();
     assert!(!output.status.success(), "runner observation must remain unverified");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("agent_verify"));
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
     assert_eq!(state, (1, 0, 1), "{}", String::from_utf8_lossy(&output.stderr));
