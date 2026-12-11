@@ -1,8 +1,96 @@
 use crate::{open_config, Error, MAX_CONFIG_BYTES};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+mod skills;
+
+type Result<T> = std::result::Result<T, Error>;
+const DENIED: Error = Error::Chat("memory_denied");
+
+impl From<rusqlite::Error> for Error {
+    fn from(_: rusqlite::Error) -> Self {
+        Error::Chat("memory_storage")
+    }
+}
+
+fn digest(data: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+fn input<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+    let mut bytes = Vec::new();
+    open_config(path)
+        .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|_| Error::InvalidConfig)?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(Error::InvalidConfig);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidConfig)
+}
+
+fn output(value: &impl Serialize) -> Result<()> {
+    let mut out = io::stdout().lock();
+    serde_json::to_writer(&mut out, value).map_err(|_| Error::OutputFailed)?;
+    writeln!(out).map_err(|_| Error::OutputFailed)
+}
+
+fn open(root: &Path, init: bool) -> Result<Connection> {
+    let meta = root.symlink_metadata().map_err(|_| DENIED)?;
+    if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
+        return Err(DENIED);
+    }
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    if init {
+        flags |= OpenFlags::SQLITE_OPEN_CREATE;
+    }
+    let db = Connection::open_with_flags(root.join("memory.sqlite3"), flags)?;
+    db.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;")?;
+    if init {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS hosts(alias TEXT PRIMARY KEY, host TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS entries(
+               id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL, origin TEXT NOT NULL UNIQUE,
+               source TEXT, observed INTEGER NOT NULL, expires INTEGER NOT NULL, body TEXT,
+               episode INTEGER NOT NULL, evidence TEXT, confidence INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS scoped ON entries(host,observed DESC);
+             CREATE TABLE IF NOT EXISTS bundles(
+               id INTEGER PRIMARY KEY AUTOINCREMENT, host TEXT NOT NULL, name TEXT NOT NULL,
+               digest TEXT NOT NULL UNIQUE, content TEXT NOT NULL, state TEXT NOT NULL,
+               parent INTEGER UNIQUE, created INTEGER DEFAULT(unixepoch()));
+             CREATE UNIQUE INDEX IF NOT EXISTS active ON bundles(host,name) WHERE state='active';
+             COMMIT;",
+        )?;
+    }
+    Ok(db)
+}
+
+fn canonical(db: &Connection, alias: &str) -> Result<String> {
+    db.query_row("SELECT host FROM hosts WHERE alias=?", [alias.to_lowercase()], |r| r.get(0))
+        .optional()?
+        .ok_or(DENIED)
+}
+
+fn register(db: &Connection, host: &str) -> Result<()> {
+    if !jarvis::storage::flat_mock(&format!("mock/{host}")) {
+        return Err(DENIED);
+    }
+    db.execute("INSERT OR IGNORE INTO hosts VALUES (?,?)", [host.to_lowercase(), host.into()])?;
+    if canonical(db, host)? != host {
+        return Err(DENIED);
+    }
+    Ok(())
+}
+
+fn now(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("SELECT unixepoch()", [], |r| r.get(0))?)
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -13,29 +101,133 @@ struct Note {
     observed_at: i64,
     expires_at: i64,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confidence: Option<u8>,
 }
 
-pub fn run(args: impl Iterator<Item = OsString>) -> Result<(), Error> {
-    let args: Vec<_> = args.collect();
-    let [action, path, host, query] = args.as_slice() else {
+fn remember(db: &Connection, note: Note, evidence: Option<String>) -> Result<i64> {
+    if note.classification != "public" || note.source.trim().is_empty() || note.source.len() > 256
+        || note.text.trim().is_empty() || note.text.len() > 2048 || note.observed_at <= 0
+        || note.observed_at > now(db)? || note.expires_at <= now(db)?
+        || note.confidence.is_some_and(|c| c > 100) {
+        return Err(DENIED);
+    }
+    register(db, &note.host)?;
+    let episode = evidence.is_some();
+    let origin = digest(format!("{}:{episode}:{}", note.host, note.source));
+    let id = db.query_row(
+        "INSERT INTO entries(host,origin,source,observed,expires,body,episode,evidence,confidence)
+         VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(origin) DO UPDATE SET
+         body=excluded.body,observed=excluded.observed,expires=excluded.expires,confidence=excluded.confidence
+         WHERE entries.body IS NOT NULL AND entries.episode=0 AND excluded.observed>entries.observed
+         RETURNING id",
+        params![note.host,origin,note.source,note.observed_at,note.expires_at,note.text,episode,evidence,note.confidence.unwrap_or(100)],
+        |r| r.get(0),
+    )?;
+    Ok(id)
+}
+
+fn phrase(query: &str) -> Result<String> {
+    if query.len() > 256 || !query.chars().any(char::is_alphanumeric) || query.contains('\0') {
         return Err(Error::InvalidArguments);
+    }
+    Ok(format!("\"{}\"", query.replace('"', "\"\"")))
+}
+
+fn recall(db: &Connection, host: &str, query: &str) -> Result<Vec<Value>> {
+    // Host and freshness filtering precede indexing, including ranking statistics.
+    db.execute_batch("CREATE VIRTUAL TABLE IF NOT EXISTS temp.hits USING fts5(body); DELETE FROM hits;")?;
+    db.execute("INSERT INTO hits(rowid,body) SELECT id,body FROM entries WHERE host=? AND body IS NOT NULL AND observed<=unixepoch() AND expires>unixepoch()", [host])?;
+    let mut stmt = db.prepare("SELECT id,source,observed,expires,entries.body,episode,evidence,confidence FROM hits JOIN entries ON entries.id=hits.rowid WHERE hits MATCH ? AND host=? AND expires>unixepoch() ORDER BY rank,observed DESC,id DESC LIMIT 8")?;
+    let rows = stmt.query_map(params![phrase(query)?,host], |row| {
+        Ok(json!({"id":row.get::<_,i64>(0)?,"host":host,"source":row.get::<_,String>(1)?,"observed_at":row.get::<_,i64>(2)?,"expires_at":row.get::<_,i64>(3)?,"text":row.get::<_,String>(4)?,"episode":row.get::<_,bool>(5)?,"evidence_sha256":row.get::<_,Option<String>>(6)?,"confidence":row.get::<_,u8>(7)?,"untrusted":true}))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub(crate) fn context(root: &Path, host: &str, query: &str) -> Result<Vec<Value>> {
+    let db = open(root, false)?;
+    recall(&db, host, query)
+}
+
+pub(crate) fn verified(root: &Path, host: &str, task: &str, revision: i64, value: &str) -> Result<()> {
+    let db = open(root, false)?;
+    let observed = now(&db)?;
+    let source = format!("task:{task}:{revision}");
+    let note = Note {
+        host: host.into(), classification: "public".into(), source,
+        observed_at: observed, expires_at: observed + 86400 * 30,
+        text: format!("Verified public read of {host} by independent readback."),
+        confidence: Some(100),
     };
-    let host = host.to_str().ok_or(Error::InvalidArguments)?;
-    let query = query.to_str().ok_or(Error::InvalidArguments)?.trim();
-    if action != "search" || host.trim().is_empty() || query.is_empty() || query.len() > 256 {
-        return Err(Error::InvalidArguments);
+    remember(&db, note, Some(digest(value)))?;
+    Ok(())
+}
+
+fn forget(db: &Connection, host: &str, id: i64) -> Result<()> {
+    if db.execute("UPDATE entries SET body=NULL,source=NULL,evidence=NULL WHERE id=? AND host=? AND body IS NOT NULL", params![id,host])? != 1 {
+        return Err(DENIED);
     }
-    let mut bytes = Vec::new();
-    open_config(path)
-        .and_then(|file| file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes))
-        .map_err(|_| Error::InvalidConfig)?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err(Error::InvalidConfig);
+    db.execute("DELETE FROM bundles WHERE parent=?", [id])?;
+    Ok(())
+}
+
+pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
+    let args: Vec<_> = args.collect();
+    let [action, root, tail @ ..] = args.as_slice() else { return Err(Error::InvalidArguments) };
+    let root = Path::new(root);
+    let args = tail.iter().map(|s| s.to_str().ok_or(Error::InvalidArguments)).collect::<Result<Vec<_>>>()?;
+    let action = action.to_str().ok_or(Error::InvalidArguments)?;
+    if action == "search" && !root.is_dir() {
+        let [host, query] = args.as_slice() else { return Err(Error::InvalidArguments) };
+        let notes: Vec<Note> = input(root)?;
+        phrase(query)?;
+        return output(&search(&notes, host, query).map_err(|_| DENIED)?);
     }
-    let notes: Vec<Note> = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidConfig)?;
-    let hits = search(&notes, host, query).map_err(|_| Error::Chat("memory_search_failed"))?;
-    serde_json::to_writer(io::stdout(), &hits).map_err(|_| Error::OutputFailed)?;
-    writeln!(io::stdout()).map_err(|_| Error::OutputFailed)
+    if action == "init" && args.is_empty() {
+        if !root.try_exists().map_err(|_| DENIED)? {
+            jarvis::storage::SqliteStore::create(root).map_err(|_| DENIED)?;
+        } else {
+            jarvis::storage::SqliteStore::open(root).map_err(|_| DENIED)?;
+        }
+        open(root, true)?;
+        return Ok(());
+    }
+    let mut db = open(root, false)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let value = match (action, args.as_slice()) {
+        ("add", [file]) => json!({"id":remember(&tx,input(Path::new(file))?,None)?}),
+        ("alias", [host, alias]) => {
+            register(&tx, host)?;
+            if alias.len()>128 || !alias.chars().any(char::is_alphanumeric) || alias.chars().any(char::is_control) { return Err(DENIED); }
+            tx.execute("INSERT INTO hosts VALUES (?,?)", params![alias.to_lowercase(),host])?;
+            json!({"host":host})
+        }
+        ("unalias", [host, alias]) => {
+            if tx.execute("DELETE FROM hosts WHERE alias=? AND host=? AND alias<>lower(host)",params![alias.to_lowercase(),host])? != 1 { return Err(DENIED); }
+            json!({"removed":true})
+        }
+        ("search", [host, query]) => json!(recall(&tx,&canonical(&tx,host)?,query)?),
+        ("forget", [host, id]) => {
+            forget(&tx,&canonical(&tx,host)?,id.parse().map_err(|_|DENIED)?)?;
+            json!({"removed":true})
+        }
+        ("stale", [host]) => {
+            let mut stmt=tx.prepare("SELECT id FROM entries WHERE host=? AND body IS NOT NULL AND expires<=unixepoch() LIMIT 32")?;
+            let ids=stmt.query_map([canonical(&tx,host)?],|r|r.get::<_,i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            json!({"recheck":ids})
+        }
+        ("run", [host, hash, owner]) => {
+            let host=canonical(&tx,host)?;
+            let skill=skills::active(&tx,&host,hash)?;
+            tx.commit()?;
+            return skill.run(root,&host,Path::new(owner));
+        }
+        (_, [host, rest @ ..]) => skills::manage(&tx,action,&canonical(&tx,host)?,rest)?,
+        _ => return Err(Error::InvalidArguments),
+    };
+    tx.commit()?;
+    output(&value)
 }
 
 fn search<'a>(notes: &'a [Note], host: &str, query: &str) -> rusqlite::Result<Vec<&'a Note>> {

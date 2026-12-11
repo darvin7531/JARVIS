@@ -334,6 +334,19 @@ fn configured_model_decides_again_using_untrusted_observation() {
             owner["inert_text"] = json!("repeat");
         }
         let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        if case == "finish" {
+            let note = root.join("note.json");
+            std::fs::write(&note, json!({"host":"item","classification":"public","source":"review","text":"Caddy proxy","observed_at":1,"expires_at":4102444800_i64}).to_string()).unwrap();
+            for action in ["init", "add"] {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_jarvis"));
+                cmd.args(["memory", action]).arg(&root);
+                if action == "add" {
+                    cmd.arg(&note);
+                }
+                assert!(cmd.status().unwrap().success());
+            }
+            owner["memory_query"] = json!("proxy");
+        }
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("config.json"), config.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -367,6 +380,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
         }
         let prompts = server.join().unwrap();
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
+        if case == "finish" {
+            let note = &first_prompt["memory_untrusted"]["data"][0];
+            assert_eq!(note["text"], "Caddy proxy");
+            assert_eq!(note["untrusted"], true);
+        }
         let names: Vec<_> = first_prompt["tools"]
             .as_array()
             .unwrap()
