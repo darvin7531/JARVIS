@@ -54,9 +54,10 @@ fn check_read(disconnected: bool) {
         expires_at: expiry,
     };
     let mut broker = Broker::with_approval(contract, store, "one".into(), "task".into(), 1);
-    let mut wrong = request.clone();
-    wrong.arguments["text"] = "0".repeat(64).into();
-    assert_eq!(broker.call(&wrong), Err(BrokerError::InvalidArguments));
+    let mut request = request;
+    request.arguments["text"] = "0".repeat(64).into();
+    assert_eq!(broker.call(&request), Err(BrokerError::InvalidArguments));
+    request.arguments["text"] = RUNNER_OPERATION_ID.into();
     assert_eq!(broker.executions(), 0);
     if disconnected {
         assert_eq!(broker.call(&request), Err(BrokerError::OutcomeUncertain));

@@ -1677,7 +1677,8 @@ fn observe_inner(
             "observation_views":views,
             "completed_actions_untrusted":completed,
             "instructions":instructions
-        }).to_string();
+        })
+        .to_string();
         let class = match owner.data_class {
             DataClass::Public => jarvis::inference::DataClass::Public,
             DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
@@ -1900,7 +1901,9 @@ fn observe_inner(
                 return Err("agent_steps");
             }
             match model_decision(&observations, &completed)? {
-                MockResult::Tool { .. } if index + 1 == owner.max_steps => return Err("agent_steps"),
+                MockResult::Tool { .. } if index + 1 == owner.max_steps => {
+                    return Err("agent_steps")
+                }
                 MockResult::Tool { request } => {
                     value = if request.tool == "inert" {
                         inert(&request)?
