@@ -53,13 +53,13 @@ fn search<'a>(notes: &'a [Note], host: &str, query: &str) -> rusqlite::Result<Ve
         {
             db.execute(
                 "INSERT INTO notes(rowid,text) VALUES (?1,?2)",
-                params![id, note.text],
+                params![id as i64, note.text],
             )?;
         }
     }
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
     let mut stmt =
         db.prepare("SELECT rowid FROM notes WHERE notes MATCH ? ORDER BY rank,rowid LIMIT 8")?;
-    let rows = stmt.query_map([phrase], |row| Ok(&notes[row.get::<_, usize>(0)?]))?;
+    let rows = stmt.query_map([phrase], |row| Ok(&notes[row.get::<_, i64>(0)? as usize]))?;
     rows.collect()
 }
