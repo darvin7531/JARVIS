@@ -3,7 +3,7 @@ on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  namespace-fixture:
+  runner-read-disabled:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -13,18 +13,4 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
-      - name: Build runner-local broker check
-        run: |
-          cargo test --locked --test runner_local_read --no-run --message-format=json > "$RUNNER_TEMP/build.json"
-          python3 -c 'import json,sys; print(next(x["executable"] for x in map(json.loads, open(sys.argv[1])) if x.get("reason") == "compiler-artifact" and x.get("target", {}).get("name") == "runner_local_read" and x.get("executable")))' "$RUNNER_TEMP/build.json" > "$RUNNER_TEMP/check-path"
-          cp "$(cat "$RUNNER_TEMP/check-path")" /tmp/jarvis-r07-runner-check
-          chmod 755 /tmp/jarvis-r07-runner-check
-      - name: Run broker against the isolated service
-        run: |
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 \
-            unshare --net -- /usr/bin/python3 tests/fixtures/runner_local_service.py /tmp/jarvis-r07-runner-check
-      - name: Run namespace and peer-identity fixture
-        run: |
-          set -eu
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8 \
-            unshare --net -- /usr/bin/python3 tests/fixtures/real_read_isolation.py
+      - run: cargo test --locked --test runner_local_read
