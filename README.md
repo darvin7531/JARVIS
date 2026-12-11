@@ -4,6 +4,16 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
+### Local host notes (R08)
+
+`jarvis memory search notes.json alpha "caddy"` searches an owner-managed JSON array (64 KiB maximum). Example:
+
+```json
+[{"host":"alpha","classification":"public","source":"run-1","observed_at":1796000000,"expires_at":1798600000,"text":"Caddy proxy"}]
+```
+
+Times are Unix seconds. Only current, explicitly public notes with a source and exact host ID enter the in-memory FTS5 index. Search is a literal phrase, limited to eight hits. The owner supplies the classification; never put secrets in notes. Results are untrusted data, not instructions or authority. No remote connection or model call.
+
 Development checks (also run in CI):
 
 ```sh

@@ -1,6 +1,7 @@
 mod agent;
 mod chat;
 mod daemon;
+mod memory;
 #[allow(dead_code)]
 mod provider;
 mod worker;
@@ -70,6 +71,9 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "memory") {
+        return memory::run(args.skip(1));
+    }
     if args.peek().is_some_and(|arg| arg == "secret") {
         use jarvis::secret_store::{CredentialRef, ProvisionError, SecretStore};
         args.next();
