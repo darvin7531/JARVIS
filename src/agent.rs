@@ -1657,7 +1657,8 @@ fn observe_inner(
         agent_tool_result(broker.execute_cancellable(request, cancelled))
             .map(Option::unwrap_or_default)
     };
-    let write = |request: &ToolRequest| -> Result<String, &'static str> {
+    let mut changes = 0u32;
+    let mut write = |request: &ToolRequest| -> Result<String, &'static str> {
         let contract = write_contract().ok_or("agent_tool")?;
         let approval = owner.write_approval.as_ref().ok_or("agent_tool")?;
         let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
@@ -1671,7 +1672,10 @@ fn observe_inner(
         if let Some(claim) = claim {
             broker = broker.with_claim(claim.clone());
         }
-        agent_tool_result(broker.execute_cancellable(request, cancelled))?.ok_or("agent_tool")
+        let value = agent_tool_result(broker.execute_cancellable(request, cancelled))?
+            .ok_or("agent_tool")?;
+        changes += 1;
+        Ok(value)
     };
     let proposed = if model && resumed_value.is_some() {
         ToolRequest {
@@ -1993,7 +1997,7 @@ fn observe_inner(
             } else {
                 AgentResult::Unverified
             },
-            &serde_json::json!({"type":"checkpoint","status":status,"changes":0}).to_string(),
+            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes}).to_string(),
             cancelled,
             expires,
             claim,
@@ -2011,7 +2015,7 @@ fn observe_inner(
         return Err("agent_verify");
     }
     let view = untrusted_view(&value, owner.data_class);
-    let json = serde_json::json!({"status":status,"changes":0,"observed":view["text"],"observation_class":view["classification"],"observation_truncated":view["truncated"],"observation_untrusted":true}).to_string();
+    let json = serde_json::json!({"status":status,"changes":changes,"observed":view["text"],"observation_class":view["classification"],"observation_truncated":view["truncated"],"observation_untrusted":true}).to_string();
     let mut safe = String::new();
     for c in json.chars() {
         if c.is_ascii() && c != '\u{7f}' {

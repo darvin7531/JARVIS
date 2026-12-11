@@ -395,6 +395,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let pending: i64 = db.query_row("SELECT count(*) FROM tool_executions WHERE approval_id='write' AND pending=1", [], |r| r.get(0)).unwrap();
                 assert_eq!(pending, 1);
             }
+            if matches!(case, "write_uncertain" | "write_replay") {
+                let results: i64 = db.query_row("SELECT count(*) FROM events WHERE event LIKE '%\"status\":\"verified\"%' OR event LIKE '%\"status\":\"verification_failed\"%'", [], |r| r.get(0)).unwrap();
+                assert_eq!(results, 0);
+                assert!(output.stdout.is_empty());
+            }
         }
         assert_eq!(
             state,
