@@ -24,15 +24,16 @@ jobs:
           chmod 1777 "$dir"
           export JARVIS_EXECUTOR_SOCKET="$dir/executor.sock"
           export JARVIS_EXECUTOR_UID="$(id -u jarvis-executor)"
-          export JARVIS_VERIFIER_FILE="$dir/resource/value"
+          export JARVIS_VERIFIER_FILE="$dir/resource/evidence"
           export JARVIS_EXECUTOR_REQUEST_LOG="$dir/requests"
           sudo -u jarvis-executor touch "$JARVIS_EXECUTOR_REQUEST_LOG"
           sudo install -d -o root -g root -m 0755 "$dir/resource"
-          printf '%s' 'separate-uid fixture' | sudo tee "$JARVIS_VERIFIER_FILE" >/dev/null
+          printf '%s' 'separate-uid fixture' | sudo tee "$dir/resource/value" >/dev/null
+          python3 -c 'import hashlib,json; r={"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}}; b=json.dumps(r,separators=(",",":"),ensure_ascii=False).encode(); print(json.dumps({"request":r,"request_sha256":hashlib.sha256(b).hexdigest(),"observed":"separate-uid fixture"}))' | sudo tee "$JARVIS_VERIFIER_FILE" >/dev/null
           printf '%s' 'different fixture' | sudo tee "$dir/resource/other" >/dev/null
-          sudo chmod 0444 "$JARVIS_VERIFIER_FILE" "$dir/resource/other"
+          sudo chmod 0444 "$JARVIS_VERIFIER_FILE" "$dir/resource/value" "$dir/resource/other"
           install -m 0644 tests/fixtures/isolated_executor.py "$dir/executor.py"
-          sudo -u jarvis-executor python3 "$dir/executor.py" "$JARVIS_EXECUTOR_SOCKET" "$(id -u)" "$JARVIS_VERIFIER_FILE" "$JARVIS_EXECUTOR_REQUEST_LOG" &
+          sudo -u jarvis-executor python3 "$dir/executor.py" "$JARVIS_EXECUTOR_SOCKET" "$(id -u)" "$dir/resource/value" "$JARVIS_EXECUTOR_REQUEST_LOG" &
           server=$!
           trap 'sudo pkill -u jarvis-executor || true; wait "$server" || true; sudo rm -rf "$dir/resource"; rm -rf "$dir"' EXIT
           for i in $(seq 1 100); do [ -S "$JARVIS_EXECUTOR_SOCKET" ] && break; sleep .1; done

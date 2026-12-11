@@ -1128,11 +1128,22 @@ fn run_owner_inner(
             DataClass::Public => "public",
             DataClass::Sensitive => "sensitive",
         };
+        let evidence = if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
+            || std::env::var_os("JARVIS_EXECUTOR_UID").is_some()
+        {
+            match &outcome {
+                ExecutionOutcome::Executed(Some(value)) if value == &owner.expected => {
+                    jarvis::tool_policy::verify_isolated_evidence(&proposal, value)
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let verified = if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
             || std::env::var_os("JARVIS_EXECUTOR_UID").is_some()
         {
-            matches!(outcome, ExecutionOutcome::Executed(ref value) if value.as_deref().unwrap_or_default() == owner.expected
-                && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, value.as_deref().unwrap_or_default()))
+            evidence.is_some()
         } else {
             matches!(state, Ok((ref value, Some(ref stored_class))) if value == &owner.expected && stored_class == class)
                 && matches!(outcome, ExecutionOutcome::Executed(ref value) if value.as_deref().unwrap_or_default() == owner.expected)
@@ -1166,7 +1177,7 @@ fn run_owner_inner(
                 } else {
                     AgentResult::Unverified
                 },
-                &serde_json::json!({"type":"checkpoint", "status":status, "changes":0}).to_string(),
+                &serde_json::json!({"type":"checkpoint", "status":status, "changes":0, "evidence_sha256":evidence}).to_string(),
                 &cancelled,
                 expires,
                 claim,
@@ -2006,9 +2017,19 @@ fn observe_inner(
     if cancelled.load(Ordering::Relaxed) {
         return Err("cancelled");
     }
+    let isolated = std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_some()
+        || std::env::var_os("JARVIS_EXECUTOR_UID").is_some();
+    let evidence = if isolated {
+        jarvis::tool_policy::verify_isolated_evidence(&request, &value)
+    } else {
+        None
+    };
     let verified = jarvis::tool_policy::supports_independent_verification("read")
-        && read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
-        && jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value);
+        && if isolated {
+            evidence.is_some()
+        } else {
+            read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
+        };
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
@@ -2058,7 +2079,7 @@ fn observe_inner(
             } else {
                 AgentResult::Unverified
             },
-            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes}).to_string(),
+            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes,"evidence_sha256":evidence}).to_string(),
             cancelled,
             expires,
             claim,

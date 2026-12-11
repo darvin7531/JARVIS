@@ -490,45 +490,47 @@ impl Broker {
     }
 }
 
-/// Verify the one synthetic external fixture independently of the executor.
-/// The trusted provisioner maps mock/item to a root-owned immutable file.
-pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str) -> bool {
+/// Verify a synthetic fixture against evidence provisioned outside the executor.
+/// Returns a digest suitable for a durable verification record.
+pub fn verify_isolated_evidence(request: &ToolRequest, observed: &str) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     use std::path::{Component, PathBuf};
 
-    if std::env::var_os("JARVIS_EXECUTOR_SOCKET").is_none()
-        && std::env::var_os("JARVIS_EXECUTOR_UID").is_none()
+    use sha2::{Digest, Sha256};
+
+    if request.tool != "read"
+        || request.action != "read"
+        || request.resource != "mock/item"
+        || request.data_class != DataClass::Public
+        || request.arguments != serde_json::json!({"text": ""})
     {
-        return true;
-    }
-    if resource != "mock/item" || class != DataClass::Public {
-        return false;
+        return None;
     }
     let Some(path) = std::env::var_os("JARVIS_VERIFIER_FILE") else {
-        return false;
+        return None;
     };
     let path = std::path::Path::new(&path);
     if !path.is_absolute() {
-        return false;
+        return None;
     }
     let mut current = PathBuf::new();
     for component in path.components() {
         match component {
             Component::RootDir | Component::Normal(_) => current.push(component.as_os_str()),
-            _ => return false,
+            _ => return None,
         }
         let Ok(meta) = std::fs::symlink_metadata(&current) else {
-            return false;
+            return None;
         };
         let uid = unsafe { libc::geteuid() };
         if meta.file_type().is_symlink() || (meta.uid() != 0 && meta.uid() != uid) {
-            return false;
+            return None;
         }
         if current != path
             && (!meta.is_dir() || (meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0))
         {
-            return false;
+            return None;
         }
     }
     let Ok(file) = std::fs::OpenOptions::new()
@@ -536,18 +538,34 @@ pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
         .open(path)
     else {
-        return false;
+        return None;
     };
     let Ok(meta) = file.metadata() else {
-        return false;
+        return None;
     };
     if !meta.is_file() || meta.uid() != 0 || meta.mode() & 0o222 != 0 || meta.len() > 4096 {
-        return false;
+        return None;
     }
     let mut bytes = Vec::new();
-    file.take(4097).read_to_end(&mut bytes).is_ok()
-        && bytes.len() <= 4096
-        && bytes == observed.as_bytes()
+    if file.take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
+        return None;
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Evidence {
+        request: ToolRequest,
+        request_sha256: String,
+        observed: String,
+    }
+    let evidence: Evidence = serde_json::from_slice(&bytes).ok()?;
+    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(request).ok()?));
+    if evidence.request != *request
+        || evidence.request_sha256 != fingerprint
+        || evidence.observed != observed
+    {
+        return None;
+    }
+    Some(format!("{:x}", Sha256::digest(&bytes)))
 }
 
 // Linux peer credentials authenticate the dedicated executor account, not its

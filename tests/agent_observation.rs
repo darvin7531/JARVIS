@@ -190,7 +190,10 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
             .args(["-u", "jarvis-executor", "python3", "-c", attack])
             .arg(std::env::var_os("JARVIS_EXECUTOR_UID").unwrap())
             .arg(unsafe { libc::geteuid() }.to_string())
-            .arg(std::env::var_os("JARVIS_VERIFIER_FILE").unwrap())
+            .arg(
+                std::path::PathBuf::from(std::env::var_os("JARVIS_VERIFIER_FILE").unwrap())
+                    .with_file_name("value"),
+            )
             .arg(secret_dir.join("fixture"))
             .arg(root.join("jarvis.sqlite3"))
             .status()
@@ -360,7 +363,25 @@ fn check_observation(case: &str, context: &str, value: &str, model: &str) {
     );
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let counts: (i64, i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_approvals WHERE id IN ('first','verify') AND consumed=1), (SELECT count(*) FROM tool_executions WHERE approval_id IN ('first','verify') AND pending=0), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-    assert_eq!(counts, (2, 2, 2));
+    assert_eq!(
+        counts,
+        if case == "isolated_present" {
+            (1, 1, 1)
+        } else {
+            (2, 2, 2)
+        }
+    );
+    if case == "isolated_present" {
+        let event: String = db.query_row("SELECT event FROM events WHERE event LIKE '%evidence_sha256%' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+        let event: serde_json::Value = serde_json::from_str(&event).unwrap();
+        assert_eq!(event["evidence_sha256"].as_str().unwrap().len(), 64);
+        assert!(jarvis::tool_policy::verify_isolated_evidence(&request, value).is_some());
+        assert!(jarvis::tool_policy::verify_isolated_evidence(&request, "wrong").is_none());
+        let mut wrong = request;
+        wrong.resource = "mock/other".into();
+        assert!(jarvis::tool_policy::verify_isolated_evidence(&wrong, value).is_none());
+        assert!(jarvis::tool_policy::verify_isolated_evidence(&wrong, "wrong").is_none());
+    }
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
