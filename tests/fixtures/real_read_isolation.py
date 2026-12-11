@@ -3,6 +3,7 @@
 import json
 import os
 import resource
+import shutil
 import socket
 import struct
 import subprocess
@@ -69,6 +70,9 @@ def main():
     assert links == ['lo'], links
     with tempfile.TemporaryDirectory(prefix='jarvis-read-', dir='/run') as directory:
         os.chmod(directory, 0o755)
+        script = directory + '/executor.py'
+        shutil.copyfile(__file__, script)
+        os.chmod(script, 0o644)
         path = directory + '/service.sock'
         with socket.socket(socket.AF_UNIX) as listener:
             listener.bind(path)
@@ -80,7 +84,7 @@ def main():
                 os._exit(0)
             listener.close()
             try:
-                subprocess.run([sys.executable, os.path.abspath(__file__), path],
+                subprocess.run([sys.executable, script, path],
                                check=True, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C.UTF-8'},
                                user=EXECUTOR_UID, group=EXECUTOR_UID,
                                extra_groups=(), close_fds=True,
