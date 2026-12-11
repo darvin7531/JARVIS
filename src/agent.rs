@@ -1627,7 +1627,7 @@ fn observe_inner(
             denied_resources: vec![],
             data_class: owner.data_class,
             permitted_text: if owner.read_tool.is_some() {
-                jarvis::tool_policy::RUNNER_FINGERPRINT.into()
+                jarvis::tool_policy::RUNNER_OPERATION_ID.into()
             } else {
                 String::new()
             },
@@ -1696,7 +1696,7 @@ fn observe_inner(
             denied_resources: vec![],
             data_class: owner.data_class,
             permitted_text: if owner.read_tool.is_some() {
-                jarvis::tool_policy::RUNNER_FINGERPRINT.into()
+                jarvis::tool_policy::RUNNER_OPERATION_ID.into()
             } else {
                 String::new()
             },

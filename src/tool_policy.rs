@@ -151,7 +151,7 @@ fn definition(name: &str) -> Option<&'static ToolDefinition> {
 impl ToolDefinition {
     fn schema(&self) -> Value {
         if self.executor == Executor::RunnerRead {
-            return serde_json::json!({"type":"object", "required":["text", "endpoint"], "additionalProperties":false, "properties":{"text":{"const":RUNNER_FINGERPRINT}, "endpoint":{"const":RUNNER_ENDPOINT}}});
+            return serde_json::json!({"type":"object", "required":["text", "endpoint"], "additionalProperties":false, "properties":{"text":{"const":RUNNER_OPERATION_ID}, "endpoint":{"const":RUNNER_ENDPOINT}}});
         }
         serde_json::json!({
             "type": "object",
@@ -227,7 +227,7 @@ pub fn validate_tool(name: &str, arguments: &Value) -> Result<RegisteredTool, Br
     } else {
         inert_text(arguments, definition.max_text_bytes).ok_or(BrokerError::InvalidArguments)?
     }.to_owned();
-    if definition.executor == Executor::RunnerRead && text != RUNNER_FINGERPRINT {
+    if definition.executor == Executor::RunnerRead && text != RUNNER_OPERATION_ID {
         return Err(BrokerError::InvalidArguments);
     }
     Ok(match definition.executor {
@@ -435,7 +435,8 @@ impl Broker {
         {
             return Err(BrokerError::Denied);
         }
-        if matches!(tool, RegisteredTool::RunnerRead { .. }) && !runner_isolated() {
+        // Disabled until the remaining sandbox protections are independently verified.
+        if matches!(tool, RegisteredTool::RunnerRead { .. }) {
             return Err(BrokerError::Denied);
         }
         let contract = &self.contract;
@@ -511,6 +512,9 @@ impl Broker {
                 }
             }
             (Executor::RunnerRead, RegisteredTool::RunnerRead { .. }) => {
+                if !runner_socket_trusted() {
+                    return Err(BrokerError::OutcomeUncertain);
+                }
                 isolated_read(
                     std::ffi::OsStr::new(RUNNER_ENDPOINT),
                     std::ffi::OsStr::new("22001"), request,
@@ -598,10 +602,20 @@ pub fn verify_isolated_evidence(resource: &str, class: DataClass, observed: &str
         && bytes == observed.as_bytes()
 }
 
-// The fingerprint identifies the fixed socket, peer UID, and operation; it is
-// carried in the approved request, not selected from the environment.
+// This constant binds the approved request to an operation; it is not authentication.
 pub const RUNNER_ENDPOINT: &str = "/run/jarvis-r07-read/service.sock";
-pub const RUNNER_FINGERPRINT: &str = "afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275";
+pub const RUNNER_OPERATION_ID: &str = "afea7a84688dc7f85f56fbff7dd8b4add5701e48c1b88a0f78b3dda844634275";
+
+fn runner_socket_trusted() -> bool {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    ["/", "/run", "/run/jarvis-r07-read"].iter().all(|path| {
+        std::fs::symlink_metadata(path).is_ok_and(|m| {
+            m.is_dir() && m.uid() == 0 && m.mode() & 0o022 == 0
+        })
+    }) && std::fs::symlink_metadata(RUNNER_ENDPOINT).is_ok_and(|m| {
+        m.file_type().is_socket() && m.uid() == 0 && m.mode() & 0o7777 == 0o666
+    })
+}
 
 fn runner_isolated() -> bool {
     use std::os::unix::fs::MetadataExt;
@@ -746,6 +760,21 @@ fn isolated_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires disposable Actions namespace fixture"]
+    fn runner_service_auth() {
+        let valid = std::env::var("VALID").unwrap() == "1";
+        assert_eq!(runner_socket_trusted(), valid);
+        if valid {
+            let request = ToolRequest {
+                tool: "runner_read".into(), action: "read".into(),
+                resource: "fixture/item".into(), data_class: DataClass::Public,
+                arguments: serde_json::json!({"text": RUNNER_OPERATION_ID, "endpoint": RUNNER_ENDPOINT}),
+            };
+            assert_eq!(isolated_read(RUNNER_ENDPOINT.as_ref(), "22001".as_ref(), &request, || true), Ok(Some("fixture value".into())));
+        }
+    }
     use crate::storage::{ReconciliationOutcome, SqliteStore, Task};
     use std::io::{Read, Write};
     use std::os::fd::AsRawFd;

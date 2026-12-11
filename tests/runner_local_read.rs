@@ -1,5 +1,5 @@
 use jarvis::storage::{SqliteStore, Task};
-use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest, RUNNER_ENDPOINT, RUNNER_FINGERPRINT};
+use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest, RUNNER_ENDPOINT, RUNNER_OPERATION_ID};
 use std::time::{Duration, SystemTime};
 
 #[test]
@@ -9,10 +9,10 @@ fn approved_runner_read_is_durable_and_single_use() {
     let mut store = SqliteStore::create(&root).unwrap();
     store.create_task(&Task { id: "task".into(), version: 1, title: "fixture".into() }, "created", &[]).unwrap();
     store.initialize_tool_budget(1).unwrap();
-    let request = ToolRequest { tool: "runner_read".into(), action: "read".into(), resource: "fixture/item".into(), data_class: DataClass::Public, arguments: serde_json::json!({"text": RUNNER_FINGERPRINT, "endpoint": RUNNER_ENDPOINT}) };
+    let request = ToolRequest { tool: "runner_read".into(), action: "read".into(), resource: "fixture/item".into(), data_class: DataClass::Public, arguments: serde_json::json!({"text": RUNNER_OPERATION_ID, "endpoint": RUNNER_ENDPOINT}) };
     let expiry = SystemTime::now() + Duration::from_secs(60);
     store.issue_tool_approval("one", "task", 1, &request, expiry).unwrap();
-    let contract = TaskContract { scopes: vec![Scope::Read], tool: request.tool.clone(), action: request.action.clone(), resource: request.resource.clone(), denied_resources: vec![], data_class: DataClass::Public, permitted_text: RUNNER_FINGERPRINT.into(), expires_at: expiry };
+    let contract = TaskContract { scopes: vec![Scope::Read], tool: request.tool.clone(), action: request.action.clone(), resource: request.resource.clone(), denied_resources: vec![], data_class: DataClass::Public, permitted_text: RUNNER_OPERATION_ID.into(), expires_at: expiry };
     let mut broker = Broker::with_approval(contract, store, "one".into(), "task".into(), 1);
     assert_eq!(broker.call(&request), Ok("fixture value".into()));
     assert_eq!(broker.executions(), 1);
@@ -33,7 +33,7 @@ fn agent_dispatches_approved_runner_read_without_claiming_verification() {
     let mut store = SqliteStore::create(&root).unwrap();
     store.create_task(&Task { id: "task".into(), version: 1, title: "fixture".into() }, "created", &[]).unwrap();
     store.initialize_tool_budget(1).unwrap();
-    let request = ToolRequest { tool: "runner_read".into(), action: "read".into(), resource: "fixture/item".into(), data_class: DataClass::Public, arguments: serde_json::json!({"text": RUNNER_FINGERPRINT, "endpoint": RUNNER_ENDPOINT}) };
+    let request = ToolRequest { tool: "runner_read".into(), action: "read".into(), resource: "fixture/item".into(), data_class: DataClass::Public, arguments: serde_json::json!({"text": RUNNER_OPERATION_ID, "endpoint": RUNNER_ENDPOINT}) };
     let expiry = SystemTime::now() + Duration::from_secs(60);
     store.issue_tool_approval("one", "task", 1, &request, expiry).unwrap();
     drop(store);
