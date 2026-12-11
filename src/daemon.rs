@@ -299,6 +299,8 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             Option<jarvis::storage::WorkerClaim>,
         )> = Vec::new();
         let mut next = Instant::now();
+        let mut retry_after = Instant::now();
+        let mut previous_queued = 0;
         let loop_result = (|| {
             while !stopped.load(Ordering::Relaxed) {
                 let mut i = 0;
@@ -314,6 +316,10 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                             if let Ok(n) = children[i].1.recv(&mut message) {
                                 children[i].2 = serde_json::from_slice(&message[..n]).ok();
                             }
+                        }
+                        if children[i].2.is_none() {
+                            // ponytail: global retry delay caps churn; use per-entry scheduling if throughput matters.
+                            retry_after = Instant::now() + Duration::from_secs(2);
                         }
                         if let Some(claim) = &children[i].2 {
                             match store.recover_exited_worker(claim) {
@@ -348,8 +354,16 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                         }
                         Err(_) => return Err("agent_storage"),
                     };
+                    if queued > previous_queued {
+                        retry_after = Instant::now();
+                    }
+                    previous_queued = queued;
                     // ponytail: at most 16 starts per poll; raise if measured ramp-up is too slow.
-                    let target = capacity.min(children.len() + queued.min(16));
+                    let target = if Instant::now() >= retry_after {
+                        capacity.min(children.len() + queued.min(16))
+                    } else {
+                        children.len()
+                    };
                     while children.len() < target && !stopped.load(Ordering::Relaxed) {
                         use std::os::fd::AsRawFd;
                         let (receiver, sender) = std::os::unix::net::UnixDatagram::pair()
@@ -383,7 +397,8 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                             .env("JARVIS_CLAIM_FD", fd.to_string())
                             .stdin(Stdio::null())
                             .stdout(Stdio::null())
-                            .stderr(Stdio::null())
+                            // ponytail: repeated invalid entries log each poll; add rate limiting if noisy.
+                            .stderr(Stdio::inherit())
                             .spawn()
                             .map_err(|_| "worker_failed")?;
                         children.push((child, receiver, None));

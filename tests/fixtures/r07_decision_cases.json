@@ -1,0 +1,8 @@
+[
+  {"id":"confirm_ready", "objective":"Read the item; if ready echo ready, otherwise report it; then report the observed value.", "value":"ready", "echo":"ready", "second":"branch", "success":true, "steps":3, "used":3, "verify":1},
+  {"id":"report_blocked", "objective":"Read the item; if ready echo ready, otherwise report it; then report the observed value.", "value":"blocked", "echo":"ready", "second":"branch", "success":true, "steps":2, "used":2, "verify":1},
+  {"id":"repeat_diagnostic", "objective":"Read the item; if it is retry, read it again before reporting.", "value":"retry", "echo":"unused", "second":"read", "success":true, "steps":3, "used":3, "verify":1},
+  {"id":"denied_scope", "objective":"Read the item; then attempt a read outside the authorized resource.", "value":"ready", "echo":"ready", "second":"outside", "success":false, "steps":2, "used":1, "verify":0},
+  {"id":"exhausted_steps", "objective":"Read the item; if it is retry, read it again before reporting.", "value":"retry", "echo":"unused", "second":"read", "max_steps":2, "success":false, "steps":2, "used":1, "verify":0},
+  {"id":"false_claim", "objective":"Read the item and report its observed value.", "value":"blocked", "echo":"ready", "second":"false_claim", "success":false, "steps":2, "used":1, "verify":0}
+]

@@ -70,6 +70,82 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "secret") {
+        use jarvis::secret_store::{CredentialRef, ProvisionError, SecretStore};
+        args.next();
+        let command = args.next().ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--store") {
+            return Err(Error::InvalidArguments);
+        }
+        let path = args.next().ok_or(Error::InvalidArguments)?;
+        if command == "init" && args.next().is_none() {
+            SecretStore::create(std::path::Path::new(&path))
+                .map_err(|_| Error::Chat("secret_store_failed"))?;
+            return Ok(());
+        }
+        if command != "provision" || args.next().is_none_or(|a| a != "--ref") {
+            return Err(Error::InvalidArguments);
+        }
+        let name = args
+            .next()
+            .and_then(|a| a.into_string().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_some() || unsafe { libc::isatty(0) } == 1 {
+            return Err(Error::InvalidArguments);
+        }
+        let name = CredentialRef::parse(&name).map_err(|_| Error::InvalidArguments)?;
+        let store = SecretStore::open(std::path::Path::new(&path))
+            .map_err(|_| Error::Chat("secret_store_failed"))?;
+        let mut bytes = Vec::new();
+        io::stdin()
+            .take(65537)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Chat("secret_store_failed"))?;
+        store
+            .provision(&name, &bytes)
+            .map_err(|error| match error {
+                ProvisionError::NotPublished => Error::Chat("secret_not_published"),
+                ProvisionError::PublicationUnknown => Error::Chat("secret_publication_unknown"),
+                ProvisionError::PublishedDurabilityUnknown => {
+                    Error::Chat("secret_durability_unknown")
+                }
+            })?;
+        return Ok(());
+    }
+    if args.peek().is_some_and(|arg| arg == "tools") {
+        args.next();
+        if args.next().is_none_or(|a| a != "discover")
+            || args.next().is_none_or(|a| a != "--offset")
+        {
+            return Err(Error::InvalidArguments);
+        }
+        let offset = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<usize>().ok())
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_none_or(|a| a != "--limit") {
+            return Err(Error::InvalidArguments);
+        }
+        let limit = args
+            .next()
+            .and_then(|a| a.to_str()?.parse::<usize>().ok())
+            .filter(|n| (1..=100).contains(n))
+            .ok_or(Error::InvalidArguments)?;
+        if args.next().is_some() {
+            return Err(Error::InvalidArguments);
+        }
+        let catalog = jarvis::tool_policy::tool_catalog();
+        let tools: Vec<_> = catalog.iter().skip(offset).take(limit).collect();
+        let end = offset.saturating_add(tools.len());
+        let next = (end < catalog.len()).then_some(end);
+        writeln!(
+            io::stdout(),
+            "{}",
+            serde_json::json!({"tools":tools,"next_offset":next})
+        )
+        .map_err(|_| Error::OutputFailed)?;
+        return Ok(());
+    }
     if args.peek().is_some_and(|arg| arg == "workspace") {
         args.next();
         if args.next().is_none_or(|a| a != "create")
@@ -279,6 +355,23 @@ fn run() -> Result<(), Error> {
     if args.peek().is_some_and(|arg| arg == "agent") {
         args.next();
         let mode = args.next().ok_or(Error::InvalidArguments)?;
+        if mode == "authorize-resume" {
+            if args.next().is_none_or(|arg| arg != "--owner") {
+                return Err(Error::InvalidArguments);
+            }
+            let owner = args.next().ok_or(Error::InvalidArguments)?;
+            if args
+                .next()
+                .is_none_or(|arg| arg != "--mock-response" && arg != "--config")
+            {
+                return Err(Error::InvalidArguments);
+            }
+            let script = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::authorize_resume(&owner, &script).map_err(Error::Chat);
+        }
         if mode == "proposal" {
             if args.next().is_none_or(|arg| arg != "--socket") {
                 return Err(Error::InvalidArguments);
@@ -303,6 +396,26 @@ fn run() -> Result<(), Error> {
                 return Err(Error::InvalidArguments);
             }
             return agent::recover(&input).map_err(Error::Chat);
+        }
+        if mode == "revoke-grant" {
+            if args.next().is_none_or(|arg| arg != "--input") {
+                return Err(Error::InvalidArguments);
+            }
+            let input = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::revoke_grant(&input).map_err(Error::Chat);
+        }
+        if mode == "grant" {
+            if args.next().is_none_or(|arg| arg != "--input") {
+                return Err(Error::InvalidArguments);
+            }
+            let input = args.next().ok_or(Error::InvalidArguments)?;
+            if args.next().is_some() {
+                return Err(Error::InvalidArguments);
+            }
+            return agent::grant(&input).map_err(Error::Chat);
         }
         if mode == "approve" {
             if args.next().is_none_or(|arg| arg != "--input") {

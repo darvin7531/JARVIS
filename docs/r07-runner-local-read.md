@@ -1,0 +1,11 @@
+# R07 runner-local read candidate
+
+`runner_read` is absent from the default registry. Only the disposable GitHub Actions job builds with `JARVIS_R07_CI=fixture`. This is a build selector, not authentication. The job runs a scripted two-step observation with a real Unix socket, not an autonomous model or a remote server.
+
+The trusted launcher creates new network, mount, IPC and PID namespaces, a read-only PID-only procfs and a minimal chroot with a private writable temporary directory. It clears the environment, closes extra descriptors, sets no-new-privileges and disables core dumps. The agent runs as UID/GID 22002 without supplementary groups. The service runs inside an empty nested root. The broker checks loopback, identity and limits; these checks alone cannot prove confinement outside the launcher.
+
+A trusted root provisioner creates the root-owned, non-writable socket directory, binds the root-owned socket, and drops to dedicated UID 22001 before listening. The broker checks the ownership and modes of the socket and its parent path, and checks the service UID using Linux `SO_PEERCRED`. The service UID cannot replace the socket. The fixed request constant identifies the approved operation; it is not a cryptographic fingerprint or proof of service code identity.
+
+This boundary assumes trusted root, exclusive dedicated UIDs, and no untrusted process under the service UID: any process with that UID can impersonate the service by inheriting or receiving the listening socket. It is not remote attestation. Do not enable on persistent hosts or where these assumptions do not hold.
+
+The agent can verify a single, non-resumed runner observation against `/run/jarvis-r07-evidence/fixture.json`, separately provisioned by trusted CI root, with root-owned non-writable parent directories and a root-owned read-only regular file. The file binds the exact tool, action, resource, public classification, endpoint, operation ID and value; the durable checkpoint records its SHA-256. Missing or untrusted evidence fails closed. Trusted root must not alter evidence during the run, and the agent must lack root or capabilities allowing it to alter these paths. The test checks the saved digest, consumed approval, settled execution and single budget charge.

@@ -70,6 +70,8 @@ jobs:
           '
       - name: Reject oversized prompt through budgeted CLI
         run: cargo test --locked --test budget_safety real_ollama_rejects_oversized_prompt -- --ignored
+      - name: Model-driven mock loop verification
+        run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
       - name: Stop runner
         if: always()
         run: docker rm -f ollama || true

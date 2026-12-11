@@ -12,6 +12,32 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - run: cargo test --locked --bin jarvis agent::tests::queued_worker_persists_completed_public_checkpoint -- --exact --nocapture
+      - run: cargo test --locked --lib storage::pending_resume_tests -- --nocapture
+      - run: python3 scripts/check_resume_fence_mutations.py
+      - run: cargo test --locked --bin jarvis agent::tests::model_resume_after_completed_observation_does_not_repeat_effects -- --exact --nocapture
+      - run: cargo test --locked --test mock_identity
+      - run: cargo test --locked --test mock_upgrade
+      - run: cargo test --locked --test mock_attestation
+      - run: cargo test --locked --test storage populated_checkpoint_versions_migrate_without_reviving_authority -- --exact --nocapture
+      - run: cargo test --locked --test agent_resume_cli -- --nocapture
+      - run: cargo test --locked --bin jarvis agent::tests::cancelled_checkpoint_never_resumes_after_crash -- --exact --nocapture
+      - run: cargo test --locked --bin jarvis agent::tests::safe_completed_mock_observation_resumes_after_process_exit -- --exact --nocapture
+      - run: cargo test --locked --lib secret_store::crash_tests
+      - run: cargo test --locked --test secret_store
+      - run: cargo test --locked --test agent_model_loop
+      - run: cargo test --locked --test agent_multidecision
+      - run: cargo test --locked --test tool_discovery
+      - run: cargo test --locked --bin jarvis agent::tests::invalid_worker_entries_do_not_starve_valid_claims -- --exact
+      - run: cargo test --locked --bin jarvis agent::tests::configured_worker_uses_owner_snapshot_and_preserves_approval_binding -- --exact
+      - run: cargo test --locked --bin jarvis agent::tests::workers_run_disjoint_mock_observations_and_block_conflict -- --exact
+      - run: cargo test --locked --test scheduler_worker worker_runs_explicit_mock_observation -- --exact
+      - run: cargo test --locked --lib storage::backup_tests::second_mock_decision_blocks_unproven_pending_executions -- --exact
+      - run: cargo test --locked --bin jarvis agent::tests::claimed_scripted_observation_with_disjoint_pending_intent -- --exact
+      - run: cargo test --locked --lib storage::backup_tests::second_mock_decision_is_bounded_and_keeps_pending -- --exact
+      - run: cargo test --locked --lib storage::backup_tests::fresh_agent_admission_rechecks_after_writer_contention -- --exact
+      - run: cargo test --locked --bin jarvis agent::tests::scripted_interruption_restart_and_changed_read_are_fail_closed -- --exact
+      - run: cargo test --locked --test agent_scripted_observation
       - run: cargo test --locked --test scheduler_worker guarded_foreground_does_not_starve_worker -- --exact
       - run: cargo test --locked --test storage checkpoint_words_in_audit_do_not_control_agent_admission -- --exact
       - run: cargo test --locked --test storage legacy_runtime_uncertainty_stays_blocked_after_migration_and_reopen -- --exact
@@ -37,6 +63,7 @@ jobs:
       - run: cargo test --locked cancellation_while_waiting_for_approval_lock_rolls_back
       - run: cargo test --locked --lib tool_policy::tests::killed_after_write_requires_owner_reconciliation -- --exact
       - run: cargo test --locked --bin jarvis agent::tests::verification_uncertainty_survives_checkpoint_store_failure -- --exact
+      - run: cargo test --locked --bin jarvis agent::tests::verification_outcome_failure_keeps_runtime_pending -- --exact
       - run: cargo test --locked --bin jarvis agent::tests::existing_pending_tool_requires_agent_reconciliation -- --exact
       - run: cargo test --locked --test budget_maintenance
       - run: cargo test --locked --test storage --test shared_budget --test tool_broker

@@ -209,6 +209,10 @@ fn configured_proposals_require_complete_stream_and_exact_approval() {
             let prompt: serde_json::Value = serde_json::from_str(prompt_text).unwrap();
             assert_eq!(prompt["objective"], objective);
             assert!(prompt.get("scope").is_none());
+            assert_eq!(
+                prompt["tools"],
+                json!([{"name":"write", "action":"write", "arguments":jarvis::tool_policy::tool_schema("write").unwrap()}])
+            );
             assert!(prompt["constraints"]
                 .as_str()
                 .unwrap()
