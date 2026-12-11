@@ -8,6 +8,16 @@ use std::time::{Duration, SystemTime};
 #[test]
 #[ignore = "requires disposable Actions namespace fixture"]
 fn approved_runner_read_is_durable_and_single_use() {
+    check_read(false);
+}
+
+#[test]
+#[ignore = "requires disposable Actions namespace fixture"]
+fn disconnected_read_stays_pending() {
+    check_read(true);
+}
+
+fn check_read(disconnected: bool) {
     let root = std::env::temp_dir().join(format!("jarvis-runner-read-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
     store
@@ -44,13 +54,23 @@ fn approved_runner_read_is_durable_and_single_use() {
         expires_at: expiry,
     };
     let mut broker = Broker::with_approval(contract, store, "one".into(), "task".into(), 1);
-    assert_eq!(broker.call(&request), Ok("fixture value".into()));
+    let mut wrong = request.clone();
+    wrong.arguments["text"] = "0".repeat(64).into();
+    assert_eq!(broker.call(&wrong), Err(BrokerError::InvalidArguments));
+    assert_eq!(broker.executions(), 0);
+    if disconnected {
+        assert_eq!(broker.call(&request), Err(BrokerError::OutcomeUncertain));
+    } else {
+        assert_eq!(broker.call(&request), Ok("fixture value".into()));
+    }
     assert_eq!(broker.executions(), 1);
-    assert_eq!(broker.call(&request), Err(BrokerError::Denied));
+    if !disconnected {
+        assert_eq!(broker.call(&request), Err(BrokerError::Denied));
+    }
     drop(broker);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let state: (i64, i64, i64) = db.query_row("SELECT (SELECT consumed FROM tool_approvals WHERE id='one'), (SELECT pending FROM tool_executions WHERE approval_id='one'), (SELECT used FROM tool_budget)", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
-    assert_eq!(state, (1, 0, 1));
+    assert_eq!(state, (1, i64::from(disconnected), 1));
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }

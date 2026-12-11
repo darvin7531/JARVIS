@@ -24,7 +24,7 @@ def serve(listener, ready):
         listener.listen(1)
         os.write(ready, b'1')
         os.close(ready)
-        for _ in range(3):
+        for attempt in range(4):
             conn, _ = listener.accept()
             with conn:
                 _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
@@ -38,6 +38,8 @@ def serve(listener, ready):
                     data.extend(chunk)
                 if len(data) > 4096 or json.loads(data) != REQUEST:
                     raise RuntimeError('unexpected operation')
+                if attempt == 3:
+                    return
                 conn.sendall(b'"fixture value"')
 
 
@@ -87,6 +89,7 @@ def main():
     check('/check', auth)
     check('/test', 'approved_runner_read_is_durable_and_single_use')
     check('/test', 'agent_verifies_approved_runner_read')
+    check('/test', 'disconnected_read_stays_pending')
     if os.waitpid(pid, 0)[1] != 0:
         raise RuntimeError('service failed')
 

@@ -286,7 +286,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
         None,
         None,
         &mut false,
-        false,
+        None,
         &mut |text| {
             let escaped;
             let text = if tty {
@@ -316,6 +316,7 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
 #[allow(clippy::too_many_arguments)]
 pub fn agent_inference(
     config: &Config,
+    claim_only: bool,
     prompt: &str,
     objective: &str,
     class: DataClass,
@@ -362,7 +363,7 @@ pub fn agent_inference(
         Some(task),
         claim,
         &mut dispatched,
-        true,
+        Some(claim_only),
         &mut |chunk| {
             output.push_str(chunk);
             Ok(())
@@ -386,7 +387,7 @@ fn configured_inference(
     task: Option<(&str, i64)>,
     claim: Option<&jarvis::storage::WorkerClaim>,
     dispatched: &mut bool,
-    json: bool,
+    claim_only: Option<bool>,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let timeout = Duration::from_secs(config.limits.timeout_seconds);
@@ -555,7 +556,13 @@ fn configured_inference(
             }
         },
         Some(budget.max_input_tokens),
-        json.then_some(&proposal_schema),
+        claim_only.map(|only| {
+            if only {
+                &proposal_schema["oneOf"][2]
+            } else {
+                &proposal_schema
+            }
+        }),
     );
     {
         let (store, id) = &mut reservation;
@@ -682,6 +689,7 @@ mod claim_inference_regression {
             worker_barrier.wait();
             agent_inference(
                 &config,
+                false,
                 "hello",
                 "hello",
                 DataClass::Public,
@@ -733,6 +741,7 @@ mod claim_inference_regression {
         let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":budget,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
         let result = agent_inference(
             &config,
+            false,
             "hello",
             "hello",
             DataClass::Public,
@@ -779,6 +788,7 @@ mod claim_inference_regression {
         for claim in [None, Some(&claim)] {
             let result = agent_inference(
                 &config,
+                false,
                 "hello",
                 "hello",
                 DataClass::Public,
@@ -849,6 +859,7 @@ mod claim_inference_regression {
                 INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
                 agent_inference(
                     &config,
+                    false,
                     "hello",
                     "hello",
                     DataClass::Public,

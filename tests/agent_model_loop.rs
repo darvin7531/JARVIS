@@ -227,12 +227,15 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let text = String::from_utf8(bytes).unwrap();
                 let body: Value =
                     serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-                let arguments =
-                    &body["format"]["oneOf"][0]["properties"]["request"]["properties"]["arguments"];
-                assert_eq!(
-                    arguments,
-                    &json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false})
-                );
+                if i == 2 || (i == 1 && case == "budget") {
+                    assert_eq!(body["format"]["properties"]["kind"]["const"], "claim");
+                } else {
+                    let request = &body["format"]["oneOf"][0]["properties"]["request"];
+                    assert_eq!(
+                        request["properties"]["arguments"],
+                        json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false})
+                    );
+                }
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
                 if case == "disconnect" && i == 1 {
                     prompts.push(prompt);
@@ -489,7 +492,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 "repeat" | "two_tools" | "inert_first" | "write_sequence" => (3, 0, 3, 1),
                 "write_replay" => (3, 1, 2, 0),
                 "finish" | "terminal" | "oversize" => (2, 0, 2, 1),
-                "outside"
+                "budget"
+                | "outside"
                 | "injection"
                 | "disconnect"
                 | "inert_denied"
