@@ -157,7 +157,7 @@ fn recall(db: &Connection, host: &str, query: &str) -> Result<Vec<Value>> {
     db.execute("INSERT INTO hits(rowid,body) SELECT id,body FROM entries WHERE host=? AND body IS NOT NULL AND observed<=unixepoch() AND expires>unixepoch()", [host])?;
     let mut stmt = db.prepare(
         "SELECT entries.*,0 AS stale FROM hits JOIN entries ON entries.id=hits.rowid
-         WHERE hits MATCH ? AND host=? AND body IS NOT NULL AND observed<=unixepoch()
+         WHERE hits MATCH ? AND host=? AND entries.body IS NOT NULL AND observed<=unixepoch()
          AND expires>unixepoch() ORDER BY rank,observed DESC,id DESC LIMIT 8",
     )?;
     let rows = stmt.query_map(params![phrase(query)?, host], records::record)?;
