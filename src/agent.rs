@@ -1485,7 +1485,7 @@ fn observe_inner(
         return Err("agent_input");
     }
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-    // Queued checkpoint persistence is claim-fenced; owner recovery remains unavailable.
+    // Queued checkpoint persistence is claim-fenced; recovery requires offline reconciliation.
     let model = owner.mode == Mode::ModelObserve;
     let binding = if (script.is_some() && owner.mode == Mode::Observe
         || model && config.is_some_and(|config| config.budget_is_in(&owner.store)))
