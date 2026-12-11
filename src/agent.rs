@@ -71,6 +71,7 @@ enum RecoveryInput {
         task: String,
         from: String,
         to: String,
+        data_class: Option<jarvis::tool_policy::DataClass>,
     },
     Tool {
         store: PathBuf,
@@ -135,7 +136,9 @@ pub fn recover(path: &OsStr) -> Result<(), &'static str> {
             task,
             from,
             to,
-        } => SqliteStore::open(&store).and_then(|mut db| db.migrate_legacy_mock(&task, &from, &to)),
+            data_class,
+        } => SqliteStore::open(&store)
+            .and_then(|mut db| db.migrate_legacy_mock(&task, &from, &to, data_class)),
         RecoveryInput::Tool {
             store,
             approval,

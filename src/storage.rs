@@ -532,10 +532,15 @@ impl SqliteStore {
         task: &str,
         from: &str,
         to: &str,
+        data_class: Option<crate::tool_policy::DataClass>,
     ) -> Result<(), StorageError> {
-        if from.is_empty() || flat_mock(from) || !flat_mock(to) {
+        if from.is_empty() || (flat_mock(from) && from != to) || !flat_mock(to) {
             return Err(StorageError::OperationFailed);
         }
+        let class = data_class.map(|class| match class {
+            crate::tool_policy::DataClass::Public => "public",
+            crate::tool_policy::DataClass::Sensitive => "sensitive",
+        });
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -544,12 +549,12 @@ impl SqliteStore {
         if busy {
             return Err(StorageError::OperationFailed);
         }
-        let changed = tx.execute("UPDATE mock_state SET resource=?2 WHERE resource=?1 AND NOT EXISTS(SELECT 1 FROM mock_state WHERE resource=?2)", params![from, to])?;
+        let changed = tx.execute("UPDATE mock_state SET resource=?2, data_class=COALESCE(data_class, ?3) WHERE resource=?1 AND (resource=?2 OR NOT EXISTS(SELECT 1 FROM mock_state WHERE resource=?2)) AND ((data_class IS NULL AND ?3 IS NOT NULL) OR (data_class IS NOT NULL AND ?3 IS NULL AND resource<>?2))", params![from, to, class])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }
         let event =
-            serde_json::json!({"type":"legacy_mock_migrated","from":from,"to":to}).to_string();
+            serde_json::json!({"type":"legacy_mock_migrated","from":from,"to":to,"attested_data_class":class}).to_string();
         let audited = tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) SELECT id,?2,version,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM tasks WHERE id=?1", params![task,event])?;
         if audited != 1 {
             return Err(StorageError::OperationFailed);
