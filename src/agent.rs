@@ -439,6 +439,8 @@ struct Owner {
     inert_approval: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     inert_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    write_approval: Option<String>,
     #[serde(default)]
     mode: Mode,
     read_approval: String,
@@ -535,6 +537,7 @@ fn valid_observe_approvals(owner: &Owner) -> bool {
             .chain(owner.additional_approvals.iter())
             .chain(std::iter::once(&owner.read_approval))
             .chain(owner.inert_approval.iter())
+            .chain(owner.write_approval.iter())
             .all(|id| !id.is_empty() && ids.insert(id))
 }
 
@@ -1528,6 +1531,18 @@ fn observe_inner(
             expires_at: expires,
         })
     };
+    let write_contract = || {
+        owner.write_approval.as_ref().map(|_| TaskContract {
+            scopes: vec![Scope::Write],
+            tool: "write".into(),
+            action: "write".into(),
+            resource: owner.resource.clone(),
+            denied_resources: vec![],
+            data_class: owner.data_class,
+            permitted_text: owner.permitted_text.clone(),
+            expires_at: expires,
+        })
+    };
     let model_decision = |observations: &[String],
                           completed: &[serde_json::Value]|
      -> Result<MockResult, &'static str> {
@@ -1543,6 +1558,9 @@ fn observe_inner(
         };
         let mut discovered = jarvis::tool_policy::discover_tools(&contract);
         if let Some(contract) = inert_contract() {
+            discovered.extend(jarvis::tool_policy::discover_tools(&contract));
+        }
+        if let Some(contract) = write_contract() {
             discovered.extend(jarvis::tool_policy::discover_tools(&contract));
         }
         let tools: Vec<_> = discovered
@@ -1639,6 +1657,22 @@ fn observe_inner(
         agent_tool_result(broker.execute_cancellable(request, cancelled))
             .map(Option::unwrap_or_default)
     };
+    let write = |request: &ToolRequest| -> Result<String, &'static str> {
+        let contract = write_contract().ok_or("agent_tool")?;
+        let approval = owner.write_approval.as_ref().ok_or("agent_tool")?;
+        let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+        let mut broker = Broker::with_approval(
+            contract,
+            store,
+            approval.clone(),
+            owner.task.clone(),
+            owner.revision,
+        );
+        if let Some(claim) = claim {
+            broker = broker.with_claim(claim.clone());
+        }
+        agent_tool_result(broker.execute_cancellable(request, cancelled))?.ok_or("agent_tool")
+    };
     let proposed = if model && resumed_value.is_some() {
         ToolRequest {
             tool: "read".into(),
@@ -1672,6 +1706,8 @@ fn observe_inner(
         value
     } else if owner.mode == Mode::ModelObserve && proposed.tool == "inert" {
         inert(&proposed)?
+    } else if owner.mode == Mode::ModelObserve && proposed.tool == "write" {
+        write(&proposed)?
     } else {
         read(&owner.approval, &proposed)?.ok_or("agent_verify")?
     };
@@ -1769,6 +1805,8 @@ fn observe_inner(
                 MockResult::Tool { request } => {
                     value = if request.tool == "inert" {
                         inert(&request)?
+                    } else if request.tool == "write" {
+                        write(&request)?
                     } else {
                         let approval = owner
                             .diagnostic_grant
