@@ -86,8 +86,52 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     note["observed_at"] = json!(now);
     std::fs::write(&file, note.to_string()).unwrap();
     call("add", &[path], true);
+    // Reopen a populated baseline database without the new columns.
+    if db.prepare("SELECT revision FROM entries").is_ok()
+    {
+        db.execute_batch(
+            "ALTER TABLE entries DROP COLUMN revision;
+             ALTER TABLE entries DROP COLUMN corrected;
+             PRAGMA user_version=0;",
+        )
+        .unwrap();
+    }
+    let current = call("search", &["дом", "proxy"], true);
+    assert_eq!(current[0]["revision"], 1);
+    let mut newer = note.clone();
+    newer["source"] = json!("second");
+    newer["observed_at"] = json!(now - 1);
+    newer["text"] = json!("temporary");
+    newer.as_object_mut().unwrap().remove("confidence");
+    std::fs::write(&file, newer.to_string()).unwrap();
+    let other = call("add", &[path], true)["id"].to_string();
+    newer["observed_at"] = json!(now);
+    std::fs::write(&file, newer.to_string()).unwrap();
+    call("add", &[path], true);
+    let changed = call("search", &["alpha", "temporary"], true);
+    assert_eq!(changed[0]["revision"], 2);
+    assert_eq!(changed[0]["confidence"], 0);
+    call("forget", &["alpha", &other], true);
+    let edit = json!({"classification":"public","text":"Traefik proxy"});
+    std::fs::write(&file, edit.to_string()).unwrap();
+    call("correct", &["beta", &id, "1", path], false);
+    call("correct", &["дом", &id, "1", path], true);
+    call("correct", &["alpha", &id, "1", path], false);
+    assert_eq!(call("search", &["alpha", "Caddy"], true), json!([]));
+    let revised = call("search", &["alpha", "Traefik"], true);
+    assert_eq!(revised[0]["revision"], 2);
+    assert_eq!(revised[0]["confidence"], 0);
+    assert_eq!(revised[0]["expires_at"], note["expires_at"]);
+    assert_eq!(revised[0]["source"], "inventory");
+    assert_eq!(revised[0]["corrected"], true);
+    assert_eq!(call("export", &["alpha", "0"], true), revised);
+    assert_eq!(call("export", &["lab", "0"], true), json!([]));
+    assert_eq!(call("export", &["alpha", &id], true), json!([]));
     call("forget", &["beta", &id], false);
     call("forget", &["alpha", &id], true);
+    call("correct", &["alpha", &id, "2", path], false);
+    assert_eq!(call("export", &["alpha", "0"], true), json!([]));
+    std::fs::write(&file, note.to_string()).unwrap();
     call("add", &[path], false);
     note["classification"] = json!("secret");
     note["source"] = json!("private");
@@ -187,6 +231,9 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     assert_eq!(results[0]["source"], "task:t:1");
     assert_eq!(results[0]["evidence_sha256"].as_str().unwrap().len(), 64);
     assert_eq!(call("search", &["дом", "ready"], true), json!([]));
+    std::fs::write(&file, edit.to_string()).unwrap();
+    let episode = results[0]["id"].to_string();
+    call("correct", &["alpha", &episode, "1", path], false);
     let proposal = call("dream", &["alpha"], true);
     let proposed = proposal["proposal"]["digest"].as_str().unwrap();
     assert!(call("dream", &["alpha"], true)["proposal"].is_null());
