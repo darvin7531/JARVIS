@@ -1688,6 +1688,7 @@ fn observe_inner(
             expires_at: expires,
         })
     };
+    let selected = std::cell::OnceCell::new();
     let model_decision = |observations: &[String],
                           completed: &[serde_json::Value]|
      -> Result<MockResult, &'static str> {
@@ -1708,12 +1709,37 @@ fn observe_inner(
         if let Some(contract) = write_contract() {
             discovered.extend(jarvis::tool_policy::discover_tools(&contract));
         }
-        let discovery = owner
-            .tool_query
-            .as_deref()
-            .map(|query| crate::memory::catalog::select(&mut discovered, query))
-            .transpose()
-            .map_err(|_| "agent_input")?;
+        let infer = |prompt: String, final_step| -> Result<MockResult, &'static str> {
+            let class = match owner.data_class {
+                DataClass::Public => jarvis::inference::DataClass::Public,
+                DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
+            };
+            let output = crate::chat::agent_inference(
+                config.ok_or("agent_input")?,
+                final_step,
+                &prompt,
+                &owner.context,
+                class,
+                cancelled,
+                expires,
+                (&owner.task, owner.revision),
+                &owner.store,
+                claim,
+            )
+            .map_err(|(error, _)| error)?;
+            serde_json::from_str(&output).map_err(|_| "agent_inference")
+        };
+        let discovery = if let Some(query) = &owner.tool_query {
+            crate::memory::catalog::select(&mut discovered, query, &selected, |mut page| {
+                page["objective"] = serde_json::json!(owner.context);
+                match infer(page.to_string(), true)? {
+                    MockResult::Claim { value } => Ok(value),
+                    MockResult::Tool { .. } => Err("agent_tool"),
+                }
+            })?
+        } else {
+            None
+        };
         let tools: Vec<_> = discovered
             .into_iter()
             .map(|tool| serde_json::json!({"name":tool["name"],"action":tool["action"],"argument_schema":tool["arguments"]}))
@@ -1770,25 +1796,13 @@ fn observe_inner(
                 .map_err(|_| "agent_memory")?;
             }
         }
-        let prompt = prompt.to_string();
-        let class = match owner.data_class {
-            DataClass::Public => jarvis::inference::DataClass::Public,
-            DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
-        };
-        let output = crate::chat::agent_inference(
-            config.ok_or("agent_input")?,
-            final_step,
-            &prompt,
-            &owner.context,
-            class,
-            cancelled,
-            expires,
-            (&owner.task, owner.revision),
-            &owner.store,
-            claim,
-        )
-        .map_err(|(error, _)| error)?;
-        serde_json::from_str(&output).map_err(|_| "agent_inference")
+        let decision = infer(prompt.to_string(), final_step)?;
+        if let MockResult::Tool { request } = &decision {
+            if owner.tool_query.is_some() && !tools.iter().any(|tool| tool["name"] == request.tool) {
+                return Err("agent_tool");
+            }
+        }
+        Ok(decision)
     };
     let read = |approval: &str, request: &ToolRequest| -> Result<Option<String>, &'static str> {
         let contract = TaskContract {
