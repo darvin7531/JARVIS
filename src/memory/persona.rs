@@ -129,12 +129,7 @@ pub(crate) fn idle(
 }
 
 pub(super) fn context(db: &Connection, host: &str) -> Result<Value> {
-    let report = checkpoint(db, host)?;
-    let report = if report.is_null() {
-        consolidate(db, host)?
-    } else {
-        report
-    };
+    let report = consolidate(db, host)?;
     if report.is_null() {
         return Ok(Value::Null);
     }

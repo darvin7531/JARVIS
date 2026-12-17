@@ -22,7 +22,7 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     let config = root.join("worker.json");
     std::fs::write(
         &config,
-        json!({"store":root,"owners":[],"consolidate":["one"]}).to_string(),
+        json!({"store":root,"owners":[],"consolidate":["one","two"]}).to_string(),
     )
     .unwrap();
     let idle = || {
@@ -64,13 +64,17 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     idle();
     assert_eq!(run(&["checkpoint"]), Value::Null);
     store.queue_cancel("primary", 1).unwrap();
-    idle();
+    call("persona", &["two", "enable"], true);
     idle();
     assert_eq!(run(&["checkpoint"]), report);
+    assert_eq!(call("persona", &["two", "checkpoint"], true), Value::Null);
+    idle();
+    idle();
+    assert_eq!(call("persona", &["two", "checkpoint"], true)["revision"], 1);
     assert!(store
         .queue_status()
         .unwrap()
-        .contains(&("closed".into(), 1)));
+        .contains(&("closed".into(), 2)));
     run(&["set", "3", "detail", "brief"]);
     assert_eq!(run(&["checkpoint"]), Value::Null);
     let context = call("persona", &["alpha", "context"], true);

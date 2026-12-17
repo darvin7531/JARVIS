@@ -33,8 +33,8 @@ pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
     if config.consolidate.len() > 32
         || config
             .owners
-        .iter()
-        .any(|entry| entry.config.is_some() == entry.mock_response.is_some())
+            .iter()
+            .any(|entry| entry.config.is_some() == entry.mock_response.is_some())
     {
         return Err("invalid_config");
     }
