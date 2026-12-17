@@ -50,8 +50,39 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
     let miss = std::env::var_os("JARVIS_TEST_DISCOVERY").is_some();
     if miss {
         owner["tool_query"] = json!("nonexistentcapability");
+        let memory = |action: &str, args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["memory", action])
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{action}: {out:?}");
+            out.stdout
+        };
+        memory("init", &[]);
+        memory("alias", &["item", "lab"]);
+        let path = root.join("bundle.json");
+        let mut versions = Vec::new();
+        for n in 0..256 {
+            let document = format!("---\nname: audit-{n}\ndescription: Check inventory group {n}\n---\nRead the inventory.");
+            let bundle = json!({"SKILL.md":document,"plugin":"read"});
+            std::fs::write(&path, bundle.to_string()).unwrap();
+            let draft = memory("draft", &["item", path.to_str().unwrap()]);
+            let draft: Value = serde_json::from_slice(&draft).unwrap();
+            let hash = draft["digest"].as_str().unwrap();
+            for action in ["test", "approve", "activate"] {
+                memory(action, &["item", hash]);
+            }
+            versions.push(hash.to_owned());
+        }
+        let counts = memory("catalog", &["item", "categories"]);
+        let counts: Value = serde_json::from_slice(&counts).unwrap();
+        assert_eq!(counts, json!({"skills":256,"read":1}));
+        println!("X01 catalog={counts}");
+        owner["skill_versions"] = json!(versions);
     }
-    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
+    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"trusted_local":miss,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
