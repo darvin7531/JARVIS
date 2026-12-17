@@ -2150,21 +2150,27 @@ fn observe_inner(
     let verdict = match (&owner.review_expected, verdict) {
         (Some(expected), Verdict::Pass) => {
             level = "V1";
-            crate::verification::review(&owner.context, &owner.resource, expected, &value, |prompt| {
-                crate::chat::agent_inference(
-                    config?,
-                    true,
-                    prompt,
-                    &owner.context,
-                    jarvis::inference::DataClass::Public,
-                    cancelled,
-                    expires,
-                    (&owner.task, owner.revision),
-                    &owner.store,
-                    claim,
-                )
-                .ok()
-            })
+            crate::verification::review(
+                &owner.context,
+                &owner.resource,
+                expected,
+                &value,
+                |prompt| {
+                    crate::chat::agent_inference(
+                        config?,
+                        true,
+                        prompt,
+                        &owner.context,
+                        jarvis::inference::DataClass::Public,
+                        cancelled,
+                        expires,
+                        (&owner.task, owner.revision),
+                        &owner.store,
+                        claim,
+                    )
+                    .ok()
+                },
+            )
         }
         _ => verdict,
     };
