@@ -241,7 +241,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
                 if case == "revoked" {
                     let view: Value = serde_json::from_str(&prompt).unwrap();
-                    let hash = view["memory_untrusted"]["skill"]["digest"].as_str().unwrap();
+                    let hash = view["memory_untrusted"]["skill"]["digest"]
+                        .as_str()
+                        .unwrap();
                     let revoked = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                         .args(["memory", "revoke"])
                         .arg(&server_root)

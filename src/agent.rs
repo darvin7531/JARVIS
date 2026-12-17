@@ -1822,10 +1822,13 @@ fn observe_inner(
                 .map_err(|_| "agent_memory")?;
             }
         }
-        let guide = selected.get().filter(|card| card["category"] == "skills");
-        if let Some(card) = guide.filter(|_| !final_step) {
+        let guide = selected
+            .get()
+            .filter(|card| card["category"] == "skills")
+            .and_then(|card| card["version"].as_str());
+        if let Some(hash) = guide.filter(|_| !final_step) {
             prompt["guide_untrusted"] =
-                crate::memory::catalog::selected_guide(&owner.store, host, card)
+                crate::memory::catalog::selected_guide(&owner.store, host, hash)
                     .map_err(|_| "agent_memory")?;
         }
         let mode = if final_step {
@@ -1834,8 +1837,8 @@ fn observe_inner(
             Reply::Decision
         };
         let decision = infer(prompt.to_string(), mode)?;
-        if let Some(card) = guide {
-            crate::memory::catalog::selected_guide(&owner.store, host, card)
+        if let Some(hash) = guide.or(owner.memory_skill.as_deref()) {
+            crate::memory::catalog::selected_guide(&owner.store, host, hash)
                 .map_err(|_| "agent_memory")?;
         }
         if let MockResult::Tool { request } = &decision {

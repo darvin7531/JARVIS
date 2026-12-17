@@ -121,9 +121,9 @@ pub(crate) fn guides(root: &Path, host: &str, versions: &[String]) -> Result<Vec
     Ok(cards)
 }
 
-pub(crate) fn selected_guide(root: &Path, host: &str, card: &Value) -> Result<Value> {
+pub(crate) fn selected_guide(root: &Path, host: &str, hash: &str) -> Result<Value> {
     let db = open(root, false)?;
-    skills::instructions(&db, host, card["version"].as_str().ok_or(DENIED)?)
+    skills::instructions(&db, host, hash)
 }
 
 pub(crate) fn select(
