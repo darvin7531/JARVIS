@@ -34,6 +34,13 @@ pub(super) fn read_contract(host: &str) -> TaskContract {
 }
 
 impl Bundle {
+    pub(super) fn source(&self) -> Result<&str> {
+        if self.plugin != "formula-v1" || !self.references.is_empty() || self.learning.is_some() {
+            return Err(DENIED);
+        }
+        self.document.split_once("\n---\n").map(|p| p.1).ok_or(DENIED)
+    }
+
     fn name(&self) -> Result<&str> {
         Ok(self.metadata()?.0)
     }
@@ -60,15 +67,21 @@ impl Bundle {
             || description.chars().any(char::is_control)
             || description.chars().count() > 1024
             || body.trim().is_empty()
-            || !matches!(self.plugin.as_str(), "read" | "recall")
+            || !matches!(self.plugin.as_str(), "read" | "recall" | "formula-v1")
         {
             return Err(DENIED);
+        }
+        if self.plugin == "formula-v1" {
+            formula::evaluate(self.source()?, 0)?;
         }
         Ok((name, description))
     }
 
     fn test(&self, db: &Connection, host: &str) -> Result<()> {
         self.name()?;
+        if self.plugin == "formula-v1" {
+            return Ok(());
+        }
         if self.plugin == "recall" {
             recall(db, host, "probe")?;
         } else {
@@ -313,6 +326,13 @@ fn snapshot(dir: &Path, plugin: &str) -> Result<Bundle> {
 
 pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -> Result<Value> {
     match (action, args) {
+        ("test", [hash, tests]) => {
+            let (bundle, state) = load(db, host, hash)?;
+            if state != "draft" {
+                return Err(DENIED);
+            }
+            formula::verify(db, hash, bundle.source()?, tests)
+        }
         ("dream", []) => dream(db, host),
         ("learn", []) => learn(db, host),
         ("instructions", [hash]) => instructions(db, host, hash),
@@ -373,7 +393,7 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
             let (bundle, state) = load(db, host, hash)?;
             let next = match (action, state.as_str()) {
                 ("show", _) => return Ok(json!(bundle)),
-                ("test", "draft") => {
+                ("test", "draft") if bundle.plugin != "formula-v1" => {
                     if db.query_row(
                         "SELECT parent IS NOT NULL FROM bundles WHERE digest=?",
                         [hash],

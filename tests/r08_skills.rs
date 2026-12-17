@@ -119,7 +119,8 @@ fn progressive_snapshots_and_evidence_gates() {
     fs::write(&oracle, "[[0,0],[4,12],[-2,-6]]").unwrap();
     let tests = oracle.to_str().unwrap();
     let stage = |program: &str, ok| {
-        let source = format!("---\nname: duration\ndescription: Convert ticks to seconds\n---\n{program}");
+        let source =
+            format!("---\nname: duration\ndescription: Convert ticks to seconds\n---\n{program}");
         let manifest = json!({"SKILL.md":source,"plugin":"formula-v1"});
         fs::write(&candidate, manifest.to_string()).unwrap();
         call("draft", &["lab", candidate.to_str().unwrap()], ok)
@@ -127,6 +128,18 @@ fn progressive_snapshots_and_evidence_gates() {
     for denied in ["env", "connect", "write", "loop"] {
         stage(denied, false);
     }
+    stage(&"x ".repeat(17), false);
+    stage(&format!("x {}", "1 add ".repeat(32)), false);
+    let audit = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    let blocked: i64 = audit
+        .query_row(
+            "SELECT count(*) FROM extension_audit WHERE host='alpha' AND event='draft_denied'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(blocked >= 6);
+    drop(audit);
     let install = |source: &str| {
         let draft = stage(source, true);
         let id = draft["digest"].as_str().unwrap();
@@ -143,6 +156,7 @@ fn progressive_snapshots_and_evidence_gates() {
     call("approve", &["lab", id], false);
     let v1 = install("x 3 mul");
     assert_eq!(call("run", &["lab", &v1, "7"], true)["value"], 21);
+    call("run", &["lab", &v1, "9223372036854775807"], false);
     let v2 = install("x x add x add");
     call("run", &["lab", &v1, "7"], false);
     call("run", &["other", &v2, "7"], false);

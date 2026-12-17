@@ -11,6 +11,7 @@ use std::path::Path;
 pub(crate) mod catalog;
 #[cfg(test)]
 mod evaluation;
+mod formula;
 pub(crate) mod persona;
 mod records;
 mod recovery;
@@ -366,10 +367,33 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         ("run", [host, hash, owner]) => {
             let host = canonical(&tx, host)?;
             let skill = skills::active(&tx, &host, hash)?;
+            if skill.plugin == "formula-v1" {
+                let x = owner.parse().map_err(|_| DENIED)?;
+                let value = formula::evaluate(skill.source()?, x)?;
+                tx.commit()?;
+                return output(&json!({"digest":hash,"value":value,"untrusted":true}));
+            }
             tx.commit()?;
             return skill.run(root, &host, Path::new(owner));
         }
-        (_, [host, rest @ ..]) => skills::manage(&tx, action, &canonical(&tx, host)?, rest)?,
+        (_, [host, rest @ ..]) => {
+            let host = canonical(&tx, host)?;
+            match skills::manage(&tx, action, &host, rest) {
+                Err(Error::Chat("memory_denied")) if action == "draft" => {
+                    tx.rollback()?;
+                    db.execute_batch(
+                        "CREATE TABLE IF NOT EXISTS extension_audit(
+                            host TEXT NOT NULL, event TEXT NOT NULL, at INTEGER DEFAULT(unixepoch()))",
+                    )?;
+                    db.execute(
+                        "INSERT INTO extension_audit(host,event) VALUES(?,'draft_denied')",
+                        [host],
+                    )?;
+                    return Err(DENIED);
+                }
+                result => result?,
+            }
+        }
         _ => return Err(Error::InvalidArguments),
     };
     tx.commit()?;
