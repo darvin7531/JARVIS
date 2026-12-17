@@ -12,6 +12,6 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt
-      - run: cargo test --locked --test memory --test agent_model_loop
+      - run: cargo test --locked --no-fail-fast --test memory --test agent_model_loop --test r08_skills --test r08_persona
       - if: always()
         run: cargo fmt --all -- --check

@@ -333,7 +333,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             });
             owner["inert_text"] = json!("repeat");
         }
-        let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        let mut config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
         if case == "finish" {
             let note = root.join("note.json");
             std::fs::write(&note, json!({"host":"item","classification":"public","source":"review","text":"Caddy proxy","observed_at":1,"expires_at":4102444800_i64}).to_string()).unwrap();
@@ -345,6 +345,28 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 }
                 assert!(cmd.status().unwrap().success());
             }
+            config["models"][0]["trusted_local"] = json!(true);
+            let memory = |action: &str, args: &[&str]| {
+                let result = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["memory", action])
+                    .arg(&root)
+                    .arg("item")
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+            };
+            memory("persona", &["enable"]);
+            memory("persona", &["set", "1", "detail", "brief"]);
+            let bundle = json!({"SKILL.md":"---\nname: probe\ndescription: Check status\n---\nRead current state.","plugin":"recall"});
+            std::fs::write(&note, bundle.to_string()).unwrap();
+            let draft = memory("draft", &[note.to_str().unwrap()]);
+            let hash = draft["digest"].as_str().unwrap();
+            for action in ["test", "approve", "activate"] {
+                memory(action, &[hash]);
+            }
+            owner["memory_skill"] = json!(hash);
             owner["memory_query"] = json!("proxy");
         }
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
@@ -384,6 +406,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let note = &first_prompt["memory_untrusted"]["data"][0];
             assert_eq!(note["text"], "Caddy proxy");
             assert_eq!(note["untrusted"], true);
+            let extras = &first_prompt["memory_untrusted"];
+            assert_eq!(extras["persona"]["preferences"]["detail"], "brief");
+            assert_eq!(extras["skill"]["untrusted"], true);
         }
         let names: Vec<_> = first_prompt["tools"]
             .as_array()
