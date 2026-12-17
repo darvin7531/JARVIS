@@ -255,3 +255,52 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+#[test]
+fn project_snapshot_never_rewinds_corrections_or_erasure() {
+    let root = std::env::temp_dir().join(format!("jarvis-project-{}", std::process::id()));
+    let call = |project: &str, action: &str, args: &[&str], ok: bool| {
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["memory", action])
+            .arg(&root)
+            .args(["--project", project])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), ok, "{project} {action} {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null)
+    };
+    std::fs::create_dir(&root).unwrap();
+    let input = root.join("in.json");
+    let file = input.to_str().unwrap();
+    call("../bad", "init", &[], false);
+    for project in ["work", "lab"] {
+        call(project, "init", &[], true);
+        call(project, "alias", &["alpha", "дом"], true);
+        for source in ["one", "two", "three"] {
+            let note = json!({"host":"alpha","classification":"public","kind":"fact",
+                "source":source,"observed_at":1,"expires_at":4102444800_i64,"text":project});
+            std::fs::write(&input, note.to_string()).unwrap();
+            call(project, "add", &[file], true);
+        }
+    }
+    let hits = call("work", "search", &["дом", "work"], true);
+    assert_eq!(hits[0]["kind"], "fact");
+    assert_eq!(call("lab", "search", &["дом", "work"], true), json!([]));
+    let snapshot = call("work", "backup", &[], true);
+    let hash = snapshot["digest"].as_str().unwrap();
+    call("lab", "restore", &[hash], false);
+    call("work", "forget", &["дом", "1"], true);
+    let edit = json!({"classification":"public","text":"fixed"});
+    std::fs::write(&input, edit.to_string()).unwrap();
+    call("work", "correct", &["дом", "2", "1", file], true);
+    std::fs::remove_file(root.join("work/memory.sqlite3")).unwrap();
+    call("work", "init", &[], false);
+    call("work", "restore", &["wrong"], false);
+    call("work", "restore", &[hash], true);
+    let rows = call("work", "export", &["alpha", "0"], true);
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["text"], "fixed");
+    assert_eq!(rows[1]["text"], "work");
+    assert_eq!(call("lab", "export", &["alpha", "0"], true)[0]["text"], "lab");
+    std::fs::remove_dir_all(root).unwrap();
+}
