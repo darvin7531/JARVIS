@@ -465,6 +465,8 @@ struct Owner {
     memory_query: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory_skill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_expected: Option<String>,
     resource: String,
     data_class: DataClass,
     permitted_text: String,
@@ -772,6 +774,9 @@ fn run_owner_inner(
     if mock_observe_only
         && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource))
     {
+        return Err("agent_input");
+    }
+    if owner.review_expected.is_some() && owner.mode != Mode::ModelObserve {
         return Err("agent_input");
     }
     if owner.memory_skill.is_some() && owner.memory_query.is_none() {
@@ -1543,6 +1548,20 @@ fn observe_inner(
     cancelled: &Arc<AtomicBool>,
     claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
+    if let Some(expected) = &owner.review_expected {
+        if expected.len() > 2048
+            || owner.mode != Mode::ModelObserve
+            || owner.data_class != DataClass::Public
+            || !jarvis::storage::flat_mock(&owner.resource)
+            || owner.read_tool.is_some()
+            || owner.write_approval.is_some()
+            || owner.inert_approval.is_some()
+            || owner.diagnostic_grant.is_some()
+            || !config.is_some_and(|c| c.local_only() && c.budget_is_in(&owner.store))
+        {
+            return Err("agent_input");
+        }
+    }
     if owner.approval == owner.read_approval || cancelled.load(Ordering::Relaxed) {
         return Err("agent_input");
     }
@@ -2127,8 +2146,31 @@ fn observe_inner(
             jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value)
         })
     };
+    let mut level = "V0";
+    let verdict = match (&owner.review_expected, verdict) {
+        (Some(expected), Verdict::Pass) => {
+            level = "V1";
+            crate::verification::review(&owner.context, &owner.resource, expected, &value, |prompt| {
+                crate::chat::agent_inference(
+                    config?,
+                    true,
+                    prompt,
+                    &owner.context,
+                    jarvis::inference::DataClass::Public,
+                    cancelled,
+                    expires,
+                    (&owner.task, owner.revision),
+                    &owner.store,
+                    claim,
+                )
+                .ok()
+            })
+        }
+        _ => verdict,
+    };
     let verified = verdict == Verdict::Pass;
     let verification = verdict.record(
+        level,
         owner.revision,
         owner_binding(owner)?,
         owner.read_tool.is_some(),

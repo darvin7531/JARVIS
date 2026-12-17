@@ -178,10 +178,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let port = listener.local_addr().unwrap().port();
         let server_root = root.clone();
         let server = std::thread::spawn(move || {
-            let count = if case.starts_with("v1") || matches!(
-                case,
-                "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay"
-            ) {
+            let count = if case.starts_with("v1")
+                || matches!(
+                    case,
+                    "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay"
+                ) {
                 3
             } else {
                 2
@@ -252,7 +253,11 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     assert!(review.get("tools").is_none());
                     assert!(review.get("completed_actions_untrusted").is_none());
                     assert!(review.get("memory_untrusted").is_none());
-                    let verdict = if case == "v1_reject" { "REWORK" } else { "PASS" };
+                    let verdict = if case == "v1_reject" {
+                        "REWORK"
+                    } else {
+                        "PASS"
+                    };
                     json!({"kind":"claim","value":verdict})
                 } else if (i == 1
                     && matches!(
@@ -588,7 +593,10 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let checkpoint: Value = serde_json::from_str(&event).unwrap();
             let review = &checkpoint["verification"];
             assert_eq!(review["level"], "V1");
-            assert_eq!(review["verdict"], if case == "v1" { "PASS" } else { "REWORK" });
+            assert_eq!(
+                review["verdict"],
+                if case == "v1" { "PASS" } else { "REWORK" }
+            );
             assert!(!event.contains("ready"));
         }
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
