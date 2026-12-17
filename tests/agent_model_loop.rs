@@ -404,7 +404,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
             }
             if case == "replaced" {
                 let mut next = bundle;
-                next["SKILL.md"] = json!("---\nname: probe\ndescription: Revised\n---\nCheck again.");
+                next["SKILL.md"] =
+                    json!("---\nname: probe\ndescription: Revised\n---\nCheck again.");
                 std::fs::write(&note, next.to_string()).unwrap();
                 let draft = memory("draft", &[note.to_str().unwrap()]);
                 let replacement = draft["digest"].as_str().unwrap();
