@@ -78,25 +78,34 @@ pub(super) fn run(source: &str, x: i64) -> Result<i64> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| DENIED)?;
+    supervise(&mut child, source, x, Duration::from_secs(2))
+}
+
+fn supervise(
+    child: &mut std::process::Child,
+    source: &str,
+    x: i64,
+    limit: Duration,
+) -> Result<i64> {
     let result = (|| {
         let mut input = child.stdin.take().ok_or(DENIED)?;
         input.write_all(&x.to_le_bytes()).map_err(|_| DENIED)?;
         input.write_all(source.as_bytes()).map_err(|_| DENIED)?;
         drop(input);
         let start = Instant::now();
-        while start.elapsed() < Duration::from_secs(2) {
+        while start.elapsed() < limit {
             if let Some(status) = child.try_wait().map_err(|_| DENIED)? {
                 if !status.success() {
                     return Err(DENIED);
                 }
-                let mut bytes = [0; 8];
-                child
-                    .stdout
-                    .take()
-                    .ok_or(DENIED)?
-                    .read_exact(&mut bytes)
-                    .map_err(|_| DENIED)?;
-                return Ok(i64::from_le_bytes(bytes));
+                let mut bytes = [0];
+                let mut stdout = child.stdout.take().ok_or(DENIED)?;
+                let mut value = [0; 8];
+                stdout.read_exact(&mut value).map_err(|_| DENIED)?;
+                if stdout.read(&mut bytes).map_err(|_| DENIED)? != 0 {
+                    return Err(DENIED);
+                }
+                return Ok(i64::from_le_bytes(value));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -107,6 +116,26 @@ pub(super) fn run(source: &str, x: i64) -> Result<i64> {
         let _ = child.wait();
     }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn crashed_and_stalled_workers_never_return_a_value() {
+    use std::os::unix::process::ExitStatusExt;
+    for (script, signal) in [
+        ("read -r _; kill -TERM $$", libc::SIGTERM),
+        ("exec sleep 30", libc::SIGKILL),
+    ] {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", script])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        assert!(supervise(&mut child, "x", 1, Duration::from_millis(500)).is_err());
+        assert_eq!(child.try_wait().unwrap().unwrap().signal(), Some(signal));
+    }
 }
 
 #[cfg(test)]
