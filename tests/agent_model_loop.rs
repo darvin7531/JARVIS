@@ -135,6 +135,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
     for (case, value) in [
         ("repeat", "repeat"),
         ("finish", "finish"),
+        ("revoked", "finish"),
         ("v1", "ready"),
         ("v1_reject", "ready"),
         ("v1_mismatch", "unexpected"),
@@ -238,6 +239,19 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     );
                 }
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
+                if case == "revoked" {
+                    let view: Value = serde_json::from_str(&prompt).unwrap();
+                    let hash = view["memory_untrusted"]["skill"]["digest"].as_str().unwrap();
+                    let revoked = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                        .args(["memory", "revoke"])
+                        .arg(&server_root)
+                        .args(["item", hash])
+                        .output()
+                        .unwrap();
+                    assert!(revoked.status.success());
+                    respond(stream, json!({"kind":"tool","request":read}));
+                    break;
+                }
                 if case == "disconnect" && i == 1 {
                     prompts.push(prompt);
                     break;
@@ -342,7 +356,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             config["models"][0]["trusted_local"] = json!(true);
             owner["review_expected"] = json!("ready");
         }
-        if case == "finish" {
+        if matches!(case, "finish" | "revoked") {
             let note = root.join("note.json");
             std::fs::write(&note, json!({"host":"item","classification":"public","source":"review","text":"Caddy proxy","observed_at":1,"expires_at":4102444800_i64}).to_string()).unwrap();
             for action in ["init", "add"] {
@@ -411,6 +425,17 @@ fn configured_model_decides_again_using_untrusted_observation() {
             );
         }
         let prompts = server.join().unwrap();
+        if case == "revoked" {
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let used: i64 = db
+                .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(used, 0, "revoked instructions reached the broker");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("agent_memory"));
+            drop(db);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
         if case == "finish" {
             let note = &first_prompt["memory_untrusted"]["data"][0];
