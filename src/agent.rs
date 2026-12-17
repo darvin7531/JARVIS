@@ -2128,7 +2128,11 @@ fn observe_inner(
         })
     };
     let verified = verdict == Verdict::Pass;
-    let verification = verdict.record(owner.revision, owner_binding(owner)?, owner.read_tool.is_some());
+    let verification = verdict.record(
+        owner.revision,
+        owner_binding(owner)?,
+        owner.read_tool.is_some(),
+    );
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
