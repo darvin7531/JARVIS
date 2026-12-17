@@ -72,6 +72,11 @@ jobs:
         run: cargo test --locked --test budget_safety real_ollama_rejects_oversized_prompt -- --ignored
       - name: Model-driven mock loop verification
         run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
+      - name: Compare personalization with the same pinned model
+        run: |
+          set -o pipefail
+          cargo test --locked --bin jarvis memory::evaluation::paired_personalization -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/paired.log"
+          grep -q '^PERS06 correct_off=' "$RUNNER_TEMP/paired.log"
       - name: Stop runner
         if: always()
         run: docker rm -f ollama || true
