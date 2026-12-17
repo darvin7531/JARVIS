@@ -317,10 +317,16 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }
 
+pub enum Reply {
+    Decision,
+    Claim,
+    Choice(Vec<String>),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn agent_inference(
     config: &Config,
-    claim_only: bool,
+    reply: Reply,
     prompt: &str,
     objective: &str,
     class: DataClass,
@@ -367,7 +373,7 @@ pub fn agent_inference(
         Some(task),
         claim,
         &mut dispatched,
-        Some(claim_only),
+        Some(reply),
         &mut |chunk| {
             output.push_str(chunk);
             Ok(())
@@ -391,7 +397,7 @@ fn configured_inference(
     task: Option<(&str, i64)>,
     claim: Option<&jarvis::storage::WorkerClaim>,
     dispatched: &mut bool,
-    claim_only: Option<bool>,
+    reply: Option<Reply>,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let timeout = Duration::from_secs(config.limits.timeout_seconds);
@@ -541,7 +547,10 @@ fn configured_inference(
     }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
-    let claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
+    let mut claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
+    if let Some(Reply::Choice(options)) = &reply {
+        claim_schema["properties"]["value"]["enum"] = serde_json::json!(options);
+    }
     let proposal_schema = serde_json::json!({"oneOf":[
         {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
@@ -561,8 +570,8 @@ fn configured_inference(
             }
         },
         Some(budget.max_input_tokens),
-        claim_only.map(|only| {
-            if only {
+        reply.map(|mode| {
+            if !matches!(mode, Reply::Decision) {
                 &claim_schema
             } else {
                 &proposal_schema
@@ -694,7 +703,7 @@ mod claim_inference_regression {
             worker_barrier.wait();
             agent_inference(
                 &config,
-                false,
+                Reply::Decision,
                 "hello",
                 "hello",
                 DataClass::Public,
@@ -746,7 +755,7 @@ mod claim_inference_regression {
         let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":budget,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
         let result = agent_inference(
             &config,
-            false,
+            Reply::Decision,
             "hello",
             "hello",
             DataClass::Public,
@@ -793,7 +802,7 @@ mod claim_inference_regression {
         for claim in [None, Some(&claim)] {
             let result = agent_inference(
                 &config,
-                false,
+                Reply::Decision,
                 "hello",
                 "hello",
                 DataClass::Public,
@@ -864,7 +873,7 @@ mod claim_inference_regression {
                 INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
                 agent_inference(
                     &config,
-                    false,
+                    Reply::Decision,
                     "hello",
                     "hello",
                     DataClass::Public,

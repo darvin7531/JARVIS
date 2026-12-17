@@ -982,7 +982,7 @@ fn run_owner_inner(
             };
             match crate::chat::agent_inference(
                 config,
-                false,
+                crate::chat::Reply::Decision,
                 &prompt,
                 &owner.context,
                 class,
@@ -1688,6 +1688,7 @@ fn observe_inner(
             expires_at: expires,
         })
     };
+    use crate::chat::Reply;
     let selected = std::cell::OnceCell::new();
     let model_decision = |observations: &[String],
                           completed: &[serde_json::Value]|
@@ -1732,7 +1733,13 @@ fn observe_inner(
         let discovery = if let Some(query) = &owner.tool_query {
             crate::memory::catalog::select(&mut discovered, query, &selected, |mut page| {
                 page["objective"] = serde_json::json!(owner.context);
-                match infer(page.to_string(), true)? {
+                let options = page["options"]
+                    .as_array()
+                    .ok_or("agent_input")?
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                match infer(page.to_string(), Reply::Choice(options))? {
                     MockResult::Claim { value } => Ok(value),
                     MockResult::Tool { .. } => Err("agent_tool"),
                 }
@@ -1796,9 +1803,15 @@ fn observe_inner(
                 .map_err(|_| "agent_memory")?;
             }
         }
-        let decision = infer(prompt.to_string(), final_step)?;
+        let mode = if final_step {
+            Reply::Claim
+        } else {
+            Reply::Decision
+        };
+        let decision = infer(prompt.to_string(), mode)?;
         if let MockResult::Tool { request } = &decision {
-            if owner.tool_query.is_some() && !tools.iter().any(|tool| tool["name"] == request.tool) {
+            if owner.tool_query.is_some() && !tools.iter().any(|tool| tool["name"] == request.tool)
+            {
                 return Err("agent_tool");
             }
         }
@@ -2044,7 +2057,7 @@ fn observe_inner(
     } else if let Some(config) = config {
         crate::chat::agent_inference(
             config,
-            true,
+            Reply::Claim,
             &prompt,
             &owner.context,
             class,
@@ -2185,7 +2198,7 @@ fn observe_inner(
                 |prompt| {
                     crate::chat::agent_inference(
                         config?,
-                        true,
+                        Reply::Claim,
                         prompt,
                         &owner.context,
                         jarvis::inference::DataClass::Public,
