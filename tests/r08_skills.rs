@@ -157,7 +157,24 @@ fn progressive_snapshots_and_evidence_gates() {
     let v1 = install("x 3 mul");
     assert_eq!(call("run", &["lab", &v1, "7"], true)["value"], 21);
     call("run", &["lab", &v1, "9223372036854775807"], false);
-    let v2 = install("x x add x add");
+    let replacement = stage("x x add x add", true);
+    let v2 = replacement["digest"].as_str().unwrap().to_owned();
+    call("test", &["lab", &v2, tests], true);
+    call("approve", &["lab", &v2], true);
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER interrupt BEFORE UPDATE OF state ON bundles
+         WHEN NEW.state='active' BEGIN SELECT RAISE(ABORT,'interrupted'); END;",
+    )
+    .unwrap();
+    call("activate", &["lab", &v2], false);
+    db.execute_batch("DROP TRIGGER interrupt").unwrap();
+    drop(db);
+    assert_eq!(call("run", &["lab", &v1, "5"], true)["value"], 15);
+    call("activate", &["lab", &v2], true);
+    let active = catalog(&["search", "duration"]);
+    assert_eq!(active["items"].as_array().unwrap().len(), 1);
+    assert_eq!(active["items"][0]["version"], v2);
     call("run", &["lab", &v1, "7"], false);
     call("run", &["other", &v2, "7"], false);
     assert_eq!(call("run", &["lab", &v2, "9"], true)["value"], 27);

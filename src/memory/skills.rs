@@ -38,7 +38,10 @@ impl Bundle {
         if self.plugin != "formula-v1" || !self.references.is_empty() || self.learning.is_some() {
             return Err(DENIED);
         }
-        self.document.split_once("\n---\n").map(|p| p.1).ok_or(DENIED)
+        self.document
+            .split_once("\n---\n")
+            .map(|p| p.1)
+            .ok_or(DENIED)
     }
 
     fn name(&self) -> Result<&str> {
