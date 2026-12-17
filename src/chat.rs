@@ -23,6 +23,10 @@ pub struct Config {
     budget: Option<Budget>,
 }
 impl Config {
+    pub(crate) fn local_only(&self) -> bool {
+        !self.models.is_empty() && self.models.iter().all(|model| model.trusted_local)
+    }
+
     pub(crate) fn budget_is_in(&self, store: &std::path::Path) -> bool {
         let Some(budget) = self.budget.as_ref() else {
             return false;

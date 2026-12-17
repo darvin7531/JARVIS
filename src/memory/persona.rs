@@ -1,0 +1,154 @@
+use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Default, Deserialize, Serialize)]
+struct Signal {
+    confirmed: bool,
+    positive: u8,
+    negative: u8,
+}
+
+type Profile = BTreeMap<String, BTreeMap<String, Signal>>;
+
+pub(super) fn init(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS persona(
+            host TEXT PRIMARY KEY, revision INTEGER NOT NULL, profile TEXT);",
+    )?;
+    Ok(())
+}
+
+fn valid(key: &str, value: &str) -> bool {
+    match key {
+        "detail" => matches!(value, "brief" | "detailed"),
+        "tone" => matches!(value, "formal" | "casual"),
+        "language" => matches!(value, "en" | "ru"),
+        _ => false,
+    }
+}
+
+fn load(db: &Connection, host: &str) -> Result<(i64, Option<Profile>)> {
+    let (revision, raw): (i64, Option<String>) = db
+        .query_row(
+            "SELECT revision,profile FROM persona WHERE host=?",
+            [host],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let Some(raw) = raw else {
+        return Ok((revision, None));
+    };
+    let profile: Profile = serde_json::from_str(&raw).map_err(|_| DENIED)?;
+    for (key, choices) in &profile {
+        if choices.is_empty() || choices.keys().any(|value| !valid(key, value)) {
+            return Err(DENIED);
+        }
+    }
+    Ok((revision, Some(profile)))
+}
+
+// Derive from the current checkpoint; no cached copy can outlive a correction.
+pub(super) fn consolidate(db: &Connection, host: &str) -> Result<Value> {
+    let (revision, profile) = load(db, host)?;
+    let Some(profile) = profile else {
+        return Ok(Value::Null);
+    };
+    let mut preferences = json!({});
+    let mut suggestions = json!({});
+    let mut conflicts = Vec::new();
+    for (key, choices) in profile {
+        let mut supported = choices.iter().filter(|(_, s)| s.confirmed || s.positive > 0);
+        let Some((value, signal)) = supported.next() else {
+            continue;
+        };
+        if signal.negative > 0 || supported.next().is_some() {
+            conflicts.push(key);
+        } else if signal.confirmed {
+            preferences[key] = json!(value);
+        } else if signal.positive >= 2 {
+            suggestions[key] = json!(value);
+        }
+    }
+    Ok(json!({"revision":revision,"preferences":preferences,
+        "suggestions":suggestions,"conflicts":conflicts}))
+}
+
+pub(super) fn context(db: &Connection, host: &str) -> Result<Value> {
+    let report = consolidate(db, host)?;
+    if report.is_null() {
+        return Ok(Value::Null);
+    }
+    Ok(json!({"preferences":report["preferences"],"source":"owner",
+        "untrusted":true,"priority":"below_current_request"}))
+}
+
+pub(super) fn manage(db: &Connection, host: &str, args: &[&str]) -> Result<Value> {
+    match args {
+        ["context"] => return context(db, host),
+        ["context", key, value] if valid(key, value) => {
+            let mut view = context(db, host)?;
+            if !view.is_null() {
+                view["preferences"][*key] = json!(value);
+                view["situational"] = json!(key);
+            }
+            return Ok(view);
+        }
+        ["consolidate"] => return consolidate(db, host),
+        _ => (),
+    }
+    let (revision, mut profile) = load(db, host)?;
+    match args {
+        ["show"] => {
+            let enabled = profile.is_some();
+            return Ok(json!({"enabled":enabled,"revision":revision,"profile":profile}));
+        }
+        ["enable"] => {
+            profile.get_or_insert_with(Profile::new);
+        }
+        ["disable"] => profile = None,
+        [_, expected, ..] if expected.parse::<i64>().ok() == Some(revision) => {
+            let data = profile.as_mut().ok_or(DENIED)?;
+            match args {
+                ["forget", _, key] => {
+                    data.remove(*key).ok_or(DENIED)?;
+                }
+                ["set", _, key, value] if valid(key, value) => {
+                    let signal = Signal {
+                        confirmed: true,
+                        ..Signal::default()
+                    };
+                    data.insert(key.to_string(), BTreeMap::from([(value.to_string(), signal)]));
+                }
+                ["feedback", _, key, value, vote] if valid(key, value) => {
+                    let choices = data.entry(key.to_string()).or_default();
+                    let signal = choices.entry(value.to_string()).or_default();
+                    let count = match *vote {
+                        "positive" => &mut signal.positive,
+                        "negative" => &mut signal.negative,
+                        _ => return Err(DENIED),
+                    };
+                    *count = count.saturating_add(1);
+                }
+                _ => return Err(DENIED),
+            }
+        }
+        _ => return Err(DENIED),
+    }
+    let next = revision.checked_add(1).ok_or(DENIED)?;
+    let raw = profile
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| DENIED)?;
+    if db.execute(
+        "INSERT INTO persona(host,revision,profile) VALUES (?,?,?)
+         ON CONFLICT(host) DO UPDATE SET revision=excluded.revision,profile=excluded.profile
+         WHERE persona.revision=?",
+        params![host, next, raw, revision],
+    )? != 1
+    {
+        return Err(DENIED);
+    }
+    Ok(json!({"enabled":profile.is_some(),"revision":next}))
+}

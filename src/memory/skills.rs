@@ -1,5 +1,8 @@
 use super::*;
 use jarvis::tool_policy::{discover_tools, DataClass, Scope, TaskContract};
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::os::unix::{fs::OpenOptionsExt, io::AsRawFd};
 use std::time::{Duration, SystemTime};
 
 // A bundle is data. No shell, dynamic library, executable path or ambient grants.
@@ -11,10 +14,18 @@ pub(super) struct Bundle {
     plugin: String,
     #[serde(default)]
     references: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    materials: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    learning: Option<LearningProposal>,
 }
 
 impl Bundle {
     fn name(&self) -> Result<&str> {
+        Ok(self.metadata()?.0)
+    }
+
+    fn metadata(&self) -> Result<(&str, &str)> {
         let (header, body) = self
             .document
             .strip_prefix("---\n")
@@ -40,7 +51,7 @@ impl Bundle {
         {
             return Err(DENIED);
         }
-        Ok(name)
+        Ok((name, description))
     }
 
     fn test(&self, db: &Connection, host: &str) -> Result<()> {
@@ -98,6 +109,14 @@ fn load(db: &Connection, host: &str, hash: &str) -> Result<(Bundle, String)> {
     }
     let b: Bundle = serde_json::from_str(&content).map_err(|_| DENIED)?;
     b.name()?;
+    if let Some(p) = &b.learning {
+        let (ids, hash) = evidence(db, host, Some(p.episodes))?;
+        if ids != p.episodes || hash != p.evidence_sha256 {
+            return Err(DENIED);
+        }
+    } else if parent.is_some() && state != "draft" {
+        return Err(DENIED);
+    }
     Ok((b, state))
 }
 
@@ -108,6 +127,99 @@ pub(super) fn active(db: &Connection, host: &str, hash: &str) -> Result<Bundle> 
     }
     b.test(db, host)?;
     Ok(b)
+}
+
+fn bounded(value: Value) -> Result<Value> {
+    if value.to_string().len() > 8192 {
+        return Err(DENIED);
+    }
+    Ok(value)
+}
+
+pub(super) fn instructions(db: &Connection, host: &str, hash: &str) -> Result<Value> {
+    let b = active(db, host, hash)?;
+    bounded(json!({"untrusted":true,"digest":hash,"SKILL.md":b.document,
+        "references":b.materials.keys().collect::<Vec<_>>()}))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LearningProposal {
+    episodes: [i64; 2],
+    evidence_sha256: String,
+    replaces: Option<String>,
+}
+
+fn evidence(db: &Connection, host: &str, ids: Option<[i64; 2]>) -> Result<([i64; 2], String)> {
+    // Conservative rule: even one different live verified observation blocks reuse.
+    let mut stmt = db.prepare(
+        "SELECT id,source,evidence FROM entries WHERE host=? AND episode=1 AND body IS NOT NULL
+         AND observed<=unixepoch() AND expires>unixepoch() ORDER BY id DESC LIMIT 65",
+    )?;
+    let mut rows = stmt.query([host])?;
+    let mut tasks = Vec::new();
+    let mut selected = Vec::new();
+    let mut hash = String::new();
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        count += 1;
+        let id = row.get::<_, i64>(0)?;
+        let source = row.get::<_, String>(1)?;
+        let current = row.get::<_, String>(2)?;
+        let (task, revision) = source
+            .strip_prefix("task:")
+            .and_then(|s| s.rsplit_once(':'))
+            .ok_or(DENIED)?;
+        if count > 64
+            || task.is_empty()
+            || revision.parse::<i64>().is_err()
+            || current.len() != 64
+            || !current.bytes().all(|b| b.is_ascii_hexdigit())
+            || (!hash.is_empty() && hash != current)
+        {
+            return Err(DENIED);
+        }
+        hash = current;
+        if selected.len() < 2
+            && ids.is_none_or(|pair| pair.contains(&id))
+            && !tasks.iter().any(|t| t == task)
+        {
+            tasks.push(task.to_owned());
+            selected.push(id);
+        }
+    }
+    Ok((selected.try_into().map_err(|_| DENIED)?, hash))
+}
+
+fn learn(db: &Connection, host: &str) -> Result<Value> {
+    let (episodes, evidence_sha256) = evidence(db, host, None)?;
+    let replaces: Option<String> = db
+        .query_row(
+            "SELECT digest FROM bundles WHERE host=? AND name='verify-host' AND state='active'",
+            [host],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let before = replaces
+        .as_deref()
+        .map(|hash| load(db, host, hash).map(|(b, _)| b.document))
+        .transpose()?;
+    let bundle = Bundle {
+        document: format!("---\nname: verify-host\ndescription: Check public state of {host}.\n---\nRead mock/{host} twice with separate approvals. Stop on mismatch. Never write."),
+        plugin: "read".into(),
+        references: episodes.iter().map(|id| format!("episode:{id}")).collect(),
+        materials: BTreeMap::new(),
+        learning: Some(LearningProposal {
+            episodes,
+            evidence_sha256,
+            replaces,
+        }),
+    };
+    let diff = json!({"before":before,"after":bundle.document,"untrusted":true});
+    let mut result = stage(db, host, bundle, None)?;
+    result["diff"] = diff;
+    result["episodes"] = json!(episodes);
+    Ok(result)
 }
 
 fn dream(db: &Connection, host: &str) -> Result<Value> {
@@ -123,6 +235,7 @@ fn dream(db: &Connection, host: &str) -> Result<Value> {
         stage(db,host,Bundle{
             document:format!("---\nname: verify-host\ndescription: Verify current public state of {host} with a fresh read.\n---\nRead mock/{host} and verify against a second approved read. Stop on mismatch. No writes."),
             plugin:"read".into(),references:vec![format!("episode:{id}")],
+            materials:BTreeMap::new(),learning:None,
         },Some(id))?
     } else {
         Value::Null
@@ -130,53 +243,161 @@ fn dream(db: &Connection, host: &str) -> Result<Value> {
     Ok(json!({"purged":ids.len(),"proposal":proposal}))
 }
 
+fn directory(path: &Path) -> io::Result<File> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(path)
+}
+
+fn snapshot(dir: &Path, plugin: &str) -> Result<Bundle> {
+    let root = directory(dir).map_err(|_| DENIED)?;
+    let base = Path::new("/proc/self/fd").join(root.as_raw_fd().to_string());
+    let mut left = MAX_CONFIG_BYTES;
+    let mut read = |path: &Path| -> Result<String> {
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|_| DENIED)?;
+        let meta = file.metadata().map_err(|_| DENIED)?;
+        if !meta.is_file() || meta.nlink() != 1 {
+            return Err(DENIED);
+        }
+        let mut text = String::new();
+        file.take(left + 1)
+            .read_to_string(&mut text)
+            .map_err(|_| DENIED)?;
+        left = left.checked_sub(text.len() as u64).ok_or(DENIED)?;
+        Ok(text)
+    };
+    let document = read(&base.join("SKILL.md"))?;
+    let mut materials = BTreeMap::new();
+    match directory(&base.join("references")) {
+        Ok(refs) => {
+            let path = Path::new("/proc/self/fd").join(refs.as_raw_fd().to_string());
+            for entry in fs::read_dir(path).map_err(|_| DENIED)? {
+                let entry = entry.map_err(|_| DENIED)?;
+                let name = entry.file_name().into_string().map_err(|_| DENIED)?;
+                if materials.len() >= 8
+                    || name.len() > 96
+                    || !name.ends_with(".md")
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+                {
+                    return Err(DENIED);
+                }
+                materials.insert(format!("references/{name}"), read(&entry.path())?);
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(_) => return Err(DENIED),
+    }
+    let bundle = Bundle {
+        document,
+        plugin: plugin.into(),
+        references: materials.keys().cloned().collect(),
+        materials,
+        learning: None,
+    };
+    if dir.file_name().and_then(|s| s.to_str()) != Some(bundle.name()?) {
+        return Err(DENIED);
+    }
+    Ok(bundle)
+}
+
 pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -> Result<Value> {
     match (action, args) {
         ("dream", []) => dream(db, host),
-        ("draft", [path]) => stage(db, host, input(Path::new(path))?, None),
-        ("draft", [directory, plugin]) => {
-            let dir = Path::new(directory);
-            let file = dir.join("SKILL.md");
-            if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
-                return Err(DENIED);
+        ("learn", []) => learn(db, host),
+        ("instructions", [hash]) => instructions(db, host, hash),
+        ("reference", [hash, name]) => {
+            let b = active(db, host, hash)?;
+            let text = b.materials.get(*name).ok_or(DENIED)?;
+            bounded(json!({"untrusted":true,"digest":hash,"name":name,"text":text}))
+        }
+        ("discover", []) => {
+            let mut stmt = db.prepare(
+                "SELECT digest FROM bundles WHERE host=? AND state='active' ORDER BY id DESC LIMIT 32",
+            )?;
+            let mut found = Vec::new();
+            for row in stmt.query_map([host], |r| r.get::<_, String>(0))? {
+                let hash = row?;
+                let Ok((bundle, _)) = load(db, host, &hash) else {
+                    continue;
+                };
+                let (name, description) = bundle.metadata()?;
+                found.push(
+                    json!({"name":name,"description":description,"digest":hash,"untrusted":true}),
+                );
+                if serde_json::to_vec(&found).map_err(|_| DENIED)?.len() > 8192 {
+                    found.pop();
+                    break;
+                }
             }
-            let mut document = String::new();
-            open_config(file)
-                .and_then(|f| f.take(MAX_CONFIG_BYTES + 1).read_to_string(&mut document))
-                .map_err(|_| DENIED)?;
-            let bundle = Bundle {
-                document,
-                plugin: plugin.to_string(),
-                references: Vec::new(),
-            };
-            if bundle.document.len() as u64 > MAX_CONFIG_BYTES
-                || dir.file_name().and_then(|s| s.to_str()) != Some(bundle.name()?)
-            {
+            Ok(Value::Array(found))
+        }
+        ("draft", [path]) => {
+            let bundle: Bundle = input(Path::new(path))?;
+            if bundle.learning.is_some() || !bundle.materials.is_empty() {
                 return Err(DENIED);
             }
             stage(db, host, bundle, None)
         }
+        ("draft", [dir, plugin]) => stage(db, host, snapshot(Path::new(dir), plugin)?, None),
         ("list", []) => {
             let mut s=db.prepare("SELECT name,id,digest,state,parent FROM bundles WHERE host=? ORDER BY id DESC LIMIT 64")?;
             let rows=s.query_map([host],|r|Ok(json!({"name":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"digest":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"episode":r.get::<_,Option<i64>>(4)?})))?;
             Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+        }
+        ("revoke" | "disable", [hash]) => {
+            let next = if action == "revoke" {
+                "revoked"
+            } else {
+                "approved"
+            };
+            if db.execute(
+                "UPDATE bundles SET state=? WHERE host=? AND digest=? AND (?='revoke' OR state='active')",
+                [next, host, hash, action],
+            )? != 1 {
+                return Err(DENIED);
+            }
+            Ok(json!({"state":next,"digest":hash}))
         }
         (_, [hash]) => {
             let (bundle, state) = load(db, host, hash)?;
             let next = match (action, state.as_str()) {
                 ("show", _) => return Ok(json!(bundle)),
                 ("test", "draft") => {
+                    if db.query_row(
+                        "SELECT parent IS NOT NULL FROM bundles WHERE digest=?",
+                        [hash],
+                        |r| r.get::<_, bool>(0),
+                    )? {
+                        return Err(DENIED);
+                    }
                     bundle.test(db, host)?;
                     "tested"
                 }
                 ("approve", "tested") => "approved",
                 ("activate", "approved") => {
                     bundle.test(db, host)?;
+                    if let Some(p) = &bundle.learning {
+                        let current: Option<String> = db
+                            .query_row(
+                                "SELECT digest FROM bundles WHERE host=? AND name=? AND state='active'",
+                                [host, bundle.name()?],
+                                |r| r.get(0),
+                            )
+                            .optional()?;
+                        if current != p.replaces {
+                            return Err(DENIED);
+                        }
+                    }
                     db.execute("UPDATE bundles SET state='approved' WHERE host=? AND name=? AND state='active'",[host,bundle.name()?])?;
                     "active"
                 }
-                ("disable", "active") => "approved",
-                ("revoke", _) => "revoked",
                 _ => return Err(DENIED),
             };
             db.execute("UPDATE bundles SET state=? WHERE digest=?", [next, hash])?;
