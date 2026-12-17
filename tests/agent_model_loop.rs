@@ -388,6 +388,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             for action in ["test", "approve", "activate"] {
                 memory(action, &[hash]);
             }
+            owner["tool_query"] = json!("прочитать");
             owner["memory_skill"] = json!(hash);
             owner["memory_query"] = json!("proxy");
         }
@@ -429,6 +430,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let note = &first_prompt["memory_untrusted"]["data"][0];
             assert_eq!(note["text"], "Caddy proxy");
             assert_eq!(note["untrusted"], true);
+            assert_eq!(first_prompt["discovery"]["items"][0]["id"], "core.read");
             let extras = &first_prompt["memory_untrusted"];
             assert_eq!(extras["persona"]["preferences"]["detail"], "brief");
             assert_eq!(extras["skill"]["untrusted"], true);
