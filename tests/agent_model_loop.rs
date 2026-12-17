@@ -556,6 +556,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let event: String = db.query_row("SELECT event FROM events WHERE event LIKE '%\"status\":\"verified\"%' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)).unwrap();
             let event: Value = serde_json::from_str(&event).unwrap();
             assert_eq!(event["changes"], expected);
+            assert_eq!(event["verification"]["verdict"], "PASS");
         }
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         let settled = if case == "disconnect" {

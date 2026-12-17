@@ -197,6 +197,28 @@ fn observation_rejects_untrusted_or_changed_data_and_preserves_presence() {
             _ => (0, 0, 0, 1, 0),
         };
         assert_eq!(state, expected, "{case}: {stderr}");
+        if matches!(case, "empty" | "changed" | "removed_empty") {
+            let event: String = db
+                .query_row(
+                    "SELECT event FROM events WHERE task_id='task' ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let parsed: serde_json::Value = serde_json::from_str(&event).unwrap();
+            let review = &parsed["verification"];
+            let verdict = match case {
+                "empty" => "PASS",
+                "changed" => "REWORK",
+                _ => "INCONCLUSIVE",
+            };
+            assert_eq!(review["verdict"], verdict);
+            assert_eq!(review["revision"], 1);
+            assert_eq!(review["criterion"], "independent_readback");
+            assert_eq!(review["binding"].as_str().unwrap().len(), 64);
+            assert!(!event.contains("original"));
+            assert!(!event.contains("mock/item"));
+        }
         let value: Option<String> = db
             .query_row(
                 "SELECT value FROM mock_state WHERE resource='mock/item'",
