@@ -11,6 +11,10 @@ Single-owner Linux Core. Rust modules share one authority boundary. A model, ski
 | `src/inference.rs`, `chat.rs`, `provider.rs`, `secret_store.rs` | `route`, bounded requests, `Provider`, usage and credentials | `router_policy`, `chat_security`, `provider_ollama`, `secret_store` |
 | `src/memory.rs`, `src/memory/` | Core-only notes and verified episodes, scoped retrieval and pinned declarative bundles in `memory.sqlite3` | `memory`, `agent_model_loop` |
 
+## Observation verification
+
+`src/verification.rs` evaluates V0 after the existing exact claim check. `agent::observe_inner` obtains a separately approved read or the isolated runner evidence. A contradictory read returns REWORK; absent readback or failed independent evidence returns INCONCLUSIVE. Unsupported verification is BLOCKED. Only PASS can finalize as verified or seed memory. The checkpoint stores the criterion, owner-contract binding, revision and next action in the same commit as the result; it does not persist the raw readback. The binding is not evidence itself. A tool error before that commit still requires reconciliation. No verdict grants a retry or replaces owner approval. Regression: `tests/agent_observation_negative.rs`.
+
 ## Boundaries and next steps
 
 An unknown effect stays pending until reconciled. Record task completion before optional memory capture; memory failure never retries a tool. Task restore is not memory restore. See [R08](docs/R08.md) and [runner limits](docs/r07-runner-local-read.md). The isolated CI fixture is not a production host adapter.

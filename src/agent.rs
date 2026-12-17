@@ -2112,17 +2112,23 @@ fn observe_inner(
     } else {
         None
     };
-    let verified = if owner.read_tool.is_some() {
-        runner_digest.is_some()
+    use crate::verification::Verdict;
+    let verdict = if owner.read_tool.is_some() {
+        if runner_digest.is_some() {
+            Verdict::Pass
+        } else {
+            Verdict::Inconclusive
+        }
+    } else if !jarvis::tool_policy::supports_independent_verification("read") {
+        Verdict::Blocked
     } else {
-        jarvis::tool_policy::supports_independent_verification("read")
-            && read(&owner.read_approval, &request)?.as_deref() == Some(value.as_str())
-            && jarvis::tool_policy::verify_isolated_evidence(
-                &owner.resource,
-                owner.data_class,
-                &value,
-            )
+        let independent = read(&owner.read_approval, &request)?;
+        crate::verification::readback(&value, independent.as_deref(), || {
+            jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value)
+        })
     };
+    let verified = verdict == Verdict::Pass;
+    let verification = verdict.record(owner.revision, owner_binding(owner)?, owner.read_tool.is_some());
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
@@ -2172,7 +2178,7 @@ fn observe_inner(
             } else {
                 AgentResult::Unverified
             },
-            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes,"evidence_sha256":runner_digest}).to_string(),
+            &serde_json::json!({"type":"checkpoint","status":status,"changes":changes,"evidence_sha256":runner_digest,"verification":verification}).to_string(),
             cancelled,
             expires,
             claim,

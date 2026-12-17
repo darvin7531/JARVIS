@@ -4,6 +4,7 @@ mod daemon;
 mod memory;
 #[allow(dead_code)]
 mod provider;
+mod verification;
 mod worker;
 
 use jarvis::{Event, Lifecycle};
