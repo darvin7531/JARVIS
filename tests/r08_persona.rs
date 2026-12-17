@@ -18,6 +18,21 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
             Value::Null
         }
     };
+    let mut store = jarvis::storage::SqliteStore::create(&root).unwrap();
+    let config = root.join("worker.json");
+    std::fs::write(
+        &config,
+        json!({"store":root,"owners":[],"consolidate":["one"]}).to_string(),
+    )
+    .unwrap();
+    let idle = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["worker", "--once", "--config"])
+            .arg(&config)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
     call("init", &[], true);
     call("alias", &["alpha", "one"], true);
     call("alias", &["beta", "two"], true);
@@ -33,7 +48,28 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     assert_eq!(report["suggestions"]["detail"], "brief");
     assert_eq!(run(&["consolidate"]), report);
     assert_eq!(run(&["context"])["preferences"], json!({}));
+    store
+        .create_task(
+            &jarvis::storage::Task {
+                id: "primary".into(),
+                version: 1,
+                title: "primary".into(),
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
+    store.enqueue_task("primary", "mock/item").unwrap();
+    store.set_task_policy("primary", None, true, 0).unwrap();
+    idle();
+    assert_eq!(run(&["checkpoint"]), Value::Null);
+    store.queue_cancel("primary", 1).unwrap();
+    idle();
+    idle();
+    assert_eq!(run(&["checkpoint"]), report);
+    assert!(store.queue_status().unwrap().contains(&("closed".into(), 1)));
     run(&["set", "3", "detail", "brief"]);
+    assert_eq!(run(&["checkpoint"]), Value::Null);
     let context = call("persona", &["alpha", "context"], true);
     assert_eq!(context["preferences"]["detail"], "brief");
     assert_eq!(call("persona", &["two", "context"], true), Value::Null);
