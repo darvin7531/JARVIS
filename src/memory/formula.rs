@@ -1,7 +1,14 @@
 //! Stateless integer programs. No host calls, branches, dynamic allocation or ambient input.
 use super::*;
 
-pub(super) fn evaluate(source: &str, x: i64) -> Result<i64> {
+mod isolation;
+pub(crate) use isolation::worker;
+
+pub(super) fn run(source: &str, x: i64) -> Result<i64> {
+    isolation::run(source, x)
+}
+
+fn evaluate(source: &str, x: i64) -> Result<i64> {
     if source.len() > 1024 {
         return Err(DENIED);
     }
@@ -42,7 +49,7 @@ pub(super) fn verify(db: &Connection, hash: &str, source: &str, tests: &str) -> 
         return Err(DENIED);
     }
     for &(x, expected) in &cases {
-        if evaluate(source, x)? != expected {
+        if run(source, x)? != expected {
             return Err(DENIED);
         }
     }

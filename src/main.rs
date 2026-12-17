@@ -72,6 +72,9 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--formula-worker") {
+        memory::formula::worker();
+    }
     if args.peek().is_some_and(|arg| arg == "memory") {
         return memory::run(args.skip(1));
     }

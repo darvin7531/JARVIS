@@ -75,7 +75,7 @@ impl Bundle {
             return Err(DENIED);
         }
         if self.plugin == "formula-v1" {
-            formula::evaluate(self.source()?, 0)?;
+            let _ = self.source()?;
         }
         Ok((name, description))
     }
@@ -113,6 +113,9 @@ impl Bundle {
 
 fn stage(db: &Connection, host: &str, b: Bundle, parent: Option<i64>) -> Result<Value> {
     let name = b.name()?;
+    if b.plugin == "formula-v1" {
+        formula::run(b.source()?, 0)?;
+    }
     let content = serde_json::to_string(&b).map_err(|_| DENIED)?;
     let hash = digest(format!("{host}:{parent:?}:{content}"));
     db.execute(

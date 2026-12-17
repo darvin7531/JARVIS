@@ -11,7 +11,7 @@ use std::path::Path;
 pub(crate) mod catalog;
 #[cfg(test)]
 mod evaluation;
-mod formula;
+pub(crate) mod formula;
 pub(crate) mod persona;
 mod records;
 mod recovery;
@@ -45,6 +45,18 @@ fn output(value: &impl Serialize) -> Result<()> {
     let mut out = io::stdout().lock();
     serde_json::to_writer(&mut out, value).map_err(|_| Error::OutputFailed)?;
     writeln!(out).map_err(|_| Error::OutputFailed)
+}
+
+fn audit_failure(db: &Connection, host: &str, event: &str) -> Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS extension_audit(
+            host TEXT NOT NULL, event TEXT NOT NULL, at INTEGER DEFAULT(unixepoch()))",
+    )?;
+    db.execute(
+        "INSERT INTO extension_audit(host,event) VALUES(?,?)",
+        [host, event],
+    )?;
+    Ok(())
 }
 
 fn open(root: &Path, init: bool) -> Result<Connection> {
@@ -369,7 +381,14 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             let skill = skills::active(&tx, &host, hash)?;
             if skill.plugin == "formula-v1" {
                 let x = owner.parse().map_err(|_| DENIED)?;
-                let value = formula::evaluate(skill.source()?, x)?;
+                let value = match formula::run(skill.source()?, x) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tx.rollback()?;
+                        audit_failure(&db, &host, "formula_failed")?;
+                        return Err(error);
+                    }
+                };
                 tx.commit()?;
                 return output(&json!({"digest":hash,"value":value,"untrusted":true}));
             }
@@ -381,14 +400,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             match skills::manage(&tx, action, &host, rest) {
                 Err(Error::Chat("memory_denied")) if action == "draft" => {
                     tx.rollback()?;
-                    db.execute_batch(
-                        "CREATE TABLE IF NOT EXISTS extension_audit(
-                            host TEXT NOT NULL, event TEXT NOT NULL, at INTEGER DEFAULT(unixepoch()))",
-                    )?;
-                    db.execute(
-                        "INSERT INTO extension_audit(host,event) VALUES(?,'draft_denied')",
-                        [host],
-                    )?;
+                    audit_failure(&db, &host, "draft_denied")?;
                     return Err(DENIED);
                 }
                 result => result?,
