@@ -136,6 +136,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
         ("repeat", "repeat"),
         ("finish", "finish"),
         ("revoked", "finish"),
+        ("replaced", "finish"),
         ("v1", "ready"),
         ("v1_reject", "ready"),
         ("v1_mismatch", "unexpected"),
@@ -254,6 +255,17 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     respond(stream, json!({"kind":"tool","request":read}));
                     break;
                 }
+                if case == "replaced" && i == 1 {
+                    let replacement =
+                        std::fs::read_to_string(server_root.join("replacement")).unwrap();
+                    let activated = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                        .args(["memory", "activate"])
+                        .arg(&server_root)
+                        .args(["item", &replacement])
+                        .output()
+                        .unwrap();
+                    assert!(activated.status.success(), "{activated:?}");
+                }
                 if case == "disconnect" && i == 1 {
                     prompts.push(prompt);
                     break;
@@ -358,7 +370,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             config["models"][0]["trusted_local"] = json!(true);
             owner["review_expected"] = json!("ready");
         }
-        if matches!(case, "finish" | "revoked") {
+        if matches!(case, "finish" | "revoked" | "replaced" | "disconnect") {
             let note = root.join("note.json");
             std::fs::write(&note, json!({"host":"item","classification":"public","source":"review","text":"Caddy proxy","observed_at":1,"expires_at":4102444800_i64}).to_string()).unwrap();
             for action in ["init", "add"] {
@@ -389,6 +401,18 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let hash = draft["digest"].as_str().unwrap();
             for action in ["test", "approve", "activate"] {
                 memory(action, &[hash]);
+            }
+            if case == "replaced" {
+                let mut next = bundle;
+                next["SKILL.md"] = json!("---\nname: probe\ndescription: Revised\n---\nCheck again.");
+                std::fs::write(&note, next.to_string()).unwrap();
+                let draft = memory("draft", &[note.to_str().unwrap()]);
+                let replacement = draft["digest"].as_str().unwrap();
+                assert_ne!(replacement, hash);
+                for action in ["test", "approve"] {
+                    memory(action, &[replacement]);
+                }
+                std::fs::write(root.join("replacement"), replacement).unwrap();
             }
             owner["tool_query"] = json!("прочитать");
             owner["memory_skill"] = json!(hash);
@@ -437,6 +461,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             drop(db);
             std::fs::remove_dir_all(root).unwrap();
             continue;
+        }
+        if case == "replaced" {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("agent_memory"));
         }
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
         if case == "finish" {
@@ -578,6 +605,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 | "outside"
                 | "injection"
                 | "disconnect"
+                | "replaced"
                 | "inert_denied"
                 | "inert_forged"
                 | "inert_missing"
@@ -615,6 +643,21 @@ fn configured_model_decides_again_using_untrusted_observation() {
             assert!(!event.contains("ready"));
         }
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        if matches!(case, "replaced" | "disconnect") {
+            let mut store = SqliteStore::open(&root).unwrap();
+            store
+                .reconcile_agent_runtime(
+                    "task",
+                    1,
+                    jarvis::storage::ReconciliationOutcome::Failed,
+                    "reviewed interrupted guide execution",
+                )
+                .unwrap();
+            let closed: bool = db
+                .query_row("SELECT closed FROM agent_runtime", [], |r| r.get(0))
+                .unwrap();
+            assert!(closed);
+        }
         let settled = if case == "disconnect" {
             1
         } else {
@@ -637,6 +680,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             "outside"
                 | "budget"
                 | "disconnect"
+                | "replaced"
                 | "inert_denied"
                 | "inert_forged"
                 | "inert_missing"
