@@ -114,5 +114,42 @@ fn progressive_snapshots_and_evidence_gates() {
     call("forget", &["lab", "3"], true);
     call("forget", &["lab", "1"], true);
     call("instructions", &["lab", learned], false);
+    let candidate = root.join("formula.json");
+    let oracle = root.join("checks.json");
+    fs::write(&oracle, "[[0,0],[4,12],[-2,-6]]").unwrap();
+    let tests = oracle.to_str().unwrap();
+    let stage = |program: &str, ok| {
+        let source = format!("---\nname: duration\ndescription: Convert ticks to seconds\n---\n{program}");
+        let manifest = json!({"SKILL.md":source,"plugin":"formula-v1"});
+        fs::write(&candidate, manifest.to_string()).unwrap();
+        call("draft", &["lab", candidate.to_str().unwrap()], ok)
+    };
+    for denied in ["env", "connect", "write", "loop"] {
+        stage(denied, false);
+    }
+    let install = |source: &str| {
+        let draft = stage(source, true);
+        let id = draft["digest"].as_str().unwrap();
+        call("test", &["lab", id], false);
+        call("activate", &["lab", id], false);
+        call("test", &["lab", id, tests], true);
+        call("approve", &["lab", id], true);
+        call("activate", &["lab", id], true);
+        id.to_owned()
+    };
+    let bad = stage("x 2 mul", true);
+    let id = bad["digest"].as_str().unwrap();
+    call("test", &["lab", id, tests], false);
+    call("approve", &["lab", id], false);
+    let v1 = install("x 3 mul");
+    assert_eq!(call("run", &["lab", &v1, "7"], true)["value"], 21);
+    let v2 = install("x x add x add");
+    call("run", &["lab", &v1, "7"], false);
+    call("run", &["other", &v2, "7"], false);
+    assert_eq!(call("run", &["lab", &v2, "9"], true)["value"], 27);
+    call("revoke", &["lab", &v2], true);
+    call("run", &["lab", &v2, "7"], false);
+    call("activate", &["lab", &v1], true);
+    assert_eq!(call("run", &["lab", &v1, "8"], true)["value"], 24);
     fs::remove_dir_all(root).unwrap();
 }
