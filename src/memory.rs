@@ -9,9 +9,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(crate) mod catalog;
-pub(crate) mod persona;
 #[cfg(test)]
 mod evaluation;
+pub(crate) mod persona;
 mod records;
 mod recovery;
 mod skills;
