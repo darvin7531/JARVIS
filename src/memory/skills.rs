@@ -20,12 +20,25 @@ pub(super) struct Bundle {
     learning: Option<LearningProposal>,
 }
 
+pub(super) fn read_contract(host: &str) -> TaskContract {
+    TaskContract {
+        scopes: vec![Scope::Read],
+        tool: "read".into(),
+        action: "read".into(),
+        resource: format!("mock/{host}"),
+        denied_resources: vec![],
+        data_class: DataClass::Public,
+        permitted_text: String::new(),
+        expires_at: SystemTime::now() + Duration::from_secs(5),
+    }
+}
+
 impl Bundle {
     fn name(&self) -> Result<&str> {
         Ok(self.metadata()?.0)
     }
 
-    fn metadata(&self) -> Result<(&str, &str)> {
+    pub(super) fn metadata(&self) -> Result<(&str, &str)> {
         let (header, body) = self
             .document
             .strip_prefix("---\n")
@@ -59,16 +72,7 @@ impl Bundle {
         if self.plugin == "recall" {
             recall(db, host, "probe")?;
         } else {
-            let mut contract = TaskContract {
-                scopes: vec![Scope::Read],
-                tool: "read".into(),
-                action: "read".into(),
-                resource: format!("mock/{host}"),
-                denied_resources: vec![],
-                data_class: DataClass::Public,
-                permitted_text: String::new(),
-                expires_at: SystemTime::now() + Duration::from_secs(5),
-            };
+            let mut contract = read_contract(host);
             if discover_tools(&contract).len() != 1 {
                 return Err(DENIED);
             }
@@ -102,7 +106,7 @@ fn stage(db: &Connection, host: &str, b: Bundle, parent: Option<i64>) -> Result<
     Ok(json!({"name":name,"version":db.last_insert_rowid(),"digest":hash,"state":"draft"}))
 }
 
-fn load(db: &Connection, host: &str, hash: &str) -> Result<(Bundle, String)> {
+pub(super) fn load(db: &Connection, host: &str, hash: &str) -> Result<(Bundle, String)> {
     let (content,state,parent):(String,String,Option<i64>)=db.query_row("SELECT content,state,parent FROM bundles WHERE host=? AND digest=? AND (parent IS NULL OR EXISTS (SELECT 1 FROM entries WHERE entries.id=bundles.parent AND entries.host=bundles.host AND body IS NOT NULL AND expires>unixepoch()))",[host,hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if digest(format!("{host}:{parent:?}:{content}")) != hash {
         return Err(DENIED);

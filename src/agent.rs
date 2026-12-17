@@ -467,6 +467,8 @@ struct Owner {
     memory_skill: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_expected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tool_query: Option<String>,
     resource: String,
     data_class: DataClass,
     permitted_text: String,
@@ -776,7 +778,9 @@ fn run_owner_inner(
     {
         return Err("agent_input");
     }
-    if owner.review_expected.is_some() && owner.mode != Mode::ModelObserve {
+    if (owner.review_expected.is_some() || owner.tool_query.is_some())
+        && owner.mode != Mode::ModelObserve
+    {
         return Err("agent_input");
     }
     if owner.memory_skill.is_some() && owner.memory_query.is_none() {
@@ -1704,6 +1708,12 @@ fn observe_inner(
         if let Some(contract) = write_contract() {
             discovered.extend(jarvis::tool_policy::discover_tools(&contract));
         }
+        let discovery = owner
+            .tool_query
+            .as_deref()
+            .map(|query| crate::memory::catalog::select(&mut discovered, query))
+            .transpose()
+            .map_err(|_| "agent_input")?;
         let tools: Vec<_> = discovered
             .into_iter()
             .map(|tool| serde_json::json!({"name":tool["name"],"action":tool["action"],"argument_schema":tool["arguments"]}))
@@ -1745,6 +1755,9 @@ fn observe_inner(
             })
         };
         if !final_step {
+            if let Some(page) = discovery {
+                prompt["discovery"] = page;
+            }
             if let Some(query) = &owner.memory_query {
                 let host = owner.resource.strip_prefix("mock/").ok_or("agent_input")?;
                 prompt["memory_untrusted"] = crate::memory::prompt(

@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+pub(crate) mod catalog;
 mod persona;
 mod records;
 mod recovery;
@@ -317,6 +318,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let value = match (action, args) {
         ("backup", []) => recovery::backup(&tx)?,
+        ("catalog", [host, rest @ ..]) => catalog::browse(&tx, &canonical(&tx, host)?, rest)?,
         ("persona", [host, rest @ ..]) => persona::manage(&tx, &canonical(&tx, host)?, rest)?,
         ("add", [file]) => json!({"id":remember(&tx,input(Path::new(file))?,None)?}),
         ("alias", [host, alias]) => {
