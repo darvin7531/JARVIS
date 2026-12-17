@@ -46,8 +46,12 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
     )
     .unwrap();
     drop(db);
-    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
-    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":2048}});
+    let mut owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
+    let miss = std::env::var_os("JARVIS_TEST_DISCOVERY").is_some();
+    if miss {
+        owner["tool_query"] = json!("nonexistentcapability");
+    }
+    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -70,6 +74,9 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!((state.1, state.2, state.3), (2, 1, 0));
+    if miss {
+        assert_eq!(state.0, 4, "category, selection, dispatch and claim");
+    }
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["status"], "verified");
     assert_eq!(result["observed"], "ready");
