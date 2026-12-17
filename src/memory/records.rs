@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    if version(db)? == 1 {
+    if version(db)? == 2 {
         return Ok(());
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -13,8 +13,16 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              PRAGMA user_version=1;",
         )?,
         1 => (),
+        2 => return Ok(()),
         _ => return Err(DENIED),
     }
+    if tx.prepare("SELECT kind FROM entries").is_err() {
+        tx.execute_batch(
+            "ALTER TABLE entries ADD COLUMN kind TEXT NOT NULL DEFAULT 'note';
+             UPDATE entries SET kind='episode' WHERE episode=1;",
+        )?;
+    }
+    tx.execute_batch("PRAGMA user_version=2;")?;
     tx.commit()?;
     Ok(())
 }
@@ -77,7 +85,7 @@ pub(super) fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
         "evidence_sha256":row.get::<_,Option<String>>("evidence")?,
         "confidence":row.get::<_,u8>("confidence")?, "untrusted":true,
         "revision":row.get::<_,i64>("revision")?, "corrected":row.get::<_,bool>("corrected")?,
-        "stale":row.get::<_,bool>("stale")?
+        "kind":row.get::<_,String>("kind")?, "stale":row.get::<_,bool>("stale")?
     }))
 }
 

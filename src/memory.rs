@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+mod recovery;
 mod records;
 mod skills;
 
@@ -46,6 +47,10 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
     if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
         return Err(DENIED);
     }
+    // Never initialize over a lost primary with an existing recovery journal.
+    if init && !root.join("memory.sqlite3").exists() && root.join("memory.recovery").exists() {
+        return Err(DENIED);
+    }
     let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     if init {
         flags |= OpenFlags::SQLITE_OPEN_CREATE;
@@ -54,6 +59,12 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
     db.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;",
     )?;
+    schema(&mut db, init)?;
+    recovery::attach(&db, root, false)?;
+    Ok(db)
+}
+
+fn schema(db: &mut Connection, init: bool) -> Result<()> {
     if init {
         db.execute_batch(
             "BEGIN IMMEDIATE;
@@ -71,8 +82,7 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
              COMMIT;",
         )?;
     }
-    records::migrate(&mut db)?;
-    Ok(db)
+    records::migrate(db)
 }
 
 fn canonical(db: &Connection, alias: &str) -> Result<String> {
@@ -107,6 +117,8 @@ fn now(db: &Connection) -> Result<i64> {
 #[serde(deny_unknown_fields)]
 struct Note {
     host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
     classification: String,
     source: String,
     observed_at: i64,
@@ -128,15 +140,21 @@ fn remember(db: &Connection, note: Note, evidence: Option<String>) -> Result<i64
     }
     register(db, &note.host)?;
     let episode = evidence.is_some();
+    let kind = match (episode, note.kind.as_deref()) {
+        (true, None) => "episode",
+        (false, None) => "note",
+        (false, Some(k @ ("note" | "fact" | "procedure" | "tool" | "model"))) => k,
+        _ => return Err(DENIED),
+    };
     let origin = digest(format!("{}:{episode}:{}", note.host, note.source));
     let id = db.query_row(
-        "INSERT INTO entries(host,origin,source,observed,expires,body,episode,evidence,confidence)
-         VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(origin) DO UPDATE SET
+        "INSERT INTO entries(host,origin,source,observed,expires,body,episode,evidence,confidence,kind)
+         VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT(origin) DO UPDATE SET
          body=excluded.body,observed=excluded.observed,expires=excluded.expires,confidence=excluded.confidence,
-         revision=entries.revision+1,corrected=0
+         revision=entries.revision+1,corrected=0,kind=excluded.kind
          WHERE entries.body IS NOT NULL AND entries.episode=0 AND excluded.observed>entries.observed
          RETURNING id",
-        params![note.host,origin,note.source,note.observed_at,note.expires_at,note.text,episode,evidence,note.confidence.unwrap_or(0)],
+        params![note.host,origin,note.source,note.observed_at,note.expires_at,note.text,episode,evidence,note.confidence.unwrap_or(0),kind],
         |r| r.get(0),
     )?;
     Ok(id)
@@ -196,6 +214,7 @@ pub(crate) fn verified(
     };
     let note = Note {
         host: host.into(),
+        kind: None,
         classification: "public".into(),
         source,
         observed_at: observed,
@@ -227,8 +246,30 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         .map(|s| s.to_str().ok_or(Error::InvalidArguments))
         .collect::<Result<Vec<_>>>()?;
     let action = action.to_str().ok_or(Error::InvalidArguments)?;
+    let project;
+    let (root, args) = if let ["--project", name, rest @ ..] = args.as_slice() {
+        if name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            || !root.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            return Err(DENIED);
+        }
+        project = root.join(name);
+        if project.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            return Err(DENIED);
+        }
+        (project.as_path(), rest)
+    } else {
+        (root, args.as_slice())
+    };
+    if let ("restore", [token]) = (action, args) {
+        return recovery::restore(root, token);
+    }
     if action == "search" && !root.is_dir() {
-        let [host, query] = args.as_slice() else {
+        let [host, query] = args else {
             return Err(Error::InvalidArguments);
         };
         let notes: Vec<Note> = input(root)?;
@@ -245,8 +286,12 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         return Ok(());
     }
     let mut db = open(root, false)?;
+    if action == "backup" {
+        recovery::attach(&db, root, true)?;
+    }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let value = match (action, args.as_slice()) {
+    let value = match (action, args) {
+        ("backup", []) => recovery::backup(&tx)?,
         ("add", [file]) => json!({"id":remember(&tx,input(Path::new(file))?,None)?}),
         ("alias", [host, alias]) => {
             register(&tx, host)?;

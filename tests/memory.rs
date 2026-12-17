@@ -301,6 +301,9 @@ fn project_snapshot_never_rewinds_corrections_or_erasure() {
     assert_eq!(rows.as_array().unwrap().len(), 2);
     assert_eq!(rows[0]["text"], "fixed");
     assert_eq!(rows[1]["text"], "work");
-    assert_eq!(call("lab", "export", &["alpha", "0"], true)[0]["text"], "lab");
+    assert_eq!(
+        call("lab", "export", &["alpha", "0"], true)[0]["text"],
+        "lab"
+    );
     std::fs::remove_dir_all(root).unwrap();
 }
