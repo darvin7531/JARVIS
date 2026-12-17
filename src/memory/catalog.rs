@@ -24,7 +24,8 @@ fn rank(items: &[Value], query: &str) -> Result<Vec<Value>> {
     let literal = phrase(query)?;
     let db = Connection::open_in_memory()?;
     db.execute_batch("CREATE VIRTUAL TABLE idx USING fts5(name,description,aliases)")?;
-    let mut insert = db.prepare("INSERT INTO idx(rowid,name,description,aliases) VALUES(?,?,?,?)")?;
+    let mut insert =
+        db.prepare("INSERT INTO idx(rowid,name,description,aliases) VALUES(?,?,?,?)")?;
     for (i, item) in items.iter().enumerate() {
         insert.execute(params![
             i as i64,
@@ -33,9 +34,8 @@ fn rank(items: &[Value], query: &str) -> Result<Vec<Value>> {
             item["aliases"].as_str(),
         ])?;
     }
-    let mut stmt = db.prepare(
-        "SELECT rowid FROM idx WHERE idx MATCH ? ORDER BY bm25(idx,8,2,1),rowid",
-    )?;
+    let mut stmt =
+        db.prepare("SELECT rowid FROM idx WHERE idx MATCH ? ORDER BY bm25(idx,8,2,1),rowid")?;
     let mut found = Vec::new();
     let query = query.trim().to_lowercase();
     let exact = items
@@ -69,7 +69,10 @@ pub(super) fn browse(db: &Connection, host: &str, args: &[&str]) -> Result<Value
     let mut stmt = db.prepare(
         "SELECT digest FROM bundles WHERE host=? AND state='active' ORDER BY name LIMIT 1025",
     )?;
-    for (n, row) in stmt.query_map([host], |r| r.get::<_, String>(0))?.enumerate() {
+    for (n, row) in stmt
+        .query_map([host], |r| r.get::<_, String>(0))?
+        .enumerate()
+    {
         if n == 1024 {
             return Err(Error::Chat("catalog_incomplete"));
         }
@@ -80,14 +83,18 @@ pub(super) fn browse(db: &Connection, host: &str, args: &[&str]) -> Result<Value
             Err(error) => return Err(error),
         };
         let (name, description) = bundle.metadata()?;
-        cards.push(json!({"id":format!("skill.{name}"),"name":name,"version":version,
-            "category":"skills","description":description,"untrusted":true}));
+        cards.push(
+            json!({"id":format!("skill.{name}"),"name":name,"version":version,
+            "category":"skills","description":description,"untrusted":true}),
+        );
     }
     match args {
         ["categories"] => {
             let mut counts = std::collections::BTreeMap::new();
             for card in &cards {
-                *counts.entry(card["category"].as_str().ok_or(DENIED)?).or_insert(0) += 1;
+                *counts
+                    .entry(card["category"].as_str().ok_or(DENIED)?)
+                    .or_insert(0) += 1;
             }
             Ok(json!(counts))
         }
@@ -110,7 +117,7 @@ pub(super) fn browse(db: &Connection, host: &str, args: &[&str]) -> Result<Value
             if rest.len() > 2 || !(1..=32).contains(&limit) {
                 return Err(DENIED);
             }
-            let binding = digest(json!([db.path(),host,op,filter,limit,cards]).to_string());
+            let binding = digest(json!([db.path(), host, op, filter, limit, cards]).to_string());
             if *op == "search" {
                 cards = rank(&cards, filter)?;
             } else if *filter != "all" {
