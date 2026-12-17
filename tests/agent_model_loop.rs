@@ -97,6 +97,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
     for (case, value) in [
         ("repeat", "repeat"),
         ("finish", "finish"),
+        ("v1", "ready"),
+        ("v1_reject", "ready"),
+        ("v1_mismatch", "unexpected"),
         ("outside", "repeat"),
         ("budget", "repeat"),
         ("disconnect", "repeat"),
@@ -175,7 +178,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let port = listener.local_addr().unwrap().port();
         let server_root = root.clone();
         let server = std::thread::spawn(move || {
-            let count = if matches!(
+            let count = if case.starts_with("v1") || matches!(
                 case,
                 "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay"
             ) {
@@ -241,7 +244,17 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     prompts.push(prompt);
                     break;
                 }
-                let decision = if (i == 1
+                let decision = if case.starts_with("v1") && i == 2 {
+                    let review: Value = serde_json::from_str(&prompt).unwrap();
+                    assert_eq!(review["expected"], "ready");
+                    assert_eq!(review["readback_untrusted"], value);
+                    assert_eq!(review["objective"], "Observe the item.");
+                    assert!(review.get("tools").is_none());
+                    assert!(review.get("completed_actions_untrusted").is_none());
+                    assert!(review.get("memory_untrusted").is_none());
+                    let verdict = if case == "v1_reject" { "REWORK" } else { "PASS" };
+                    json!({"kind":"claim","value":verdict})
+                } else if (i == 1
                     && matches!(
                         case,
                         "write_sequence"
@@ -334,6 +347,10 @@ fn configured_model_decides_again_using_untrusted_observation() {
             owner["inert_text"] = json!("repeat");
         }
         let mut config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        if case.starts_with("v1") {
+            config["models"][0]["trusted_local"] = json!(true);
+            owner["review_expected"] = json!("ready");
+        }
         if case == "finish" {
             let note = root.join("note.json");
             std::fs::write(&note, json!({"host":"item","classification":"public","source":"review","text":"Caddy proxy","observed_at":1,"expires_at":4102444800_i64}).to_string()).unwrap();
@@ -384,6 +401,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 case,
                 "repeat"
                     | "finish"
+                    | "v1"
                     | "two_tools"
                     | "inert_first"
                     | "terminal"
@@ -534,6 +552,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             match case {
                 "repeat" | "two_tools" | "inert_first" | "write_sequence" => (3, 0, 3, 1),
                 "write_replay" => (3, 1, 2, 0),
+                "v1" | "v1_reject" | "v1_mismatch" => (2, 0, 2, 1),
                 "finish" | "terminal" | "oversize" => (2, 0, 2, 1),
                 "budget"
                 | "outside"
@@ -557,6 +576,20 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let event: Value = serde_json::from_str(&event).unwrap();
             assert_eq!(event["changes"], expected);
             assert_eq!(event["verification"]["verdict"], "PASS");
+        }
+        if case.starts_with("v1") {
+            let event: String = db
+                .query_row(
+                    "SELECT event FROM events WHERE task_id='task' ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let checkpoint: Value = serde_json::from_str(&event).unwrap();
+            let review = &checkpoint["verification"];
+            assert_eq!(review["level"], "V1");
+            assert_eq!(review["verdict"], if case == "v1" { "PASS" } else { "REWORK" });
+            assert!(!event.contains("ready"));
         }
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
         let settled = if case == "disconnect" {
