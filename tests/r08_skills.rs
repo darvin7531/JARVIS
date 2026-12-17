@@ -182,5 +182,15 @@ fn progressive_snapshots_and_evidence_gates() {
     call("run", &["lab", &v2, "7"], false);
     call("activate", &["lab", &v1], true);
     assert_eq!(call("run", &["lab", &v1, "8"], true)["value"], 24);
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    let faults: i64 = db
+        .query_row(
+            "SELECT count(*) FROM extension_audit WHERE event='formula_failed' AND host='alpha'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(faults, 1);
+    drop(db);
     fs::remove_dir_all(root).unwrap();
 }
