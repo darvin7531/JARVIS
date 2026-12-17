@@ -58,7 +58,9 @@ pub(super) fn consolidate(db: &Connection, host: &str) -> Result<Value> {
     let mut suggestions = json!({});
     let mut conflicts = Vec::new();
     for (key, choices) in profile {
-        let mut supported = choices.iter().filter(|(_, s)| s.confirmed || s.positive > 0);
+        let mut supported = choices
+            .iter()
+            .filter(|(_, s)| s.confirmed || s.positive > 0);
         let Some((value, signal)) = supported.next() else {
             continue;
         };
@@ -118,7 +120,10 @@ pub(super) fn manage(db: &Connection, host: &str, args: &[&str]) -> Result<Value
                         confirmed: true,
                         ..Signal::default()
                     };
-                    data.insert(key.to_string(), BTreeMap::from([(value.to_string(), signal)]));
+                    data.insert(
+                        key.to_string(),
+                        BTreeMap::from([(value.to_string(), signal)]),
+                    );
                 }
                 ["feedback", _, key, value, vote] if valid(key, value) => {
                     let choices = data.entry(key.to_string()).or_default();
