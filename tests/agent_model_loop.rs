@@ -189,48 +189,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             };
             let mut prompts = Vec::new();
             for i in 0..count {
-                let deadline = std::time::Instant::now() + Duration::from_secs(20);
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((s, _)) => break s,
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                && std::time::Instant::now() < deadline =>
-                        {
-                            std::thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(e) => panic!("provider request {i}: {e}"),
-                    }
-                };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut buf = [0; 4096];
-                loop {
-                    let n = stream.read(&mut buf).unwrap();
-                    if n == 0 {
-                        break;
-                    }
-                    bytes.extend_from_slice(&buf[..n]);
-                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..end]);
-                        let len: usize = headers
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|s| s.trim().parse().ok())
-                            })
-                            .unwrap();
-                        if bytes.len() >= end + 4 + len {
-                            break;
-                        }
-                    }
-                }
-                let text = String::from_utf8(bytes).unwrap();
-                let body: Value =
-                    serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+                let (stream, body) = receive(&listener, i);
                 if i == 2 || (i == 1 && case == "budget") {
                     assert_eq!(body["format"]["properties"]["kind"]["const"], "claim");
                 } else {
@@ -308,18 +267,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     json!({"kind":"claim","value":value})
                 };
                 prompts.push(prompt);
-                let response = format!(
-                    "{}\n{}\n",
-                    json!({"response":decision.to_string(),"done":false}),
-                    json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10})
-                );
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
-                    response.len(),
-                    response
-                )
-                .unwrap();
+                respond(stream, decision);
             }
             prompts
         });
@@ -649,4 +597,163 @@ fn configured_model_decides_again_using_untrusted_observation() {
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn receive(listener: &TcpListener, i: usize) -> (std::net::TcpStream, Value) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => panic!("provider request {i}: {e}"),
+        }
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut buf = [0; 4096];
+    loop {
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]);
+            let len: usize = headers
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|s| s.trim().parse().ok())
+                })
+                .unwrap();
+            if bytes.len() >= end + 4 + len {
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+    (stream, body)
+}
+
+fn respond(mut stream: std::net::TcpStream, decision: Value) {
+    let response = format!(
+        "{}\n{}\n",
+        json!({"response":decision.to_string(),"done":false}),
+        json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10})
+    );
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+        response.len(),
+        response
+    )
+    .unwrap();
+}
+
+#[test]
+fn persona_follows_owner_across_model_switches_but_not_remote_routes() {
+    let root = std::env::temp_dir().join(format!("jarvis-switch-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.initialize_tool_budget(8).unwrap();
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let memory = |action: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["memory", action])
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    memory("init", &[]);
+    memory("alias", &["item", "one"]);
+    memory("persona", &["one", "enable"]);
+    memory("persona", &["one", "set", "1", "language", "ru"]);
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    for (model, local, language) in [
+        ("local-a", true, "ru"),
+        ("local-b", true, "ru"),
+        ("remote", false, ""),
+        ("local-c", true, "en"),
+    ] {
+        if model == "remote" {
+            memory("persona", &["one", "set", "2", "language", "en"]);
+        }
+        let task = Task {
+            id: model.into(),
+            version: 1,
+            title: "test".into(),
+        };
+        store.create_task(&task, "created", &[]).unwrap();
+        let read = ToolRequest {
+            tool: "read".into(),
+            action: "read".into(),
+            resource: "mock/item".into(),
+            data_class: DataClass::Public,
+            arguments: json!({"text":""}),
+        };
+        let first = format!("first-{model}");
+        let verify = format!("verify-{model}");
+        for id in [&first, &verify] {
+            store
+                .issue_tool_approval(id, model, 1, &read, expiry)
+                .unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (stream, body) = receive(&listener, i);
+                assert_eq!(body["model"], model);
+                let prompt: Value = serde_json::from_str(body["prompt"].as_str().unwrap()).unwrap();
+                let view = &prompt["memory_untrusted"];
+                if !local {
+                    assert!(view.get("persona").is_none());
+                } else if i == 0 {
+                    assert_eq!(view["persona"]["preferences"]["language"], language);
+                }
+                let decision = if i == 0 {
+                    json!({"kind":"tool","request":read})
+                } else {
+                    json!({"kind":"claim","value":"ready"})
+                };
+                respond(stream, decision);
+            }
+        });
+        let owner = json!({"store":root,"task":model,"revision":1,"approval":first,"read_approval":verify,
+            "resource":"mock/item","data_class":"public","permitted_text":"","expected":"",
+            "expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe",
+            "context":"Observe the item.","max_steps":2,"memory_query":"proxy"});
+        let config = json!({"models":[{"name":model,"tier":"t1","capabilities":["text"],"allowed_data":["public"],
+            "trusted_local":local,"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},
+            "budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+        std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["agent", "--owner"])
+            .arg(root.join("owner.json"))
+            .arg("--config")
+            .arg(root.join("config.json"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        server.join().unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
