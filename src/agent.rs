@@ -469,6 +469,8 @@ struct Owner {
     review_expected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tool_query: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skill_versions: Vec<String>,
     resource: String,
     data_class: DataClass,
     permitted_text: String,
@@ -1552,8 +1554,14 @@ fn observe_inner(
     cancelled: &Arc<AtomicBool>,
     claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
-    if let Some(expected) = &owner.review_expected {
-        if expected.len() > 2048
+    let guided = !owner.skill_versions.is_empty();
+    let oversized = owner.review_expected.as_ref().is_some_and(|s| s.len() > 2048);
+    if (owner.review_expected.is_some() || guided)
+        && (oversized
+            || (guided
+                && (owner.skill_versions.len() > 256
+                    || owner.tool_query.is_none()
+                    || owner.memory_skill.is_some()))
             || owner.mode != Mode::ModelObserve
             || owner.data_class != DataClass::Public
             || !jarvis::storage::flat_mock(&owner.resource)
@@ -1561,10 +1569,9 @@ fn observe_inner(
             || owner.write_approval.is_some()
             || owner.inert_approval.is_some()
             || owner.diagnostic_grant.is_some()
-            || !config.is_some_and(|c| c.local_only() && c.budget_is_in(&owner.store))
-        {
-            return Err("agent_input");
-        }
+            || !config.is_some_and(|c| c.local_only() && c.budget_is_in(&owner.store)))
+    {
+        return Err("agent_input");
     }
     if owner.approval == owner.read_approval || cancelled.load(Ordering::Relaxed) {
         return Err("agent_input");
@@ -1730,8 +1737,11 @@ fn observe_inner(
             .map_err(|(error, _)| error)?;
             serde_json::from_str(&output).map_err(|_| "agent_inference")
         };
+        let host = owner.resource.strip_prefix("mock/").unwrap_or_default();
         let discovery = if let Some(query) = &owner.tool_query {
-            crate::memory::catalog::select(&mut discovered, query, &selected, |mut page| {
+            let guides = crate::memory::catalog::guides(&owner.store, host, &owner.skill_versions)
+                .map_err(|_| "agent_memory")?;
+            crate::memory::catalog::select(&mut discovered, guides, query, &selected, |mut page| {
                 page["objective"] = serde_json::json!(owner.context);
                 let options = page["options"]
                     .as_array()
@@ -1803,12 +1813,21 @@ fn observe_inner(
                 .map_err(|_| "agent_memory")?;
             }
         }
+        let guide = selected.get().filter(|card| card["category"] == "skills");
+        if let Some(card) = guide.filter(|_| !final_step) {
+            prompt["guide_untrusted"] = crate::memory::catalog::selected_guide(&owner.store, host, card)
+                .map_err(|_| "agent_memory")?;
+        }
         let mode = if final_step {
             Reply::Claim
         } else {
             Reply::Decision
         };
         let decision = infer(prompt.to_string(), mode)?;
+        if let Some(card) = guide {
+            crate::memory::catalog::selected_guide(&owner.store, host, card)
+                .map_err(|_| "agent_memory")?;
+        }
         if let MockResult::Tool { request } = &decision {
             if owner.tool_query.is_some() && !tools.iter().any(|tool| tool["name"] == request.tool)
             {

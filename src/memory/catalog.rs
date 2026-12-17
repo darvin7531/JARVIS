@@ -72,7 +72,7 @@ fn navigate(
         return Err("agent_tool");
     }
     let items: Vec<_> = cards.iter().filter(|c| c["category"] == category).collect();
-    for (index, page) in items.chunks(8).take(4).enumerate() {
+    for (index, page) in items.chunks(8).take(32).enumerate() {
         let last = (index + 1) * 8 >= items.len();
         let mut options: Vec<_> = page.iter().filter_map(|c| c["name"].as_str()).collect();
         if !last {
@@ -95,15 +95,48 @@ fn navigate(
     Err("agent_steps")
 }
 
+pub(crate) fn guides(root: &Path, host: &str, versions: &[String]) -> Result<Vec<Value>> {
+    if versions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut db = open(root, false)?;
+    let tx = db.transaction()?;
+    let mut cards = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for hash in versions {
+        let (bundle, state) = skills::load(&tx, host, hash)?;
+        let (name, description) = bundle.metadata()?;
+        if state != "active" || bundle.plugin != "read" || !seen.insert(hash) {
+            return Err(DENIED);
+        }
+        let id = format!("skill.{name}");
+        cards.push(json!({"id":id,"name":id,"category":"skills","version":hash,
+            "description":description.chars().take(100).collect::<String>(),"untrusted":true}));
+    }
+    Ok(cards)
+}
+
+pub(crate) fn selected_guide(root: &Path, host: &str, card: &Value) -> Result<Value> {
+    let db = open(root, false)?;
+    skills::instructions(&db, host, card["version"].as_str().ok_or(DENIED)?)
+}
+
 pub(crate) fn select(
     visible: &mut Vec<Value>,
+    guides: Vec<Value>,
     query: &str,
     selected: &std::cell::OnceCell<Value>,
     ask: impl FnMut(Value) -> std::result::Result<String, &'static str>,
 ) -> std::result::Result<Option<Value>, &'static str> {
-    let cards = core(visible);
+    let mut cards = core(visible);
+    cards.extend(guides);
     let hits = rank(&cards, query).map_err(|_| "agent_input")?;
-    if hits.is_empty() {
+    if let Some(hit) = hits.first().filter(|hit| hit["category"] == "skills") {
+        if selected.get().is_none() {
+            selected.set(hit.clone()).map_err(|_| "agent_tool")?;
+        }
+    }
+    if hits.is_empty() || selected.get().is_some() {
         if selected.get().is_none() {
             selected
                 .set(navigate(&cards, ask)?)
@@ -113,9 +146,19 @@ pub(crate) fn select(
         if !cards.contains(card) {
             return Err("agent_tool");
         }
-        visible.retain(|tool| tool["name"] == card["name"]);
+        let name = if card["category"] == "skills" {
+            "read"
+        } else {
+            card["name"].as_str().ok_or("agent_tool")?
+        };
+        visible.retain(|tool| tool["name"] == name);
+        if visible.is_empty() {
+            return Err("agent_tool");
+        }
         return Ok(None);
     }
+    let mut hits = hits;
+    hits.retain(|item| item["category"] != "skills");
     visible.retain(|tool| hits.iter().any(|item| item["name"] == tool["name"]));
     Ok(Some(json!({"items":hits,"fallback":false})))
 }

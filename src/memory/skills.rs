@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 pub(super) struct Bundle {
     #[serde(rename = "SKILL.md")]
     document: String,
-    plugin: String,
+    pub(super) plugin: String,
     #[serde(default)]
     references: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
