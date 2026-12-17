@@ -1555,7 +1555,10 @@ fn observe_inner(
     claim: Option<&jarvis::storage::WorkerClaim>,
 ) -> Result<(), &'static str> {
     let guided = !owner.skill_versions.is_empty();
-    let oversized = owner.review_expected.as_ref().is_some_and(|s| s.len() > 2048);
+    let oversized = owner
+        .review_expected
+        .as_ref()
+        .is_some_and(|s| s.len() > 2048);
     if (owner.review_expected.is_some() || guided)
         && (oversized
             || (guided
@@ -1741,19 +1744,25 @@ fn observe_inner(
         let discovery = if let Some(query) = &owner.tool_query {
             let guides = crate::memory::catalog::guides(&owner.store, host, &owner.skill_versions)
                 .map_err(|_| "agent_memory")?;
-            crate::memory::catalog::select(&mut discovered, guides, query, &selected, |mut page| {
-                page["objective"] = serde_json::json!(owner.context);
-                let options = page["options"]
-                    .as_array()
-                    .ok_or("agent_input")?
-                    .iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect();
-                match infer(page.to_string(), Reply::Choice(options))? {
-                    MockResult::Claim { value } => Ok(value),
-                    MockResult::Tool { .. } => Err("agent_tool"),
-                }
-            })?
+            crate::memory::catalog::select(
+                &mut discovered,
+                guides,
+                query,
+                &selected,
+                |mut page| {
+                    page["objective"] = serde_json::json!(owner.context);
+                    let options = page["options"]
+                        .as_array()
+                        .ok_or("agent_input")?
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect();
+                    match infer(page.to_string(), Reply::Choice(options))? {
+                        MockResult::Claim { value } => Ok(value),
+                        MockResult::Tool { .. } => Err("agent_tool"),
+                    }
+                },
+            )?
         } else {
             None
         };
@@ -1815,8 +1824,9 @@ fn observe_inner(
         }
         let guide = selected.get().filter(|card| card["category"] == "skills");
         if let Some(card) = guide.filter(|_| !final_step) {
-            prompt["guide_untrusted"] = crate::memory::catalog::selected_guide(&owner.store, host, card)
-                .map_err(|_| "agent_memory")?;
+            prompt["guide_untrusted"] =
+                crate::memory::catalog::selected_guide(&owner.store, host, card)
+                    .map_err(|_| "agent_memory")?;
         }
         let mode = if final_step {
             Reply::Claim
