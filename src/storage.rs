@@ -652,6 +652,54 @@ impl SqliteStore {
         Ok(self.claim_task_identity(task)?.is_some())
     }
 
+    // A bounded local reduction, not a dispatch. Keep admission and close in one
+    // transaction; if the derived cache commit is lost, the worker can rebuild it.
+    pub fn admit_consolidation(
+        &mut self,
+        key: &str,
+        reduce: impl FnOnce() -> bool,
+    ) -> Result<bool, StorageError> {
+        if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(StorageError::OperationFailed);
+        }
+        let task = format!("consolidate-{key}");
+        let tx = self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_queue WHERE foreground=1 AND state IN ('queued','running'))
+             OR EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?)",
+            [&task],
+            |r| r.get(0),
+        )? {
+            return Ok(false);
+        }
+        if tx.execute(
+            "INSERT OR IGNORE INTO tasks(id,version,title) VALUES(?,1,'Memory consolidation')",
+            [&task],
+        )? == 0
+        {
+            let closed: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_queue WHERE task_id=? AND resource='memory/persona' AND state='closed' AND checkpoint='persona_v1')",
+                [&task],
+                |r| r.get(0),
+            )?;
+            return Ok(closed && reduce());
+        }
+        tx.execute(
+            "INSERT INTO task_queue(task_id,state,resource,revision) VALUES(?,'queued','memory/persona',1)",
+            [&task],
+        )?;
+        if !Self::try_claim(&tx, &task, false)? || !reduce() {
+            return Ok(false);
+        }
+        tx.execute("UPDATE task_queue SET state='closed',claim_generation=1,checkpoint='persona_v1' WHERE task_id=?", [&task])?;
+        tx.execute("DELETE FROM task_resource_locks WHERE task_id=?", [&task])?;
+        tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES(?,'persona_checkpoint',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", [&task])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn claim_task_identity(&mut self, task: &str) -> Result<Option<WorkerClaim>, StorageError> {
         self.claim_task_inner(task, false)
     }

@@ -67,7 +67,10 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     idle();
     idle();
     assert_eq!(run(&["checkpoint"]), report);
-    assert!(store.queue_status().unwrap().contains(&("closed".into(), 1)));
+    assert!(store
+        .queue_status()
+        .unwrap()
+        .contains(&("closed".into(), 1)));
     run(&["set", "3", "detail", "brief"]);
     assert_eq!(run(&["checkpoint"]), Value::Null);
     let context = call("persona", &["alpha", "context"], true);

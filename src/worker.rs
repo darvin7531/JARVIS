@@ -7,6 +7,8 @@ use std::{ffi::OsStr, io::Read, path::PathBuf};
 pub(crate) struct Config {
     pub(crate) store: PathBuf,
     owners: Vec<Entry>,
+    #[serde(default)]
+    consolidate: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -28,8 +30,9 @@ pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
         return Err("invalid_config");
     }
     let config: Config = serde_json::from_slice(&data).map_err(|_| "invalid_config")?;
-    if config
-        .owners
+    if config.consolidate.len() > 32
+        || config
+            .owners
         .iter()
         .any(|entry| entry.config.is_some() == entry.mock_response.is_some())
     {
@@ -109,6 +112,10 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     }
     match first_error {
         Some(error) => Err(error),
+        None if !config.consolidate.is_empty() => {
+            crate::memory::persona::idle(&config.store, &config.consolidate, &mut store)
+                .map_err(|_| "worker_failed")
+        }
         None => Ok(()),
     }
 }

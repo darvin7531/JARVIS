@@ -9,7 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(crate) mod catalog;
-mod persona;
+pub(crate) mod persona;
 mod records;
 mod recovery;
 mod skills;

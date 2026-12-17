@@ -13,7 +13,9 @@ type Profile = BTreeMap<String, BTreeMap<String, Signal>>;
 pub(super) fn init(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS persona(
-            host TEXT PRIMARY KEY, revision INTEGER NOT NULL, profile TEXT);",
+            host TEXT PRIMARY KEY, revision INTEGER NOT NULL, profile TEXT);
+         CREATE TABLE IF NOT EXISTS persona_checkpoint(
+            host TEXT PRIMARY KEY, revision INTEGER NOT NULL, report TEXT NOT NULL);",
     )?;
     Ok(())
 }
@@ -76,8 +78,63 @@ pub(super) fn consolidate(db: &Connection, host: &str) -> Result<Value> {
         "suggestions":suggestions,"conflicts":conflicts}))
 }
 
+fn checkpoint(db: &Connection, host: &str) -> Result<Value> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT report FROM persona_checkpoint JOIN persona USING(host,revision)
+             WHERE host=? AND profile IS NOT NULL",
+            [host],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map_or(Ok(Value::Null), |data| {
+        serde_json::from_str(&data).map_err(|_| DENIED)
+    })
+}
+
+pub(crate) fn idle(
+    root: &Path,
+    hosts: &[String],
+    store: &mut jarvis::storage::SqliteStore,
+) -> Result<()> {
+    let mut db = open(root, false)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for alias in hosts {
+        let host = canonical(&tx, alias)?;
+        let (revision, profile) = load(&tx, &host)?;
+        if profile.is_none() || !checkpoint(&tx, &host)?.is_null() {
+            continue;
+        }
+        let key = digest(format!("persona_v1:{host}:{revision}"));
+        let mut outcome = Ok(());
+        let admitted = store
+            .admit_consolidation(&key, || {
+                outcome = consolidate(&tx, &host).and_then(|report| {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO persona_checkpoint VALUES(?,?,?)",
+                        params![host, revision, report.to_string()],
+                    )?;
+                    Ok(())
+                });
+                outcome.is_ok()
+            })
+            .map_err(|_| DENIED)?;
+        outcome?;
+        if admitted {
+            tx.commit()?;
+        }
+        break;
+    }
+    Ok(())
+}
+
 pub(super) fn context(db: &Connection, host: &str) -> Result<Value> {
-    let report = consolidate(db, host)?;
+    let report = checkpoint(db, host)?;
+    let report = if report.is_null() {
+        consolidate(db, host)?
+    } else {
+        report
+    };
     if report.is_null() {
         return Ok(Value::Null);
     }
@@ -97,6 +154,7 @@ pub(super) fn manage(db: &Connection, host: &str, args: &[&str]) -> Result<Value
             return Ok(view);
         }
         ["consolidate"] => return consolidate(db, host),
+        ["checkpoint"] => return checkpoint(db, host),
         _ => (),
     }
     let (revision, mut profile) = load(db, host)?;
@@ -141,6 +199,7 @@ pub(super) fn manage(db: &Connection, host: &str, args: &[&str]) -> Result<Value
         _ => return Err(DENIED),
     }
     let next = revision.checked_add(1).ok_or(DENIED)?;
+    db.execute("DELETE FROM persona_checkpoint WHERE host=?", [host])?;
     let raw = profile
         .as_ref()
         .map(serde_json::to_string)
