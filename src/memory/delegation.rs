@@ -17,6 +17,18 @@ fn valid(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
+// Only unclaimed jobs compete for quota. An in-flight job already paid for its slot.
+fn settle(db: &Connection, host: &str, id: &str) -> Result<()> {
+    db.execute(
+        "UPDATE delegated_job SET state='BLOCKED' WHERE host=?1 AND parent=?2
+         AND state IN ('ready','pending') AND EXISTS (
+           SELECT 1 FROM delegation WHERE host=?1 AND id=?2 AND
+           (deadline<=unixepoch() OR (delegated_job.state='ready' AND charged>=calls)))",
+        params![host, id],
+    )?;
+    Ok(())
+}
+
 pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<Value> {
     let tx = db.transaction_with_behavior(Immediate)?;
     let host = canonical(&tx, alias)?;
@@ -76,6 +88,7 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             json!({"cancelled":true})
         }
         ["show", id] => {
+            settle(&tx, &host, id)?;
             let mut view = tx.query_row(
                 "SELECT digest,calls,charged,cancelled,deadline FROM delegation WHERE host=? AND id=?",
                 params![host, id],
@@ -96,13 +109,14 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             view
         }
         ["run", id, job] => {
-            let (hash, x, expected): (String, i64, i64) = tx.query_row(
+            let claim = tx.query_row(
                 "SELECT d.digest,j.input,j.expected FROM delegation d JOIN delegated_job j
                  ON d.host=j.host AND d.id=j.parent WHERE d.host=? AND d.id=? AND j.job=?
                  AND j.state='ready' AND d.cancelled=0 AND d.deadline>unixepoch() AND d.charged<d.calls",
                 params![host, id, job],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )?;
+            );
+            let (hash, x, expected): (String, i64, i64) = claim.optional()?.ok_or(DENIED)?;
             let bundle = skills::active(&tx, &host, &hash)?;
             let source = bundle.source()?;
             tx.execute(
@@ -113,6 +127,15 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 "UPDATE delegated_job SET state='pending' WHERE host=? AND parent=? AND job=?",
                 params![host, id, job],
             )?;
+            settle(&tx, &host, id)?;
+            if !tx.query_row(
+                "SELECT state='pending' FROM delegated_job WHERE host=? AND parent=? AND job=?",
+                params![host, id, job],
+                |r| r.get::<_, bool>(0),
+            )? {
+                tx.commit()?;
+                return Err(DENIED);
+            }
             tx.commit()?;
             let execution = formula::run(source, x);
             let crashed = matches!(execution, Err(Error::Chat("formula_worker_failed")));
@@ -131,6 +154,8 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 params![verdict, value, host, id, job, host, id],
             )? != 1
             {
+                settle(&tx, &host, id)?;
+                tx.commit()?;
                 return Err(DENIED);
             }
             if crashed || verdict == "REWORK" {
