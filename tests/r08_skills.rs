@@ -256,6 +256,13 @@ fn progressive_snapshots_and_evidence_gates() {
     assert_eq!(legacy["jobs"], report["jobs"]);
     assert_eq!(legacy["charged"], 2);
     assert!(legacy["checks_sha256"].is_null());
+    let mut classified = plan.clone();
+    classified["id"] = json!("classified");
+    for class in ["internal", "sensitive", "secret", "unknown", "public"] {
+        classified["data_class"] = json!(class);
+        fs::write(&contract, classified.to_string()).unwrap();
+        call("delegate", &submit, class == "public");
+    }
     let mut review = plan.clone();
     review["id"] = json!("review");
     review["role"] = json!("verifier-v1");
