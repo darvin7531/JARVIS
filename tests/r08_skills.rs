@@ -245,5 +245,25 @@ fn progressive_snapshots_and_evidence_gates() {
         .unwrap();
     assert_eq!(faults, 1);
     drop(db);
+    cancelled["id"] = json!("mismatch");
+    cancelled["jobs"]["a"] = json!([3, 10]);
+    fs::write(&contract, cancelled.to_string()).unwrap();
+    call("delegate", &submit, true);
+    let failed = call("delegate", &["lab", "run", "mismatch", "a"], true);
+    assert_eq!(failed["verdict"], "REWORK");
+    assert_eq!(catalog(&["search", "duration"])["items"], json!([]));
+    call("run", &["lab", &v1, "8"], false);
+    call("activate", &["lab", &v1], false);
+    call("approve", &["lab", &v1], false);
+    let report = call("delegate", &["lab", "show", "mismatch"], true);
+    assert_eq!(report["jobs"][0]["state"], "REWORK");
+    assert_eq!(report["jobs"][1]["state"], "cancelled");
+    assert_eq!(report["charged"], 1);
+    call("test", &["lab", &v1, tests], true);
+    call("activate", &["lab", &v1], false);
+    call("approve", &["lab", &v1], true);
+    call("activate", &["lab", &v1], true);
+    call("delegate", &["lab", "run", "mismatch", "b"], false);
+    assert_eq!(call("run", &["lab", &v1, "8"], true)["value"], 24);
     fs::remove_dir_all(root).unwrap();
 }
