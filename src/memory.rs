@@ -9,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(crate) mod catalog;
+mod delegation;
 #[cfg(test)]
 mod evaluation;
 pub(crate) mod formula;
@@ -327,6 +328,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         return Ok(());
     }
     let mut db = open(root, false)?;
+    if let ("delegate", [host, rest @ ..]) = (action, args) {
+        return output(&delegation::manage(&mut db, host, rest)?);
+    }
     if action == "backup" {
         recovery::attach(&db, root, true)?;
     }

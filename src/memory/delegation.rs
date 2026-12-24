@@ -1,0 +1,135 @@
+//! One-level, public, stateless analysis. A child receives one scalar, never the plan.
+use super::*;
+use rusqlite::TransactionBehavior::Immediate;
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    id: String,
+    digest: String,
+    deadline: i64,
+    calls: u8,
+    jobs: BTreeMap<String, (i64, i64)>,
+}
+
+fn valid(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<Value> {
+    let tx = db.transaction_with_behavior(Immediate)?;
+    let host = canonical(&tx, alias)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS delegation(
+           host TEXT, id TEXT, digest TEXT, deadline INTEGER, calls INTEGER,
+           charged INTEGER DEFAULT 0, cancelled INTEGER DEFAULT 0, PRIMARY KEY(host,id));
+         CREATE TABLE IF NOT EXISTS delegated_job(
+           host TEXT, parent TEXT, job TEXT, input INTEGER, expected INTEGER,
+           state TEXT DEFAULT 'ready', result INTEGER, PRIMARY KEY(host,parent,job));",
+    )?;
+    let result = match args {
+        ["plan", path] => {
+            let plan: Plan = input(Path::new(path))?;
+            if !valid(&plan.id)
+                || plan.deadline <= now(&tx)?
+                || plan.calls == 0
+                || usize::from(plan.calls) > plan.jobs.len()
+                || plan.jobs.len() > 64
+                || !plan.jobs.keys().all(|id| valid(id))
+            {
+                return Err(DENIED);
+            }
+            skills::active(&tx, &host, &plan.digest)?.source()?;
+            tx.execute(
+                "INSERT INTO delegation(host,id,digest,deadline,calls) VALUES(?,?,?,?,?)",
+                params![host, plan.id, plan.digest, plan.deadline, plan.calls],
+            )?;
+            for (id, (x, expected)) in plan.jobs {
+                tx.execute(
+                    "INSERT INTO delegated_job(host,parent,job,input,expected) VALUES(?,?,?,?,?)",
+                    params![host, plan.id, id, x, expected],
+                )?;
+            }
+            json!({"parent":plan.id,"calls":plan.calls,"digest":plan.digest})
+        }
+        ["cancel", id] => {
+            if tx.execute(
+                "UPDATE delegation SET cancelled=1 WHERE host=? AND id=?",
+                params![host, id],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
+            tx.execute(
+                "UPDATE delegated_job SET state='cancelled' WHERE host=? AND parent=?
+                 AND state IN ('ready','pending')",
+                params![host, id],
+            )?;
+            json!({"cancelled":true})
+        }
+        ["show", id] => {
+            let mut view = tx.query_row(
+                "SELECT digest,calls,charged,cancelled,deadline FROM delegation WHERE host=? AND id=?",
+                params![host, id],
+                |r| Ok(json!({"digest":r.get::<_,String>(0)?,"calls":r.get::<_,i64>(1)?,
+                    "charged":r.get::<_,i64>(2)?,"cancelled":r.get::<_,bool>(3)?,
+                    "deadline":r.get::<_,i64>(4)?})),
+            )?;
+            let mut stmt = tx.prepare(
+                "SELECT job,state,result FROM delegated_job WHERE host=? AND parent=? ORDER BY job",
+            )?;
+            let jobs = stmt.query_map(params![host, id], |r| {
+                Ok(json!({"job":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?,
+                    "value":r.get::<_,Option<i64>>(2)?}))
+            })?;
+            view["jobs"] = json!(jobs.collect::<rusqlite::Result<Vec<_>>>()?);
+            view
+        }
+        ["run", id, job] => {
+            let (hash, x, expected): (String, i64, i64) = tx.query_row(
+                "SELECT d.digest,j.input,j.expected FROM delegation d JOIN delegated_job j
+                 ON d.host=j.host AND d.id=j.parent WHERE d.host=? AND d.id=? AND j.job=?
+                 AND j.state='ready' AND d.cancelled=0 AND d.deadline>unixepoch() AND d.charged<d.calls",
+                params![host, id, job],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            let bundle = skills::active(&tx, &host, &hash)?;
+            let source = bundle.source()?;
+            tx.execute(
+                "UPDATE delegation SET charged=charged+1 WHERE host=? AND id=?",
+                params![host, id],
+            )?;
+            tx.execute(
+                "UPDATE delegated_job SET state='pending' WHERE host=? AND parent=? AND job=?",
+                params![host, id, job],
+            )?;
+            tx.commit()?;
+            let value = formula::run(source, x).ok();
+            let tx = db.transaction_with_behavior(Immediate)?;
+            let verdict = match value {
+                Some(n) if n == expected => "PASS",
+                Some(_) => "REWORK",
+                None => "INCONCLUSIVE",
+            };
+            if tx.execute(
+                "UPDATE delegated_job SET state=?,result=? WHERE host=? AND parent=? AND job=?
+                 AND state='pending' AND EXISTS(SELECT 1 FROM delegation d JOIN bundles b
+                 ON b.host=d.host AND b.digest=d.digest WHERE d.host=? AND d.id=? AND d.cancelled=0
+                 AND d.deadline>unixepoch() AND b.state='active')",
+                params![verdict, value, host, id, job, host, id],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
+            tx.commit()?;
+            return Ok(json!({"parent":id,"job":job,"digest":hash,"verdict":verdict,
+                "value":value,"calls":1,"untrusted":true}));
+        }
+        _ => return Err(Error::InvalidArguments),
+    };
+    tx.commit()?;
+    Ok(result)
+}
