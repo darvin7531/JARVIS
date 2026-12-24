@@ -242,7 +242,26 @@ fn progressive_snapshots_and_evidence_gates() {
     let report = call("delegate", &["lab", "show", "batch"], true);
     assert_eq!(report["charged"], 2);
     assert!(!report.to_string().contains("persona"));
+    let jobs = report["jobs"].as_array().unwrap();
+    assert_eq!(jobs.iter().filter(|j| j["state"] == "BLOCKED").count(), 1);
     let mut cancelled = plan;
+    cancelled["id"] = json!("expired");
+    fs::write(&contract, cancelled.to_string()).unwrap();
+    call("delegate", &submit, true);
+    call("delegate", &["lab", "run", "expired", "a"], true);
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    db.execute_batch(
+        "UPDATE delegation SET deadline=unixepoch(),charged=2 WHERE id='expired';
+         UPDATE delegated_job SET state='pending' WHERE parent='expired' AND job='b';",
+    )
+    .unwrap();
+    drop(db);
+    let expired = call("delegate", &["lab", "show", "expired"], true);
+    assert_eq!(expired["jobs"][0]["state"], "PASS");
+    assert_eq!(expired["jobs"][1]["state"], "BLOCKED");
+    assert_eq!(expired["jobs"][2]["state"], "BLOCKED");
+    assert_eq!(expired["charged"], 2);
+    call("delegate", &["lab", "run", "expired", "b"], false);
     cancelled["id"] = json!("stopped");
     fs::write(&contract, cancelled.to_string()).unwrap();
     call("delegate", &submit, true);

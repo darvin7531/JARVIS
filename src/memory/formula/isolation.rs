@@ -151,6 +151,8 @@ fn forbidden_syscalls_kill_the_worker() {
         // SAFETY: these probes use a nonexistent path and never connect to a peer.
         unsafe {
             match probe.as_str() {
+                "ipc" => libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0),
+                "signal" => libc::kill(0, 0),
                 "network" => libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0),
                 "read" => libc::open(c"/absent-fixture".as_ptr(), libc::O_RDONLY),
                 _ => libc::open(c"/absent-fixture".as_ptr(), libc::O_WRONLY),
@@ -158,7 +160,7 @@ fn forbidden_syscalls_kill_the_worker() {
             libc::_exit(1);
         }
     }
-    for probe in ["read", "write", "network"] {
+    for probe in ["read", "write", "network", "ipc", "signal"] {
         let status = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
