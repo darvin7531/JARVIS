@@ -10,7 +10,13 @@ struct Plan {
     digest: String,
     deadline: i64,
     calls: u8,
+    #[serde(default = "analyst")]
+    role: String,
     jobs: BTreeMap<String, (i64, i64)>,
+}
+
+fn analyst() -> String {
+    "analyst-v1".into()
 }
 
 fn valid(id: &str) -> bool {
@@ -47,12 +53,20 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
              AND state IN ('ready','pending');
          END;",
     )?;
+    if tx.prepare("SELECT role FROM delegation").is_err() {
+        tx.execute_batch(
+            "ALTER TABLE delegation ADD COLUMN role TEXT NOT NULL DEFAULT 'analyst-v1';
+             ALTER TABLE delegation ADD COLUMN checks TEXT;",
+        )?;
+    }
     let result = match args {
         ["plan", path] => {
             let plan: Plan = input(Path::new(path))?;
             if !valid(&plan.id)
                 || plan.deadline <= now(&tx)?
                 || plan.calls == 0
+                || !matches!(plan.role.as_str(), "analyst-v1" | "verifier-v1")
+                || (plan.role == "verifier-v1" && plan.calls != 1)
                 || usize::from(plan.calls) > plan.jobs.len()
                 || plan.jobs.len() > 64
                 || !plan.jobs.keys().all(|id| valid(id))
@@ -60,9 +74,15 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 return Err(DENIED);
             }
             skills::active(&tx, &host, &plan.digest)?.source()?;
+            let checks: String = tx.query_row(
+                "SELECT evidence FROM formula_checks WHERE digest=?",
+                [&plan.digest],
+                |r| r.get(0),
+            )?;
             tx.execute(
-                "INSERT INTO delegation(host,id,digest,deadline,calls) VALUES(?,?,?,?,?)",
-                params![host, plan.id, plan.digest, plan.deadline, plan.calls],
+                "INSERT INTO delegation(host,id,digest,deadline,calls,role,checks)
+                 VALUES(?,?,?,?,?,?,?)",
+                params![host, plan.id, plan.digest, plan.deadline, plan.calls, plan.role, checks],
             )?;
             for (id, (x, expected)) in plan.jobs {
                 tx.execute(
@@ -70,7 +90,8 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                     params![host, plan.id, id, x, expected],
                 )?;
             }
-            json!({"parent":plan.id,"calls":plan.calls,"digest":plan.digest})
+            json!({"parent":plan.id,"calls":plan.calls,"digest":plan.digest,
+                "role":plan.role,"checks_sha256":checks})
         }
         ["cancel", id, job] => {
             settle(&tx, &host, id)?;
@@ -103,11 +124,12 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
         ["show", id] => {
             settle(&tx, &host, id)?;
             let mut view = tx.query_row(
-                "SELECT digest,calls,charged,cancelled,deadline FROM delegation WHERE host=? AND id=?",
+                "SELECT digest,calls,charged,cancelled,deadline,role,checks FROM delegation WHERE host=? AND id=?",
                 params![host, id],
                 |r| Ok(json!({"digest":r.get::<_,String>(0)?,"calls":r.get::<_,i64>(1)?,
                     "charged":r.get::<_,i64>(2)?,"cancelled":r.get::<_,bool>(3)?,
-                    "deadline":r.get::<_,i64>(4)?})),
+                    "deadline":r.get::<_,i64>(4)?,"role":r.get::<_,String>(5)?,
+                    "checks_sha256":r.get::<_,Option<String>>(6)?})),
             )?;
             let mut stmt = tx.prepare(
                 "SELECT job,state,result FROM delegated_job WHERE host=? AND parent=? ORDER BY job",
@@ -123,13 +145,15 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
         }
         ["run", id, job] => {
             let claim = tx.query_row(
-                "SELECT d.digest,j.input,j.expected FROM delegation d JOIN delegated_job j
+                "SELECT d.digest,j.input,j.expected,d.role,d.checks FROM delegation d JOIN delegated_job j
                  ON d.host=j.host AND d.id=j.parent WHERE d.host=? AND d.id=? AND j.job=?
+                 AND (d.role='analyst-v1' OR (d.role='verifier-v1' AND d.calls=1))
                  AND j.state='ready' AND d.cancelled=0 AND d.deadline>unixepoch() AND d.charged<d.calls",
                 params![host, id, job],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             );
-            let (hash, x, expected): (String, i64, i64) = claim.optional()?.ok_or(DENIED)?;
+            let (hash, x, expected, role, checks): (String, i64, i64, String, Option<String>) =
+                claim.optional()?.ok_or(DENIED)?;
             let bundle = skills::active(&tx, &host, &hash)?;
             let source = bundle.source()?;
             tx.execute(
@@ -159,6 +183,7 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 Some(_) => "REWORK",
                 None => "INCONCLUSIVE",
             };
+            let value = value.filter(|_| role == "analyst-v1");
             if tx.execute(
                 "UPDATE delegated_job SET state=?,result=? WHERE host=? AND parent=? AND job=?
                  AND state='pending' AND EXISTS(SELECT 1 FROM delegation d JOIN bundles b
@@ -177,7 +202,7 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             tx.commit()?;
             return Ok(
                 json!({"parent":id,"job":job,"digest":hash,"verdict":verdict,
-                "value":value,"calls":1,"untrusted":true}),
+                "role":role,"checks_sha256":checks,"value":value,"calls":1,"untrusted":true}),
             );
         }
         _ => return Err(Error::InvalidArguments),
