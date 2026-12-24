@@ -1,6 +1,7 @@
 mod agent;
 mod chat;
 mod daemon;
+mod diagnostics;
 mod memory;
 #[allow(dead_code)]
 mod provider;
@@ -74,6 +75,9 @@ fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--formula-worker") {
         memory::formula::worker();
+    }
+    if args.peek().is_some_and(|arg| arg == "diagnose") {
+        return diagnostics::run(args.skip(1).collect());
     }
     if args.peek().is_some_and(|arg| arg == "memory") {
         return memory::run(args.skip(1));
