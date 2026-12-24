@@ -503,12 +503,10 @@ fn run() -> Result<(), Error> {
                     return Err(Error::InvalidArguments);
                 }
                 seen_data = true;
-                data = match value.to_str() {
-                    Some("public") => DataClass::Public,
-                    Some("internal") => DataClass::Internal,
-                    Some("sensitive") => DataClass::Sensitive,
-                    _ => return Err(Error::InvalidArguments),
-                };
+                data = value
+                    .to_str()
+                    .and_then(DataClass::parse)
+                    .ok_or(Error::InvalidArguments)?;
             }
             prompt = args.next().ok_or(Error::InvalidArguments)?;
         }

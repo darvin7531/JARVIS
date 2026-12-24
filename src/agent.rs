@@ -978,10 +978,7 @@ fn run_owner_inner(
             return Err("agent_expired");
         }
         let output = if let Some(config) = &config {
-            let class = match owner.data_class {
-                DataClass::Public => jarvis::inference::DataClass::Public,
-                DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
-            };
+            let class = owner.data_class.into();
             match crate::chat::agent_inference(
                 config,
                 crate::chat::Reply::Decision,
@@ -1721,10 +1718,7 @@ fn observe_inner(
             discovered.extend(jarvis::tool_policy::discover_tools(&contract));
         }
         let infer = |prompt: String, final_step| -> Result<MockResult, &'static str> {
-            let class = match owner.data_class {
-                DataClass::Public => jarvis::inference::DataClass::Public,
-                DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
-            };
+            let class = owner.data_class.into();
             let output = crate::chat::agent_inference(
                 config.ok_or("agent_input")?,
                 final_step,
@@ -2023,10 +2017,7 @@ fn observe_inner(
         owner.context,
         serde_json::to_string(&untrusted_view(&value, owner.data_class)).map_err(|_| "agent_input")?
     );
-    let class = match owner.data_class {
-        DataClass::Public => jarvis::inference::DataClass::Public,
-        DataClass::Sensitive => jarvis::inference::DataClass::Sensitive,
-    };
+    let class = owner.data_class.into();
     let output = if owner.mode == Mode::ModelObserve {
         let mut observations = vec![value.clone()];
         let mut completed = vec![serde_json::json!({"request":proposed,"observation":value})];

@@ -34,7 +34,7 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
 }
 
 pub(super) fn valid(class: &str, body: &str, confidence: Option<u8>) -> bool {
-    class == "public"
+    Classification::parse(class) == Some(Classification::Public)
         && !body.trim().is_empty()
         && body.len() <= 2048
         && !body.contains('\0')

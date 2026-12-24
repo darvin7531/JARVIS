@@ -10,9 +10,15 @@ struct Plan {
     digest: String,
     deadline: i64,
     calls: u8,
+    #[serde(default = "public")]
+    data_class: Classification,
     #[serde(default = "analyst")]
     role: String,
     jobs: BTreeMap<String, (i64, i64)>,
+}
+
+fn public() -> Classification {
+    Classification::Public
 }
 
 fn analyst() -> String {
@@ -62,7 +68,8 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
     let result = match args {
         ["plan", path] => {
             let plan: Plan = input(Path::new(path))?;
-            if !valid(&plan.id)
+            if plan.data_class != Classification::Public
+                || !valid(&plan.id)
                 || plan.deadline <= now(&tx)?
                 || plan.calls == 0
                 || !matches!(plan.role.as_str(), "analyst-v1" | "verifier-v1")

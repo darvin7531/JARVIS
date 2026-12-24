@@ -70,7 +70,7 @@ struct Model {
     name: String,
     tier: String,
     capabilities: Vec<String>,
-    allowed_data: Vec<String>,
+    allowed_data: Vec<DataClass>,
     port: u16,
     #[serde(default)]
     trusted_local: bool,
@@ -90,14 +90,6 @@ fn capability(s: &str) -> Option<Capability> {
         "text" => Some(Capability::Text),
         "vision" => Some(Capability::Vision),
         "tools" => Some(Capability::Tools),
-        _ => None,
-    }
-}
-fn data(s: &str) -> Option<DataClass> {
-    match s {
-        "public" => Some(DataClass::Public),
-        "internal" => Some(DataClass::Internal),
-        "sensitive" => Some(DataClass::Sensitive),
         _ => None,
     }
 }
@@ -163,7 +155,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
             }
             "--model" => manual = Some(value),
             "--require" => required = capability(&value).ok_or("invalid_arguments")?,
-            "--data" => class = data(&value).ok_or("invalid_arguments")?,
+            "--data" => class = DataClass::parse(&value).ok_or("invalid_arguments")?,
             _ => return Err("invalid_arguments"),
         }
     };
@@ -429,10 +421,8 @@ fn configured_inference(
         classes.push(
             m.allowed_data
                 .iter()
-                .map(|s| data(s).ok_or("invalid_config"))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter(|class| m.trusted_local || *class == DataClass::Public)
+                .copied()
+                .filter(|class| class.permits_model(m.trusted_local))
                 .collect::<Vec<_>>(),
         );
     }

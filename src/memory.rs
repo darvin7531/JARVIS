@@ -1,4 +1,5 @@
 use crate::{open_config, Error, MAX_CONFIG_BYTES};
+use jarvis::inference::DataClass as Classification;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -430,7 +431,7 @@ fn search<'a>(notes: &'a [Note], host: &str, query: &str) -> rusqlite::Result<Ve
     let now: i64 = db.query_row("SELECT unixepoch()", [], |row| row.get(0))?;
     for (id, note) in notes.iter().enumerate() {
         if note.host == host
-            && note.classification == "public"
+            && Classification::parse(&note.classification) == Some(Classification::Public)
             && !note.source.trim().is_empty()
             && note.observed_at > 0
             && note.observed_at <= now
