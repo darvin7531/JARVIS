@@ -136,6 +136,17 @@ fn progressive_snapshots_and_evidence_gates() {
     call("forget", &["lab", "3"], true);
     call("forget", &["lab", "1"], true);
     call("instructions", &["lab", learned], false);
+    let history = call("list", &["lab"], true);
+    assert!(!history.to_string().contains(learned));
+    assert!(!history.to_string().contains(single));
+    seed("task:d:1", "a");
+    let fresh = call("learn", &["lab"], true);
+    assert_ne!(fresh["digest"], learned);
+    assert_eq!(fresh["episodes"], json!([4, 2]));
+    assert!(fresh["diff"]["before"].is_null());
+    call("forget", &["lab", "4"], true);
+    let history = call("list", &["lab"], true);
+    assert!(!history.to_string().contains(fresh["digest"].as_str().unwrap()));
     let candidate = root.join("formula.json");
     let oracle = root.join("checks.json");
     fs::write(&oracle, "[[0,0],[4,12],[-2,-6]]").unwrap();
