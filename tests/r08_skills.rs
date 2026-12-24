@@ -8,7 +8,12 @@ fn failed_result_delivery_is_not_an_input_error() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .arg("--formula-worker")
         .stdin(Stdio::piped())
-        .stdout(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+        .stdout(
+            fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap(),
+        )
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();

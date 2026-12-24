@@ -60,6 +60,7 @@ pub(crate) fn worker() -> ! {
             if libc::write(1, n.to_le_bytes().as_ptr().cast(), 8) == 8 {
                 libc::_exit(0);
             }
+            libc::_exit(1);
         }
         libc::_exit(2);
     }
