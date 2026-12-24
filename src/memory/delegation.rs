@@ -114,7 +114,9 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 params![host, id, job],
             )?;
             tx.commit()?;
-            let value = formula::run(source, x).ok();
+            let execution = formula::run(source, x);
+            let crashed = matches!(execution, Err(Error::Chat("formula_worker_failed")));
+            let value = execution.ok();
             let tx = db.transaction_with_behavior(Immediate)?;
             let verdict = match value {
                 Some(n) if n == expected => "PASS",
@@ -130,6 +132,9 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             )? != 1
             {
                 return Err(DENIED);
+            }
+            if crashed || verdict == "REWORK" {
+                formula::quarantine(&tx, &host, &hash)?;
             }
             tx.commit()?;
             return Ok(

@@ -61,7 +61,7 @@ pub(crate) fn worker() -> ! {
                 libc::_exit(0);
             }
         }
-        libc::_exit(1);
+        libc::_exit(2);
     }
 }
 
@@ -95,6 +95,9 @@ fn supervise(
         let start = Instant::now();
         while start.elapsed() < limit {
             if let Some(status) = child.try_wait().map_err(|_| DENIED)? {
+                if status.code() == Some(2) {
+                    return Err(Error::Chat("formula_input"));
+                }
                 if !status.success() {
                     return Err(DENIED);
                 }

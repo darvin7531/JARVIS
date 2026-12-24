@@ -334,7 +334,7 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
     match (action, args) {
         ("test", [hash, tests]) => {
             let (bundle, state) = load(db, host, hash)?;
-            if state != "draft" {
+            if !matches!(state.as_str(), "draft" | "quarantined") {
                 return Err(DENIED);
             }
             formula::verify(db, hash, bundle.source()?, tests)

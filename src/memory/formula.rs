@@ -5,7 +5,21 @@ mod isolation;
 pub(crate) use isolation::worker;
 
 pub(super) fn run(source: &str, x: i64) -> Result<i64> {
-    isolation::run(source, x)
+    isolation::run(source, x).map_err(|error| match error {
+        Error::Chat("formula_input") => DENIED,
+        _ => Error::Chat("formula_worker_failed"),
+    })
+}
+
+pub(super) fn quarantine(db: &Connection, host: &str, hash: &str) -> Result<()> {
+    if db.execute(
+        "UPDATE bundles SET state='quarantined' WHERE host=? AND digest=? AND state='active'",
+        params![host, hash],
+    )? != 1
+    {
+        return Err(DENIED);
+    }
+    audit_failure(db, host, &format!("quarantined:{hash}"))
 }
 
 fn evaluate(source: &str, x: i64) -> Result<i64> {
@@ -58,11 +72,11 @@ pub(super) fn verify(db: &Connection, hash: &str, source: &str, tests: &str) -> 
         "CREATE TABLE IF NOT EXISTS formula_checks(digest TEXT PRIMARY KEY, evidence TEXT NOT NULL)",
     )?;
     db.execute(
-        "INSERT INTO formula_checks VALUES(?,?)",
+        "INSERT INTO formula_checks VALUES(?,?) ON CONFLICT(digest) DO UPDATE SET evidence=excluded.evidence",
         params![hash, evidence],
     )?;
     if db.execute(
-        "UPDATE bundles SET state='tested' WHERE digest=? AND state='draft'",
+        "UPDATE bundles SET state='tested' WHERE digest=? AND state IN ('draft','quarantined')",
         [hash],
     )? != 1
     {

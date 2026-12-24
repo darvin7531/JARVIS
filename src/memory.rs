@@ -388,8 +388,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                 let value = match formula::run(skill.source()?, x) {
                     Ok(value) => value,
                     Err(error) => {
-                        tx.rollback()?;
-                        audit_failure(&db, &host, "formula_failed")?;
+                        if matches!(error, Error::Chat("formula_worker_failed")) {
+                            formula::quarantine(&tx, &host, hash)?;
+                        }
+                        audit_failure(&tx, &host, "formula_failed")?;
+                        tx.commit()?;
                         return Err(error);
                     }
                 };
