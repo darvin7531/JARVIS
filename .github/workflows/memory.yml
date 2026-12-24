@@ -14,5 +14,28 @@ jobs:
           components: rustfmt
       - run: cargo test --locked --no-fail-fast --test memory --test agent_model_loop --test r08_skills --test r08_persona --test agent_observation_negative
       - run: cargo test --locked --bin jarvis -- memory::catalog::tests memory::formula::isolation
+      - name: Read one pinned disposable systemd invocation
+        env:
+          JARVIS_R08_CI: fixture
+        run: |
+          set -euo pipefail
+          cargo build --locked
+          unit=jarvis-r08-probe.service
+          sudo systemd-run --unit="$unit" --property=DynamicUser=yes --property=PrivateNetwork=yes --property=NoNewPrivileges=yes /bin/sh -c 'echo synthetic-private-line; echo jarvis-r08-ready; exec sleep 300'
+          trap 'sudo systemctl stop "$unit"' EXIT
+          sudo journalctl --sync
+          before=$(systemctl show "$unit" -p MainPID -p InvocationID -p ActiveState)
+          pin=$(systemctl show "$unit" -p InvocationID --value)
+          test -n "$pin"
+          printf '{"unit":"%s","invocation":"%s"}\n' "$unit" "$pin" > "$RUNNER_TEMP/inventory.json"
+          probe() {
+            sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --groups="$(getent group systemd-journal | cut -d: -f3)" --no-new-privs target/debug/jarvis diagnose "$RUNNER_TEMP/inventory.json" "$@"
+          }
+          result=$(probe "$unit" "$pin" 5000)
+          printf '%s\n' "$result" | jq -e '.verdict == "PASS" and .active == true and .logs == ["jarvis-r08-ready"]'
+          if probe ssh.service "$pin" 5000; then exit 1; fi
+          if probe "$unit" 00000000000000000000000000000000 5000; then exit 1; fi
+          if probe "$unit" "$pin" 0; then exit 1; fi
+          test "$before" = "$(systemctl show "$unit" -p MainPID -p InvocationID -p ActiveState)"
       - if: always()
         run: cargo fmt --all -- --check
