@@ -2,6 +2,23 @@ use serde_json::{json, Value};
 use std::{fs, os::unix::fs::symlink, process::Command};
 
 #[test]
+fn failed_result_delivery_is_not_an_input_error() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .arg("--formula-worker")
+        .stdin(Stdio::piped())
+        .stdout(fs::OpenOptions::new().write(true).open("/dev/full").unwrap())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&3_i64.to_le_bytes()).unwrap();
+    stdin.write_all(b"x 3 mul").unwrap();
+    drop(stdin);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+}
+
+#[test]
 fn progressive_snapshots_and_evidence_gates() {
     let root = std::env::temp_dir().join(format!("jarvis-skills-{}", std::process::id()));
     let call = |action: &str, args: &[&str], ok: bool| {
