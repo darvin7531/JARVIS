@@ -245,6 +245,17 @@ fn progressive_snapshots_and_evidence_gates() {
     let jobs = report["jobs"].as_array().unwrap();
     assert_eq!(jobs.iter().filter(|j| j["state"] == "BLOCKED").count(), 1);
     assert_eq!(report["role"], "analyst-v1");
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE delegation DROP COLUMN role; ALTER TABLE delegation DROP COLUMN checks;",
+    )
+    .unwrap();
+    drop(db);
+    let legacy = call("delegate", &["lab", "show", "batch"], true);
+    assert_eq!(legacy["role"], "analyst-v1");
+    assert_eq!(legacy["jobs"], report["jobs"]);
+    assert_eq!(legacy["charged"], 2);
+    assert!(legacy["checks_sha256"].is_null());
     let mut review = plan.clone();
     review["id"] = json!("review");
     review["role"] = json!("verifier-v1");

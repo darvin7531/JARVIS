@@ -82,7 +82,15 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             tx.execute(
                 "INSERT INTO delegation(host,id,digest,deadline,calls,role,checks)
                  VALUES(?,?,?,?,?,?,?)",
-                params![host, plan.id, plan.digest, plan.deadline, plan.calls, plan.role, checks],
+                params![
+                    host,
+                    plan.id,
+                    plan.digest,
+                    plan.deadline,
+                    plan.calls,
+                    plan.role,
+                    checks
+                ],
             )?;
             for (id, (x, expected)) in plan.jobs {
                 tx.execute(
