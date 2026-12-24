@@ -14,9 +14,7 @@ struct Plan {
 }
 
 fn valid(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<Value> {
@@ -82,8 +80,10 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 "SELECT job,state,result FROM delegated_job WHERE host=? AND parent=? ORDER BY job",
             )?;
             let jobs = stmt.query_map(params![host, id], |r| {
-                Ok(json!({"job":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?,
-                    "value":r.get::<_,Option<i64>>(2)?}))
+                Ok(
+                    json!({"job":r.get::<_,String>(0)?,"state":r.get::<_,String>(1)?,
+                    "value":r.get::<_,Option<i64>>(2)?}),
+                )
             })?;
             view["jobs"] = json!(jobs.collect::<rusqlite::Result<Vec<_>>>()?);
             view
@@ -125,8 +125,10 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 return Err(DENIED);
             }
             tx.commit()?;
-            return Ok(json!({"parent":id,"job":job,"digest":hash,"verdict":verdict,
-                "value":value,"calls":1,"untrusted":true}));
+            return Ok(
+                json!({"parent":id,"job":job,"digest":hash,"verdict":verdict,
+                "value":value,"calls":1,"untrusted":true}),
+            );
         }
         _ => return Err(Error::InvalidArguments),
     };

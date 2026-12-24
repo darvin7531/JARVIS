@@ -203,6 +203,9 @@ fn progressive_snapshots_and_evidence_gates() {
     call("delegate", &submit, true);
     call("delegate", &["lab", "cancel", "stopped"], true);
     call("delegate", &["lab", "run", "stopped", "a"], false);
+    cancelled["id"] = json!("retired");
+    fs::write(&contract, cancelled.to_string()).unwrap();
+    call("delegate", &submit, true);
     let replacement = stage("x x add x add", true);
     let v2 = replacement["digest"].as_str().unwrap().to_owned();
     call("test", &["lab", &v2, tests], true);
@@ -228,6 +231,10 @@ fn progressive_snapshots_and_evidence_gates() {
     call("run", &["lab", &v2, "7"], false);
     call("activate", &["lab", &v1], true);
     assert_eq!(call("run", &["lab", &v1, "8"], true)["value"], 24);
+    call("delegate", &["lab", "run", "retired", "a"], false);
+    let retired = call("delegate", &["lab", "show", "retired"], true);
+    assert_eq!(retired["cancelled"], true);
+    assert_eq!(retired["charged"], 0);
     let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
     let faults: i64 = db
         .query_row(
