@@ -33,12 +33,18 @@ jobs:
           }
           result=$(probe "$unit" "$pin" 5000)
           printf '%s\n' "$result" | jq -e '.verdict == "PASS" and .active == true and .logs == ["jarvis-r08-ready"]'
-          if probe other.service "$pin" 5000; then exit 1; fi
-          if probe "$unit" "$pin" 1; then exit 1; fi
+          reject() {
+            expected=$1; shift
+            if probe "$@" > "$RUNNER_TEMP/out" 2> "$RUNNER_TEMP/err"; then exit 1; fi
+            test ! -s "$RUNNER_TEMP/out"
+            jq -e --arg expected "$expected" '.error == $expected' "$RUNNER_TEMP/err"
+          }
+          reject diagnostic_denied other.service "$pin" 5000
+          reject diagnostic_timeout "$unit" "$pin" 1
+          reject diagnostic_denied "$unit" 00000000000000000000000000000000 5000
           sed "s/$pin/00000000000000000000000000000000/" "$RUNNER_TEMP/inventory.json" > "$RUNNER_TEMP/wrong.json"
           mv "$RUNNER_TEMP/wrong.json" "$RUNNER_TEMP/inventory.json"
-          if probe "$unit" 00000000000000000000000000000000 5000; then exit 1; fi
-          if probe "$unit" "$pin" 0; then exit 1; fi
+          reject diagnostic_denied "$unit" 00000000000000000000000000000000 5000
           test "$before" = "$(systemctl show "$unit" -p MainPID -p InvocationID -p ActiveState)"
       - if: always()
         run: cargo fmt --all -- --check
