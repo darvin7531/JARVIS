@@ -157,6 +157,52 @@ fn progressive_snapshots_and_evidence_gates() {
     let v1 = install("x 3 mul");
     assert_eq!(call("run", &["lab", &v1, "7"], true)["value"], 21);
     call("run", &["lab", &v1, "9223372036854775807"], false);
+    let contract = root.join("contract.json");
+    let plan = json!({"id":"batch","digest":v1,"calls":2,"deadline":4102444800_i64,
+        "jobs":{"a":[3,9],"b":[4,12],"c":[5,15]}});
+    fs::write(&contract, plan.to_string()).unwrap();
+    let submit = ["lab", "plan", contract.to_str().unwrap()];
+    call("delegate", &submit, true);
+    call("delegate", &submit, false);
+    call("delegate", &["other", "run", "batch", "a"], false);
+    call("init", &["--project", "separate"], true);
+    call("alias", &["--project", "separate", "alpha", "lab"], true);
+    call(
+        "delegate",
+        &["--project", "separate", "lab", "run", "batch", "a"],
+        false,
+    );
+    let mut children = Vec::new();
+    for id in ["a", "a", "b", "c"] {
+        children.push(
+            Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["memory", "delegate"])
+                .arg(&root)
+                .args(["lab", "run", "batch", id])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for child in children {
+        let out = child.wait_with_output().unwrap();
+        if out.status.success() {
+            let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(result["verdict"], "PASS");
+            assert!(seen.insert(result["job"].as_str().unwrap().to_owned()));
+        }
+    }
+    assert_eq!(seen.len(), 2);
+    let report = call("delegate", &["lab", "show", "batch"], true);
+    assert_eq!(report["charged"], 2);
+    assert!(!report.to_string().contains("persona"));
+    let mut cancelled = plan;
+    cancelled["id"] = json!("stopped");
+    fs::write(&contract, cancelled.to_string()).unwrap();
+    call("delegate", &submit, true);
+    call("delegate", &["lab", "cancel", "stopped"], true);
+    call("delegate", &["lab", "run", "stopped", "a"], false);
     let replacement = stage("x x add x add", true);
     let v2 = replacement["digest"].as_str().unwrap().to_owned();
     call("test", &["lab", &v2, tests], true);
