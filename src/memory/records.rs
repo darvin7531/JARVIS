@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    if version(db)? == 2 {
+    if version(db)? == 3 {
         return Ok(());
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -12,8 +12,8 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              ALTER TABLE entries ADD COLUMN corrected INTEGER NOT NULL DEFAULT 0;
              PRAGMA user_version=1;",
         )?,
-        1 => (),
-        2 => return Ok(()),
+        1 | 2 => (),
+        3 => return Ok(()),
         _ => return Err(DENIED),
     }
     if tx.prepare("SELECT kind FROM entries").is_err() {
@@ -22,7 +22,13 @@ pub(super) fn migrate(db: &mut Connection) -> Result<()> {
              UPDATE entries SET kind='episode' WHERE episode=1;",
         )?;
     }
-    tx.execute_batch("PRAGMA user_version=2;")?;
+    tx.execute_batch(
+        "DELETE FROM bundles WHERE EXISTS (
+            SELECT 1 FROM json_each(bundles.content,'$.learning.episodes') AS pin
+            JOIN entries ON entries.id=pin.value
+            WHERE entries.host=bundles.host AND entries.body IS NULL);
+         PRAGMA user_version=3;",
+    )?;
     tx.commit()?;
     Ok(())
 }

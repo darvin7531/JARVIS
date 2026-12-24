@@ -146,7 +146,19 @@ fn progressive_snapshots_and_evidence_gates() {
     assert!(fresh["diff"]["before"].is_null());
     call("forget", &["lab", "4"], true);
     let history = call("list", &["lab"], true);
-    assert!(!history.to_string().contains(fresh["digest"].as_str().unwrap()));
+    assert!(!history
+        .to_string()
+        .contains(fresh["digest"].as_str().unwrap()));
+    // A v2 workspace could still contain a learned version after forget.
+    seed("task:e:1", "a");
+    let legacy = call("learn", &["lab"], true);
+    db.execute_batch("UPDATE entries SET body=NULL WHERE id=5; PRAGMA user_version=2;")
+        .unwrap();
+    let history = call("list", &["lab"], true);
+    assert!(!history
+        .to_string()
+        .contains(legacy["digest"].as_str().unwrap()));
+    assert!(history.to_string().contains(large));
     let candidate = root.join("formula.json");
     let oracle = root.join("checks.json");
     fs::write(&oracle, "[[0,0],[4,12],[-2,-6]]").unwrap();

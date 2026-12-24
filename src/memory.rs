@@ -273,7 +273,11 @@ fn forget(db: &Connection, host: &str, id: i64) -> Result<()> {
     if db.execute("UPDATE entries SET body=NULL,source=NULL,evidence=NULL WHERE id=? AND host=? AND body IS NOT NULL", params![id,host])? != 1 {
         return Err(DENIED);
     }
-    db.execute("DELETE FROM bundles WHERE parent=?", [id])?;
+    db.execute(
+        "DELETE FROM bundles WHERE host=?1 AND (parent=?2 OR
+         ?2 IN (SELECT value FROM json_each(content,'$.learning.episodes')))",
+        params![host, id],
+    )?;
     Ok(())
 }
 
