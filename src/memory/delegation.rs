@@ -72,7 +72,20 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             }
             json!({"parent":plan.id,"calls":plan.calls,"digest":plan.digest})
         }
+        ["cancel", id, job] => {
+            settle(&tx, &host, id)?;
+            if tx.execute(
+                "UPDATE delegated_job SET state='cancelled' WHERE host=? AND parent=? AND job=?
+                 AND state IN ('ready','pending')",
+                params![host, id, job],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
+            json!({"parent":id,"job":job,"cancelled":true})
+        }
         ["cancel", id] => {
+            settle(&tx, &host, id)?;
             if tx.execute(
                 "UPDATE delegation SET cancelled=1 WHERE host=? AND id=?",
                 params![host, id],
