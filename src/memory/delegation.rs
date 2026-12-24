@@ -26,7 +26,14 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
            charged INTEGER DEFAULT 0, cancelled INTEGER DEFAULT 0, PRIMARY KEY(host,id));
          CREATE TABLE IF NOT EXISTS delegated_job(
            host TEXT, parent TEXT, job TEXT, input INTEGER, expected INTEGER,
-           state TEXT DEFAULT 'ready', result INTEGER, PRIMARY KEY(host,parent,job));",
+           state TEXT DEFAULT 'ready', result INTEGER, PRIMARY KEY(host,parent,job));
+         CREATE TRIGGER IF NOT EXISTS retire_delegations AFTER UPDATE OF state ON bundles
+         WHEN OLD.state='active' AND NEW.state!='active' BEGIN
+           UPDATE delegation SET cancelled=1 WHERE host=OLD.host AND digest=OLD.digest;
+           UPDATE delegated_job SET state='cancelled' WHERE host=OLD.host
+             AND parent IN (SELECT id FROM delegation WHERE host=OLD.host AND digest=OLD.digest)
+             AND state IN ('ready','pending');
+         END;",
     )?;
     let result = match args {
         ["plan", path] => {
