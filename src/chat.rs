@@ -21,6 +21,8 @@ pub struct Config {
     #[serde(default)]
     limits: Limits,
     budget: Option<Budget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_language: Option<String>,
 }
 impl Config {
     pub(crate) fn local_only(&self) -> bool {
@@ -105,7 +107,8 @@ fn load_config(path: impl AsRef<std::path::Path>) -> Result<Config, &'static str
         return Err("invalid_config");
     }
     let config: Config = serde_json::from_slice(&bytes).map_err(|_| "invalid_config")?;
-    if config.limits.max_tokens == 0
+    if !matches!(config.default_language.as_deref(), None | Some("en" | "ru"))
+        || config.limits.max_tokens == 0
         || config.limits.max_output_bytes == 0
         || config.limits.timeout_seconds == 0
     {
@@ -414,12 +417,12 @@ fn configured_inference(
         }
         return emit("pong\n");
     }
-    let style = if let Some((host, language)) = persona {
+    let style = if persona.is_some() || (reply.is_none() && config.default_language.is_some()) {
         if !config.local_only() {
             return Err("data_not_allowed");
         }
         let budget = config.budget.as_ref().ok_or("invalid_config")?;
-        crate::memory::persona::style(&budget.workspace, host, language)
+        crate::memory::persona::style(&budget.workspace, persona, config.default_language.as_deref())
             .map_err(|_| "agent_memory")?
     } else {
         None

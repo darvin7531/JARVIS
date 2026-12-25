@@ -137,16 +137,24 @@ pub(super) fn context(db: &Connection, host: &str) -> Result<Value> {
         "untrusted":true,"priority":"below_current_request"}))
 }
 
-pub(crate) fn style(root: &Path, alias: &str, language: Option<&str>) -> Result<Option<String>> {
-    let db = open(root, false)?;
-    let host = canonical(&db, alias)?;
-    let view = match language {
-        Some(code) => manage(&db, &host, &["context", "language", code])?,
-        None => context(&db, &host)?,
+pub(crate) fn style(
+    root: &Path,
+    persona: Option<(&str, Option<&str>)>,
+    fallback: Option<&str>,
+) -> Result<Option<String>> {
+    let view = if let Some((alias, language)) = persona {
+        let db = open(root, false)?;
+        let host = canonical(&db, alias)?;
+        match language {
+            Some(code) => manage(&db, &host, &["context", "language", code])?,
+            None => context(&db, &host)?,
+        }
+    } else {
+        Value::Null
     };
     let defaults = &view["preferences"];
     let mut style = String::new();
-    if let Some(code) = defaults["language"].as_str() {
+    if let Some(code) = defaults["language"].as_str().or(fallback) {
         let name = if code == "ru" { "Russian" } else { "English" };
         style.push_str(&format!("Default language: {name}. ISO 639-1: {code}.\n"));
     }
