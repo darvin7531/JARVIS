@@ -35,8 +35,10 @@ with tempfile.TemporaryDirectory() as tmp:
             calls.append(self.path == '/health' and self.headers.get('Authorization') ==
                          'Bearer ' + token.decode())
             self.send_response(200)
+            body = replies.pop(0)
+            self.send_header('Content-Length', str(len(body)))
             self.end_headers()
-            self.wfile.write(replies.pop(0))
+            self.wfile.write(body)
 
     def probe(expected, **changes):
         inventory.write_text(json.dumps(plan | changes))
@@ -45,7 +47,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert token not in result.stdout + result.stderr
         assert b'private-response' not in result.stdout + result.stderr
         if expected == 'PASS':
-            assert result.returncode == 0 and json.loads(result.stdout) == {'verdict': 'PASS'}
+            assert result.returncode == 0, (json.loads(result.stderr)['error'], len(calls))
+            assert json.loads(result.stdout) == {'verdict': 'PASS'}
         else:
             assert result.returncode and not result.stdout and json.loads(result.stderr)['error'] == expected
 
