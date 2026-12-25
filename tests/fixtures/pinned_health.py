@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
     cli = 'target/debug/jarvis'
     token = secrets.token_hex(32).encode()
     subprocess.run([cli, 'secret', 'init', '--store', store], check=True)
-    for ref in ('probe', 'other'):
+    for ref in ('probe', 'other', 'docker', 'pve'):
         subprocess.run([cli, 'secret', 'provision', '--store', store, '--ref', ref],
                        input=token, check=True)
     key, cert = root / 'key', root / 'cert'
@@ -29,21 +29,22 @@ with tempfile.TemporaryDirectory() as tmp:
     pin = 'sha256//' + base64.b64encode(hashlib.sha256(public).digest()).decode()
     plan = dict(endpoint='https://127.0.0.1:18443/health', credential_ref='probe', pin=pin)
     calls = []
+    path = '/health'
+    auth = 'Bearer ' + token.decode()
     replies = [b'ready', b'ready', b'ready', b'private-response']
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            calls.append(self.path == '/health' and self.headers.get('Authorization') ==
-                         'Bearer ' + token.decode())
+            calls.append(self.path == path and self.headers.get('Authorization') == auth)
             self.send_response(200)
             body = replies.pop(0)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
-    def probe(expected, **changes):
+    def probe(expected, mode='https', **changes):
         inventory.write_text(json.dumps(plan | changes))
-        result = subprocess.run([cli, 'diagnose', 'https', inventory, store, '5000'],
+        result = subprocess.run([cli, 'diagnose', mode, inventory, store, '5000'],
                                 capture_output=True, timeout=8)
         assert token not in result.stdout + result.stderr
         assert b'private-response' not in result.stdout + result.stderr
@@ -68,6 +69,32 @@ with tempfile.TemporaryDirectory() as tmp:
             assert calls == [True, True]
             probe('diagnostic_unverified')
             assert calls == [True] * 4
+
+            container = 'a' * 64
+            docker = dict(Id=container, State=dict(Status='running', Running=True),
+                          Config=dict(Env=['private-response']))
+            pve = dict(data=dict(vmid=901, status='running', uptime=7, name='private-response'))
+            for mode, path, good, wrong, changed in [
+                ('docker', f'/v1.45/containers/{container}/json', docker,
+                 docker | dict(Id='b' * 64), docker | dict(State=dict(Status='exited', Running=False))),
+                ('pve', '/api2/json/nodes/lab/lxc/901/status/current', pve,
+                 dict(data=pve['data'] | dict(vmid=902)), dict(data=pve['data'] | dict(status='stopped'))),
+            ]:
+                if mode == 'pve':
+                    auth = 'PVEAPIToken=probe@pve!read=' + token.decode()
+                plan.update(endpoint='https://127.0.0.1:18443' + path, credential_ref=mode)
+                calls.clear()
+                probe('diagnostic_denied', mode, credential_ref='probe')
+                probe('diagnostic_denied', mode, endpoint=plan['endpoint'] + '/other')
+                assert not calls
+                for first, second, verdict in [
+                    (good, good, 'PASS'), (wrong, wrong, 'diagnostic_unverified'),
+                    (good, changed, 'diagnostic_unverified'),
+                ]:
+                    replies[:] = [json.dumps(item).encode() for item in (first, second)]
+                    probe(verdict, mode)
+                    assert not replies
+                assert calls == [True] * 6
         finally:
             server.shutdown()
             thread.join()
