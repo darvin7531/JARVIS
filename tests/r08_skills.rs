@@ -211,7 +211,11 @@ fn progressive_snapshots_and_evidence_gates() {
     let grant = |hash: &str| {
         call("delegate", &["lab", "grant", hash, "delegate-public"], true);
     };
-    call("delegate", &["other", "grant", &v1, "delegate-public"], false);
+    call(
+        "delegate",
+        &["other", "grant", &v1, "delegate-public"],
+        false,
+    );
     call("delegate", &["lab", "grant", &v1, "network"], false);
     grant(&v1);
     call("delegate", &submit, true);
@@ -263,6 +267,21 @@ fn progressive_snapshots_and_evidence_gates() {
     assert_eq!(legacy["jobs"], report["jobs"]);
     assert_eq!(legacy["charged"], 2);
     assert!(legacy["checks_sha256"].is_null());
+    let mut old = plan.clone();
+    old["id"] = json!("pre-grant");
+    fs::write(&contract, old.to_string()).unwrap();
+    call("delegate", &submit, true);
+    call("delegate", &["lab", "run", "pre-grant", "a"], true);
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    db.execute_batch("DROP TRIGGER retire_grant; DROP TABLE delegation_grant;")
+        .unwrap();
+    drop(db);
+    grant(&v1);
+    call("delegate", &["lab", "run", "pre-grant", "b"], false);
+    let old = call("delegate", &["lab", "show", "pre-grant"], true);
+    assert_eq!(old["charged"], 1);
+    assert_eq!(old["jobs"][0]["state"], "PASS");
+    assert_eq!(old["jobs"][1]["state"], "cancelled");
     let mut classified = plan.clone();
     classified["id"] = json!("classified");
     for class in ["internal", "sensitive", "secret", "unknown", "public"] {
@@ -270,7 +289,11 @@ fn progressive_snapshots_and_evidence_gates() {
         fs::write(&contract, classified.to_string()).unwrap();
         call("delegate", &submit, class == "public");
     }
-    call("delegate", &["lab", "ungrant", &v1, "delegate-public"], true);
+    call(
+        "delegate",
+        &["lab", "ungrant", &v1, "delegate-public"],
+        true,
+    );
     assert_eq!(call("run", &["lab", &v1, "4"], true)["value"], 12);
     grant(&v1);
     call("delegate", &["lab", "run", "classified", "a"], false);
