@@ -207,6 +207,14 @@ fn progressive_snapshots_and_evidence_gates() {
         "jobs":{"a":[3,9],"b":[4,12],"c":[5,15]}});
     fs::write(&contract, plan.to_string()).unwrap();
     let submit = ["lab", "plan", contract.to_str().unwrap()];
+    call("delegate", &submit, false);
+    let grant = |hash: &str| {
+        let scope = ["lab", hash, "delegate-public"];
+        call("grant", &scope, true);
+    };
+    call("grant", &["other", &v1, "delegate-public"], false);
+    call("grant", &["lab", &v1, "network"], false);
+    grant(&v1);
     call("delegate", &submit, true);
     call("delegate", &submit, false);
     call("delegate", &["other", "run", "batch", "a"], false);
@@ -263,6 +271,13 @@ fn progressive_snapshots_and_evidence_gates() {
         fs::write(&contract, classified.to_string()).unwrap();
         call("delegate", &submit, class == "public");
     }
+    call("ungrant", &["lab", &v1, "delegate-public"], true);
+    assert_eq!(call("run", &["lab", &v1, "4"], true)["value"], 12);
+    grant(&v1);
+    call("delegate", &["lab", "run", "classified", "a"], false);
+    let fenced = call("delegate", &["lab", "show", "classified"], true);
+    assert_eq!(fenced["cancelled"], true);
+    assert_eq!(fenced["charged"], 0);
     let mut review = plan.clone();
     review["id"] = json!("review");
     review["role"] = json!("verifier-v1");
@@ -370,6 +385,8 @@ fn progressive_snapshots_and_evidence_gates() {
     cancelled["id"] = json!("mismatch");
     cancelled["jobs"]["a"] = json!([3, 10]);
     fs::write(&contract, cancelled.to_string()).unwrap();
+    call("delegate", &submit, false);
+    grant(&v1);
     call("delegate", &submit, true);
     let failed = call("delegate", &["lab", "run", "mismatch", "a"], true);
     assert_eq!(failed["verdict"], "REWORK");
@@ -385,6 +402,9 @@ fn progressive_snapshots_and_evidence_gates() {
     call("activate", &["lab", &v1], false);
     call("approve", &["lab", &v1], true);
     call("activate", &["lab", &v1], true);
+    cancelled["id"] = json!("after-quarantine");
+    fs::write(&contract, cancelled.to_string()).unwrap();
+    call("delegate", &submit, false);
     call("delegate", &["lab", "run", "mismatch", "b"], false);
     assert_eq!(call("run", &["lab", &v1, "8"], true)["value"], 24);
     fs::remove_dir_all(root).unwrap();
