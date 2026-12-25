@@ -110,6 +110,8 @@ fn paired_personalization() {
         scores[1], 4,
         "owner preferences or explicit request ignored"
     );
+    edit(&["disable"]);
+    assert!(persona::style(&root, "alpha", None).unwrap().is_none());
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
