@@ -16,9 +16,9 @@ with tempfile.TemporaryDirectory() as tmp:
     store = root / 'store'
     inventory = root / 'inventory.json'
     cli = 'target/debug/jarvis'
-    token = secrets.token_hex(32).encode()
+    tokens = {ref: secrets.token_hex(32).encode() for ref in ('probe', 'other', 'docker', 'pve')}
     subprocess.run([cli, 'secret', 'init', '--store', store], check=True)
-    for ref in ('probe', 'other', 'docker', 'pve'):
+    for ref, token in tokens.items():
         subprocess.run([cli, 'secret', 'provision', '--store', store, '--ref', ref],
                        input=token, check=True)
     key, cert = root / 'key', root / 'cert'
@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     plan = dict(endpoint='https://127.0.0.1:18443/health', credential_ref='probe', pin=pin)
     calls = []
     path = '/health'
-    auth = 'Bearer ' + token.decode()
+    auth = 'Bearer ' + tokens['probe'].decode()
     replies = [b'ready', b'ready', b'ready', b'private-response']
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as tmp:
         inventory.write_text(json.dumps(plan | changes))
         result = subprocess.run([cli, 'diagnose', mode, inventory, store, '5000'],
                                 capture_output=True, timeout=8)
-        assert token not in result.stdout + result.stderr
+        assert all(value not in result.stdout + result.stderr for value in tokens.values())
         assert b'private-response' not in result.stdout + result.stderr
         if expected == 'PASS':
             assert result.returncode == 0, (json.loads(result.stderr)['error'], len(calls))
@@ -80,8 +80,8 @@ with tempfile.TemporaryDirectory() as tmp:
                 ('pve', '/api2/json/nodes/lab/lxc/901/status/current', pve,
                  dict(data=pve['data'] | dict(vmid=902)), dict(data=pve['data'] | dict(status='stopped'))),
             ]:
-                if mode == 'pve':
-                    auth = 'PVEAPIToken=probe@pve!read=' + token.decode()
+                prefix = 'PVEAPIToken=probe@pve!read=' if mode == 'pve' else 'Bearer '
+                auth = prefix + tokens[mode].decode()
                 plan.update(endpoint='https://127.0.0.1:18443' + path, credential_ref=mode)
                 calls.clear()
                 probe('diagnostic_denied', mode, credential_ref='probe')

@@ -128,9 +128,8 @@ impl Api {
         };
         match self {
             Self::Health => body == "ready",
-            Self::Docker => serde_json::from_str::<Docker>(body).is_ok_and(|d| {
-                d.id == CONTAINER && d.state.running && d.state.status == "running"
-            }),
+            Self::Docker => serde_json::from_str::<Docker>(body)
+                .is_ok_and(|d| d.id == CONTAINER && d.state.running && d.state.status == "running"),
             Self::Pve => serde_json::from_str::<Pve>(body)
                 .is_ok_and(|p| p.data.vmid == 901 && p.data.status == "running"),
         }
