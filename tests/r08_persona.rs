@@ -102,7 +102,9 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     assert_eq!(run(&["checkpoint"])["preferences"]["language"], "en");
     run(&["forget", "8", "language"]);
     idle();
-    assert!(run(&["checkpoint"])["preferences"].get("language").is_none());
+    assert!(run(&["checkpoint"])["preferences"]
+        .get("language")
+        .is_none());
     run(&["disable"]);
     assert_eq!(run(&["context"]), Value::Null);
     run(&["enable"]);

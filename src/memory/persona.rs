@@ -137,6 +137,27 @@ pub(super) fn context(db: &Connection, host: &str) -> Result<Value> {
         "untrusted":true,"priority":"below_current_request"}))
 }
 
+pub(crate) fn apply(root: &Path, alias: &str, prompt: &mut String) -> Result<()> {
+    let db = open(root, false)?;
+    let view = context(&db, &canonical(&db, alias)?)?;
+    let defaults = &view["preferences"];
+    let mut style = String::new();
+    if let Some(code) = defaults["language"].as_str() {
+        let name = if code == "ru" { "Russian" } else { "English" };
+        style.push_str(&format!("Saved language: {name} ({code}).\n"));
+    }
+    for key in ["detail", "tone"] {
+        if let Some(value) = defaults[key].as_str() {
+            style.push_str(&format!("Saved {key}: {value}.\n"));
+        }
+    }
+    if !style.is_empty() {
+        style.push_str("These are defaults only. Follow the current request first.\n");
+        prompt.insert_str(0, &style);
+    }
+    Ok(())
+}
+
 pub(super) fn manage(db: &Connection, host: &str, args: &[&str]) -> Result<Value> {
     match args {
         ["context"] => return context(db, host),

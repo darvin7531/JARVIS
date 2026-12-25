@@ -123,6 +123,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     let mut class = DataClass::Public;
     let mut seen = Vec::new();
     let mut stdin_prompt = false;
+    let mut persona = None;
     let prompt = loop {
         let arg = args
             .next()
@@ -154,6 +155,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
                 })
             }
             "--model" => manual = Some(value),
+            "--persona" => persona = Some(value),
             "--require" => required = capability(&value).ok_or("invalid_arguments")?,
             "--data" => class = DataClass::parse(&value).ok_or("invalid_arguments")?,
             _ => return Err("invalid_arguments"),
@@ -244,6 +246,18 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     } else {
         prompt
     };
+    let mut prompt = prompt;
+    if let Some(host) = persona {
+        if !config.local_only() {
+            return Err("data_not_allowed");
+        }
+        let tier = selected_tier.get_or_insert_with(|| jarvis::inference::classify(&prompt));
+        if *tier != Tier::T0 {
+            let budget = config.budget.as_ref().ok_or("invalid_config")?;
+            crate::memory::persona::apply(&budget.workspace, &host, &mut prompt)
+                .map_err(|_| "agent_memory")?;
+        }
+    }
     // This transport accepts text prompts only; profile labels cannot add modalities.
     if required != Capability::Text {
         return Err("capability_unavailable");
