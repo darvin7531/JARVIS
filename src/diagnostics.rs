@@ -66,7 +66,7 @@ fn query(
 }
 
 pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
-    let [path, unit, pin, timeout] = args.as_slice() else {
+    let [_, _, _, timeout] = args.as_slice() else {
         return Err(Error::InvalidArguments);
     };
     if option_env!("JARVIS_R08_CI") != Some("fixture") {
@@ -81,14 +81,11 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
         return Err(TIMEOUT);
     }
     let deadline = Instant::now() + Duration::from_millis(millis);
-    if path == "https" {
-        return health(deadline, &inventory(unit)?, pin);
+    match args.as_slice() {
+        [path, unit, pin, _] if unit == UNIT => systemd(deadline, inventory(path)?, pin),
+        [mode, path, store, _] if mode == "https" => health(deadline, &inventory(path)?, store),
+        _ => Err(DENIED),
     }
-    if unit != UNIT {
-        return Err(DENIED);
-    }
-    let inventory: Inventory = inventory(path)?;
-    systemd(deadline, inventory, pin)
 }
 
 fn inventory<T: serde::de::DeserializeOwned>(path: &OsString) -> Result<T, Error> {

@@ -18,8 +18,9 @@ with tempfile.TemporaryDirectory() as tmp:
     cli = 'target/debug/jarvis'
     token = secrets.token_hex(32).encode()
     subprocess.run([cli, 'secret', 'init', '--store', store], check=True)
-    subprocess.run([cli, 'secret', 'provision', '--store', store, '--ref', 'probe'],
-                   input=token, check=True)
+    for ref in ('probe', 'other'):
+        subprocess.run([cli, 'secret', 'provision', '--store', store, '--ref', ref],
+                       input=token, check=True)
     key, cert = root / 'key', root / 'cert'
     subprocess.run(['openssl', 'req', '-x509', '-newkey', 'ec', '-pkeyopt',
                     'ec_paramgen_curve:prime256v1', '-nodes', '-subj', '/CN=localhost',
@@ -61,6 +62,7 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             probe('PASS')
             probe('diagnostic_denied', pin='sha256//' + base64.b64encode(bytes(32)).decode())
+            probe('diagnostic_denied', pin=plan['pin'] + ';' + plan['pin'])
             probe('diagnostic_denied', endpoint=plan['endpoint'] + '/other')
             probe('diagnostic_denied', credential_ref='other')
             assert calls == [True, True]
