@@ -209,11 +209,10 @@ fn progressive_snapshots_and_evidence_gates() {
     let submit = ["lab", "plan", contract.to_str().unwrap()];
     call("delegate", &submit, false);
     let grant = |hash: &str| {
-        let scope = ["lab", hash, "delegate-public"];
-        call("grant", &scope, true);
+        call("delegate", &["lab", "grant", hash, "delegate-public"], true);
     };
-    call("grant", &["other", &v1, "delegate-public"], false);
-    call("grant", &["lab", &v1, "network"], false);
+    call("delegate", &["other", "grant", &v1, "delegate-public"], false);
+    call("delegate", &["lab", "grant", &v1, "network"], false);
     grant(&v1);
     call("delegate", &submit, true);
     call("delegate", &submit, false);
@@ -271,7 +270,7 @@ fn progressive_snapshots_and_evidence_gates() {
         fs::write(&contract, classified.to_string()).unwrap();
         call("delegate", &submit, class == "public");
     }
-    call("ungrant", &["lab", &v1, "delegate-public"], true);
+    call("delegate", &["lab", "ungrant", &v1, "delegate-public"], true);
     assert_eq!(call("run", &["lab", &v1, "4"], true)["value"], 12);
     grant(&v1);
     call("delegate", &["lab", "run", "classified", "a"], false);

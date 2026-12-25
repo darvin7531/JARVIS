@@ -44,6 +44,11 @@ fn settle(db: &Connection, host: &str, id: &str) -> Result<()> {
 pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<Value> {
     let tx = db.transaction_with_behavior(Immediate)?;
     let host = canonical(&tx, alias)?;
+    let upgrading: bool = tx.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='delegation_grant')",
+        [],
+        |r| r.get(0),
+    )?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS delegation(
            host TEXT, id TEXT, digest TEXT, deadline INTEGER, calls INTEGER,
@@ -51,8 +56,13 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
          CREATE TABLE IF NOT EXISTS delegated_job(
            host TEXT, parent TEXT, job TEXT, input INTEGER, expected INTEGER,
            state TEXT DEFAULT 'ready', result INTEGER, PRIMARY KEY(host,parent,job));
-         CREATE TRIGGER IF NOT EXISTS retire_delegations AFTER UPDATE OF state ON bundles
+         CREATE TABLE IF NOT EXISTS delegation_grant(
+           host TEXT, digest TEXT, checks TEXT NOT NULL, PRIMARY KEY(host,digest));
+         CREATE TRIGGER IF NOT EXISTS retire_grant AFTER UPDATE OF state ON bundles
          WHEN OLD.state='active' AND NEW.state!='active' BEGIN
+           DELETE FROM delegation_grant WHERE host=OLD.host AND digest=OLD.digest;
+         END;
+         CREATE TRIGGER IF NOT EXISTS cancel_grant AFTER DELETE ON delegation_grant BEGIN
            UPDATE delegation SET cancelled=1 WHERE host=OLD.host AND digest=OLD.digest;
            UPDATE delegated_job SET state='cancelled' WHERE host=OLD.host
              AND parent IN (SELECT id FROM delegation WHERE host=OLD.host AND digest=OLD.digest)
@@ -65,7 +75,37 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
              ALTER TABLE delegation ADD COLUMN checks TEXT;",
         )?;
     }
+    if upgrading {
+        tx.execute_batch(
+            "UPDATE delegation SET cancelled=1 WHERE EXISTS (
+               SELECT 1 FROM delegated_job WHERE host=delegation.host AND parent=delegation.id
+               AND state IN ('ready','pending'));
+             UPDATE delegated_job SET state='cancelled' WHERE state IN ('ready','pending');
+             DROP TRIGGER IF EXISTS retire_delegations;",
+        )?;
+    }
     let result = match args {
+        ["grant", hash, "delegate-public"] => {
+            skills::active(&tx, &host, hash)?.source()?;
+            if tx.execute(
+                "INSERT INTO delegation_grant SELECT ?,digest,evidence FROM formula_checks WHERE digest=?",
+                params![host, hash],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
+            json!({"digest":hash,"granted":"delegate-public"})
+        }
+        ["ungrant", hash, "delegate-public"] => {
+            if tx.execute(
+                "DELETE FROM delegation_grant WHERE host=? AND digest=?",
+                params![host, hash],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
+            json!({"digest":hash,"removed":"delegate-public"})
+        }
         ["plan", path] => {
             let plan: Plan = input(Path::new(path))?;
             if plan.data_class != Classification::Public
@@ -82,8 +122,8 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             }
             skills::active(&tx, &host, &plan.digest)?.source()?;
             let checks: String = tx.query_row(
-                "SELECT evidence FROM formula_checks WHERE digest=?",
-                [&plan.digest],
+                "SELECT checks FROM delegation_grant WHERE host=? AND digest=?",
+                params![host, plan.digest],
                 |r| r.get(0),
             )?;
             tx.execute(
@@ -161,7 +201,9 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
         ["run", id, job] => {
             let claim = tx.query_row(
                 "SELECT d.digest,j.input,j.expected,d.role,d.checks FROM delegation d JOIN delegated_job j
-                 ON d.host=j.host AND d.id=j.parent WHERE d.host=? AND d.id=? AND j.job=?
+                 ON d.host=j.host AND d.id=j.parent JOIN delegation_grant g
+                 ON g.host=d.host AND g.digest=d.digest AND g.checks=d.checks
+                 WHERE d.host=? AND d.id=? AND j.job=?
                  AND (d.role='analyst-v1' OR (d.role='verifier-v1' AND d.calls=1))
                  AND j.state='ready' AND d.cancelled=0 AND d.deadline>unixepoch() AND d.charged<d.calls",
                 params![host, id, job],
@@ -202,7 +244,9 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
             if tx.execute(
                 "UPDATE delegated_job SET state=?,result=? WHERE host=? AND parent=? AND job=?
                  AND state='pending' AND EXISTS(SELECT 1 FROM delegation d JOIN bundles b
-                 ON b.host=d.host AND b.digest=d.digest WHERE d.host=? AND d.id=? AND d.cancelled=0
+                 ON b.host=d.host AND b.digest=d.digest JOIN delegation_grant g
+                 ON g.host=d.host AND g.digest=d.digest AND g.checks=d.checks
+                 WHERE d.host=? AND d.id=? AND d.cancelled=0
                  AND d.deadline>unixepoch() AND b.state='active')",
                 params![verdict, value, host, id, job, host, id],
             )? != 1
