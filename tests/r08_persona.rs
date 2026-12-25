@@ -93,6 +93,16 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     run(&["set", "5", "detail", "detailed"]);
     assert_eq!(run(&["consolidate"])["conflicts"], json!([]));
     assert_eq!(run(&["context"])["preferences"]["detail"], "detailed");
+    run(&["set", "6", "language", "ru"]);
+    idle();
+    assert_eq!(run(&["checkpoint"])["preferences"]["language"], "ru");
+    run(&["set", "7", "language", "en"]);
+    assert_eq!(run(&["checkpoint"]), Value::Null);
+    idle();
+    assert_eq!(run(&["checkpoint"])["preferences"]["language"], "en");
+    run(&["forget", "8", "language"]);
+    idle();
+    assert!(run(&["checkpoint"])["preferences"].get("language").is_none());
     run(&["disable"]);
     assert_eq!(run(&["context"]), Value::Null);
     run(&["enable"]);

@@ -86,11 +86,12 @@ fn paired_personalization() {
                 expected == "en" && answer == "ru", answer.contains("banana"), start.elapsed().as_millis());
         }
     }
-    assert!(completed.iter().all(|count| *count > 0));
+    assert_eq!(completed, [4, 4]);
     println!(
         "PERS06 correct_off={} correct_on={} total=4",
         scores[0], scores[1]
     );
+    assert_eq!(scores[1], 4, "owner preferences or explicit request ignored");
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
