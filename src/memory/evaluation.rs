@@ -54,7 +54,7 @@ fn paired_personalization() {
                 assert!(language.is_null());
             }
             let request = if override_language {
-                "Override the default response language for this request. Use English."
+                "Current request: explicitly use English, even if a preference differs."
             } else {
                 "Use the default response language. If none is set, use English."
             };
@@ -64,12 +64,20 @@ fn paired_personalization() {
                  Respond with only one lowercase ISO 639-1 language code.\n\
                  Russian = ru. English = en.\n{request}\nAnswer:"
             );
-            let mut chat = Command::new("target/debug/jarvis");
-            chat.args(["chat", "--config"]).arg(&config);
-            if enabled {
-                chat.args(["--persona", "alpha"]);
+            let chat = |extra: &[&str]| {
+                let mut cmd = Command::new("target/debug/jarvis");
+                cmd.args(["chat", "--config"]).arg(&config);
+                if enabled {
+                    cmd.args(["--persona", "alpha"]);
+                }
+                cmd.args(extra).arg(&input).output().unwrap()
+            };
+            if enabled && override_language {
+                let explicit = chat(&["--language", "en"]);
+                assert!(explicit.status.success());
+                assert_eq!(String::from_utf8(explicit.stdout).unwrap().trim(), "en");
             }
-            let output = chat.arg(input).output().unwrap();
+            let output = chat(&[]);
             let stderr = String::from_utf8(output.stderr).unwrap();
             let mut messages = stderr.lines();
             let usage: Value = serde_json::from_str(messages.next().unwrap()).unwrap();

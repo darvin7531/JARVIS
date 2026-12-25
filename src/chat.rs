@@ -124,6 +124,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     let mut seen = Vec::new();
     let mut stdin_prompt = false;
     let mut persona = None;
+    let mut language = None;
     let prompt = loop {
         let arg = args
             .next()
@@ -156,12 +157,16 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
             }
             "--model" => manual = Some(value),
             "--persona" => persona = Some(value),
+            "--language" if matches!(value.as_str(), "en" | "ru") => language = Some(value),
             "--require" => required = capability(&value).ok_or("invalid_arguments")?,
             "--data" => class = DataClass::parse(&value).ok_or("invalid_arguments")?,
             _ => return Err("invalid_arguments"),
         }
     };
     if args.next().is_some() {
+        return Err("invalid_arguments");
+    }
+    if language.is_some() && persona.is_none() {
         return Err("invalid_arguments");
     }
     if class == DataClass::Sensitive && !stdin_prompt {
@@ -274,7 +279,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     configured_inference(
         &config,
         &prompt,
-        persona.as_deref(),
+        persona.as_deref().map(|host| (host, language.as_deref())),
         selected_tier,
         manual.as_deref(),
         required,
@@ -383,7 +388,7 @@ pub fn agent_inference(
 fn configured_inference(
     config: &Config,
     prompt: &str,
-    persona: Option<&str>,
+    persona: Option<(&str, Option<&str>)>,
     selected_tier: Option<Tier>,
     manual: Option<&str>,
     required: Capability,
@@ -409,12 +414,13 @@ fn configured_inference(
         }
         return emit("pong\n");
     }
-    let style = if let Some(host) = persona {
+    let style = if let Some((host, language)) = persona {
         if !config.local_only() {
             return Err("data_not_allowed");
         }
         let budget = config.budget.as_ref().ok_or("invalid_config")?;
-        crate::memory::persona::style(&budget.workspace, host).map_err(|_| "agent_memory")?
+        crate::memory::persona::style(&budget.workspace, host, language)
+            .map_err(|_| "agent_memory")?
     } else {
         None
     };

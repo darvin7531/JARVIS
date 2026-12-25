@@ -137,9 +137,13 @@ pub(super) fn context(db: &Connection, host: &str) -> Result<Value> {
         "untrusted":true,"priority":"below_current_request"}))
 }
 
-pub(crate) fn style(root: &Path, alias: &str) -> Result<Option<String>> {
+pub(crate) fn style(root: &Path, alias: &str, language: Option<&str>) -> Result<Option<String>> {
     let db = open(root, false)?;
-    let view = context(&db, &canonical(&db, alias)?)?;
+    let host = canonical(&db, alias)?;
+    let view = match language {
+        Some(code) => manage(&db, &host, &["context", "language", code])?,
+        None => context(&db, &host)?,
+    };
     let defaults = &view["preferences"];
     let mut style = String::new();
     if let Some(code) = defaults["language"].as_str() {
