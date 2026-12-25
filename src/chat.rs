@@ -246,18 +246,6 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     } else {
         prompt
     };
-    let mut prompt = prompt;
-    if let Some(host) = persona {
-        if !config.local_only() {
-            return Err("data_not_allowed");
-        }
-        let tier = selected_tier.get_or_insert_with(|| jarvis::inference::classify(&prompt));
-        if *tier != Tier::T0 {
-            let budget = config.budget.as_ref().ok_or("invalid_config")?;
-            crate::memory::persona::apply(&budget.workspace, &host, &mut prompt)
-                .map_err(|_| "agent_memory")?;
-        }
-    }
     // This transport accepts text prompts only; profile labels cannot add modalities.
     if required != Capability::Text {
         return Err("capability_unavailable");
@@ -286,6 +274,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     configured_inference(
         &config,
         &prompt,
+        persona.as_deref(),
         selected_tier,
         manual.as_deref(),
         required,
@@ -369,6 +358,7 @@ pub fn agent_inference(
     configured_inference(
         config,
         prompt,
+        None,
         Some(tier),
         None,
         Capability::Text,
@@ -393,6 +383,7 @@ pub fn agent_inference(
 fn configured_inference(
     config: &Config,
     prompt: &str,
+    persona: Option<&str>,
     selected_tier: Option<Tier>,
     manual: Option<&str>,
     required: Capability,
@@ -418,6 +409,15 @@ fn configured_inference(
         }
         return emit("pong\n");
     }
+    let style = if let Some(host) = persona {
+        if !config.local_only() {
+            return Err("data_not_allowed");
+        }
+        let budget = config.budget.as_ref().ok_or("invalid_config")?;
+        crate::memory::persona::style(&budget.workspace, host).map_err(|_| "agent_memory")?
+    } else {
+        None
+    };
     let mut caps = Vec::new();
     let mut classes = Vec::new();
     let mut tiers = Vec::new();
@@ -581,6 +581,7 @@ fn configured_inference(
                 &proposal_schema
             }
         }),
+        style.as_deref(),
     );
     {
         let (store, id) = &mut reservation;
