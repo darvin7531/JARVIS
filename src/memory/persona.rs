@@ -144,7 +144,7 @@ pub(crate) fn apply(root: &Path, alias: &str, prompt: &mut String) -> Result<()>
     let mut style = String::new();
     if let Some(code) = defaults["language"].as_str() {
         let name = if code == "ru" { "Russian" } else { "English" };
-        style.push_str(&format!("Saved language: {name} ({code}).\n"));
+        style.push_str(&format!("Default response language: {name}. Language code: {code}\n"));
     }
     for key in ["detail", "tone"] {
         if let Some(value) = defaults[key].as_str() {
@@ -152,7 +152,7 @@ pub(crate) fn apply(root: &Path, alias: &str, prompt: &mut String) -> Result<()>
         }
     }
     if !style.is_empty() {
-        style.push_str("These are defaults only. Follow the current request first.\n");
+        style.push_str("The user request takes priority over defaults.\n\n");
         prompt.insert_str(0, &style);
     }
     Ok(())

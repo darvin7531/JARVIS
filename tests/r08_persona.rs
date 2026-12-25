@@ -36,6 +36,21 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     call("init", &[], true);
     call("alias", &["alpha", "one"], true);
     call("alias", &["beta", "two"], true);
+    let remote = root.join("remote.json");
+    let model = json!({"name":"remote","tier":"t1","capabilities":["text"],
+        "allowed_data":["public"],"trusted_no_truncation":true,"port":1});
+    let mut local = model.clone();
+    local["name"] = json!("local");
+    local["trusted_local"] = json!(true);
+    std::fs::write(&remote, json!({"models":[local,model]}).to_string()).unwrap();
+    let denied = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["chat", "--config"])
+        .arg(&remote)
+        .args(["--persona", "one", "hello"])
+        .output()
+        .unwrap();
+    assert!(!denied.status.success());
+    assert_eq!(denied.stderr, b"{\"error\":\"data_not_allowed\"}\n");
     let run = |args: &[&str]| call("persona", &[&["one"][..], args].concat(), true);
     assert_eq!(run(&["show"])["enabled"], false);
     call("persona", &["one", "set", "0", "detail", "brief"], false);
