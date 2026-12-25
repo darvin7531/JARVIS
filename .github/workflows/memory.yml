@@ -46,5 +46,7 @@ jobs:
           mv "$RUNNER_TEMP/wrong.json" "$RUNNER_TEMP/inventory.json"
           reject diagnostic_denied "$unit" 00000000000000000000000000000000 5000
           test "$before" = "$(systemctl show "$unit" -p MainPID -p InvocationID -p ActiveState)"
+      - name: Verify pinned HTTPS reads and credential confinement
+        run: python3 tests/fixtures/pinned_health.py
       - if: always()
         run: cargo fmt --all -- --check
