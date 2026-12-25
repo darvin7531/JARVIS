@@ -1,5 +1,6 @@
-//! Owner-only, disposable local systemd probe. No model or remote transport.
+//! Owner-only disposable probes. No model access or external targets.
 use crate::{open_config, verification, Error};
+use jarvis::secret_store::{CredentialRef, SecretStore};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -17,7 +18,12 @@ struct Inventory {
     invocation: String,
 }
 
-fn query(deadline: Instant, program: &str, args: &[&str]) -> Result<String, Error> {
+fn query(
+    deadline: Instant,
+    program: &str,
+    args: &[&str],
+    header: Option<&[u8]>,
+) -> Result<String, Error> {
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
@@ -31,11 +37,17 @@ fn query(deadline: Instant, program: &str, args: &[&str]) -> Result<String, Erro
         .args(args)
         .env_clear()
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(header.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| DENIED)?;
+    if let Some(line) = header {
+        if child.stdin.take().ok_or(DENIED)?.write_all(line).is_err() {
+            let _ = child.wait();
+            return Err(DENIED);
+        }
+    }
     let mut bytes = Vec::new();
     let read = child
         .stdout
@@ -57,7 +69,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
     let [path, unit, pin, timeout] = args.as_slice() else {
         return Err(Error::InvalidArguments);
     };
-    if option_env!("JARVIS_R08_CI") != Some("fixture") || unit != UNIT {
+    if option_env!("JARVIS_R08_CI") != Some("fixture") {
         return Err(DENIED);
     }
     let millis: u64 = timeout
@@ -69,6 +81,17 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
         return Err(TIMEOUT);
     }
     let deadline = Instant::now() + Duration::from_millis(millis);
+    if path == "https" {
+        return health(deadline, &inventory(unit)?, pin);
+    }
+    if unit != UNIT {
+        return Err(DENIED);
+    }
+    let inventory: Inventory = inventory(path)?;
+    systemd(deadline, inventory, pin)
+}
+
+fn inventory<T: serde::de::DeserializeOwned>(path: &OsString) -> Result<T, Error> {
     let file = open_config(path).map_err(|_| DENIED)?;
     let mut bytes = Vec::new();
     file.take(1025)
@@ -77,7 +100,70 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
     if bytes.len() > 1024 {
         return Err(DENIED);
     }
-    let inventory: Inventory = serde_json::from_slice(&bytes).map_err(|_| DENIED)?;
+    serde_json::from_slice(&bytes).map_err(|_| DENIED)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Health {
+    endpoint: String,
+    pin: String,
+    credential_ref: String,
+}
+
+fn health(deadline: Instant, target: &Health, store: &OsString) -> Result<(), Error> {
+    const URL: &str = "https://127.0.0.1:18443/health";
+    let digest = target.pin.strip_prefix("sha256//").ok_or(DENIED)?;
+    if target.endpoint != URL
+        || target.credential_ref != "probe"
+        || digest.len() != 44
+        || !digest.ends_with('=')
+        || !digest
+            .bytes()
+            .take(43)
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+    {
+        return Err(DENIED);
+    }
+    let name = CredentialRef::parse(&target.credential_ref).map_err(|_| DENIED)?;
+    let token = SecretStore::open(store.as_ref())
+        .and_then(|store| store.read(&name))
+        .map_err(|_| DENIED)?;
+    if token.expose().len() != 64 || !token.expose().iter().all(u8::is_ascii_hexdigit) {
+        return Err(DENIED);
+    }
+    let header = [b"Authorization: Bearer ".as_slice(), token.expose(), b"\n"].concat();
+    // The disposable peer has a self-signed certificate. curl checks its SPKI before HTTP.
+    let read = || {
+        query(
+            deadline,
+            "/usr/bin/curl",
+            &[
+                "--disable",
+                "--silent",
+                "--insecure",
+                "--pinnedpubkey",
+                &target.pin,
+                "--header",
+                "@-",
+                "--write-out",
+                "\n%{http_code}",
+                URL,
+            ],
+            Some(&header),
+        )
+    };
+    let first = read()?;
+    let second = read()?;
+    let verdict = verification::readback(&first, Some(&second), || first == "ready\n200");
+    if verdict != verification::Verdict::Pass {
+        return Err(Error::Chat("diagnostic_unverified"));
+    }
+    let report = serde_json::json!({"verdict":verdict});
+    writeln!(std::io::stdout().lock(), "{report}").map_err(|_| Error::OutputFailed)
+}
+
+fn systemd(deadline: Instant, inventory: Inventory, pin: &OsString) -> Result<(), Error> {
     let id = inventory.invocation;
     if inventory.unit != UNIT
         || pin.to_str() != Some(id.as_str())
@@ -91,6 +177,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
             deadline,
             "/usr/bin/systemctl",
             &["show", UNIT, "-p", "InvocationID,ActiveState,MainPID"],
+            None,
         )
     };
     let before = snapshot()?;
@@ -114,6 +201,7 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
             &format!("_SYSTEMD_INVOCATION_ID={id}"),
             "MESSAGE=jarvis-r08-ready",
         ],
+        None,
     )?;
     let after = snapshot()?;
     let verdict = verification::readback(&before, Some(&after), || journal == "jarvis-r08-ready\n");
