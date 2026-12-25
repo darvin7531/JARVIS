@@ -66,7 +66,7 @@ fn query(
 }
 
 pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
-    let [_, _, _, timeout] = args.as_slice() else {
+    let [mode, path, store, timeout] = args.as_slice() else {
         return Err(Error::InvalidArguments);
     };
     if option_env!("JARVIS_R08_CI") != Some("fixture") {
@@ -81,11 +81,16 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
         return Err(TIMEOUT);
     }
     let deadline = Instant::now() + Duration::from_millis(millis);
-    match args.as_slice() {
-        [path, unit, pin, _] if unit == UNIT => systemd(deadline, inventory(path)?, pin),
-        [mode, path, store, _] if mode == "https" => health(deadline, &inventory(path)?, store),
-        _ => Err(DENIED),
+    if path == UNIT {
+        return systemd(deadline, inventory(mode)?, store);
     }
+    let api = match mode.to_str() {
+        Some("https") => Api::Health,
+        Some("docker") => Api::Docker,
+        Some("pve") => Api::Pve,
+        _ => return Err(DENIED),
+    };
+    health(deadline, api, &inventory(path)?, store)
 }
 
 fn inventory<T: serde::de::DeserializeOwned>(path: &OsString) -> Result<T, Error> {
@@ -108,11 +113,73 @@ struct Health {
     credential_ref: String,
 }
 
-fn health(deadline: Instant, target: &Health, store: &OsString) -> Result<(), Error> {
-    const URL: &str = "https://127.0.0.1:18443/health";
+enum Api {
+    Health,
+    Docker,
+    Pve,
+}
+
+const CONTAINER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+impl Api {
+    fn ready(&self, response: &str) -> bool {
+        let Some(body) = response.strip_suffix("\n200") else {
+            return false;
+        };
+        match self {
+            Self::Health => body == "ready",
+            Self::Docker => serde_json::from_str::<Docker>(body).is_ok_and(|d| {
+                d.id == CONTAINER && d.state.running && d.state.status == "running"
+            }),
+            Self::Pve => serde_json::from_str::<Pve>(body)
+                .is_ok_and(|p| p.data.vmid == 901 && p.data.status == "running"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Docker {
+    id: String,
+    state: DockerState,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct DockerState {
+    running: bool,
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct Pve {
+    data: Guest,
+}
+
+#[derive(Deserialize)]
+struct Guest {
+    vmid: u32,
+    status: String,
+}
+
+fn health(deadline: Instant, api: Api, target: &Health, store: &OsString) -> Result<(), Error> {
+    let bearer = "Authorization: Bearer ";
+    let (path, reference, prefix) = match api {
+        Api::Health => ("/health".to_owned(), "probe", bearer),
+        Api::Docker => (
+            format!("/v1.45/containers/{CONTAINER}/json"),
+            "docker",
+            bearer,
+        ),
+        Api::Pve => (
+            "/api2/json/nodes/lab/lxc/901/status/current".to_owned(),
+            "pve",
+            "Authorization: PVEAPIToken=probe@pve!read=",
+        ),
+    };
     let digest = target.pin.strip_prefix("sha256//").ok_or(DENIED)?;
-    if target.endpoint != URL
-        || target.credential_ref != "probe"
+    if target.endpoint != format!("https://127.0.0.1:18443{path}")
+        || target.credential_ref != reference
         || digest.len() != 44
         || !digest.ends_with('=')
         || !digest
@@ -129,7 +196,7 @@ fn health(deadline: Instant, target: &Health, store: &OsString) -> Result<(), Er
     if token.expose().len() != 64 || !token.expose().iter().all(u8::is_ascii_hexdigit) {
         return Err(DENIED);
     }
-    let header = [b"Authorization: Bearer ".as_slice(), token.expose(), b"\n"].concat();
+    let header = [prefix.as_bytes(), token.expose(), b"\n"].concat();
     // The disposable peer has a self-signed certificate. curl checks its SPKI before HTTP.
     let read = || {
         query(
@@ -145,14 +212,16 @@ fn health(deadline: Instant, target: &Health, store: &OsString) -> Result<(), Er
                 "@-",
                 "--write-out",
                 "\n%{http_code}",
-                URL,
+                &target.endpoint,
             ],
             Some(&header),
         )
     };
     let first = read()?;
     let second = read()?;
-    let verdict = verification::readback(&first, Some(&second), || first == "ready\n200");
+    let state = |body: &str| if api.ready(body) { "ready" } else { "invalid" };
+    let observed = state(&first);
+    let verdict = verification::readback(observed, Some(state(&second)), || observed == "ready");
     if verdict != verification::Verdict::Pass {
         return Err(Error::Chat("diagnostic_unverified"));
     }

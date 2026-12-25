@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     (good, good, 'PASS'), (wrong, wrong, 'diagnostic_unverified'),
                     (good, changed, 'diagnostic_unverified'),
                 ]:
+                    if mode == 'pve' and verdict == 'PASS':
+                        second = dict(data=good['data'] | dict(uptime=8))
                     replies[:] = [json.dumps(item).encode() for item in (first, second)]
                     probe(verdict, mode)
                     assert not replies
