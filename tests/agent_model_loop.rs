@@ -920,6 +920,69 @@ fn respond(mut stream: std::net::TcpStream, decision: Value) {
 }
 
 #[test]
+fn context_window_reserves_output_before_dispatch_and_checks_usage() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("jarvis-window-{}", std::process::id()));
+    drop(jarvis::storage::SqliteStore::create(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = root.join("model.json");
+    let mut settings = serde_json::json!({
+        "models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],
+            "port":listener.local_addr().unwrap().port(),"trusted_no_truncation":true,"trusted_local":true,
+            "context":{"window_tokens":256,"template_tokens":32}}],
+        "limits":{"max_tokens":64,"timeout_seconds":3},
+        "budget":{"workspace":root,"max_input_tokens":512,"limit_tokens":256}
+    });
+    let run = |settings: &serde_json::Value, text: &str| {
+        fs::write(&config, settings.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["chat", "--config"])
+            .arg(&config)
+            .arg(text)
+            .output()
+            .unwrap()
+    };
+    let prompt = "a".repeat(160);
+    let denied = b"{\"error\":\"budget_exceeded\"}\n";
+    assert_eq!(run(&settings, &"a".repeat(161)).stderr, denied);
+    settings["default_language"] = "ru".into();
+    assert_eq!(run(&settings, &prompt).stderr, denied);
+    assert!(listener.accept().is_err());
+    let tokens = || {
+        db.query_row(
+            "SELECT coalesce(sum(tokens),0) FROM inference_budget",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(tokens(), 0);
+    settings.as_object_mut().unwrap().remove("default_language");
+    let server = std::thread::spawn(move || {
+        let (mut socket, body) = receive(&listener, 0);
+        assert_eq!(body["options"]["num_ctx"], 256);
+        assert_eq!(body["options"]["num_predict"], 64);
+        assert_eq!(body["prompt"], "a".repeat(160));
+        let reply = r#"{"response":"unsafe","done":true,"done_reason":"stop","prompt_eval_count":193,"eval_count":1}"#;
+        writeln!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}").unwrap();
+    });
+    let over = run(&settings, &prompt);
+    assert!(over
+        .stderr
+        .starts_with(b"{\"input_tokens\":193,\"output_tokens\":1}"));
+    assert!(!over.status.success());
+    assert!(over.stderr.ends_with(denied));
+    assert!(over.stdout.is_empty());
+    server.join().unwrap();
+    assert_eq!(tokens(), 194);
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn persona_follows_owner_across_model_switches_but_not_remote_routes() {
     let root = std::env::temp_dir().join(format!("jarvis-switch-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
