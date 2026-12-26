@@ -2018,30 +2018,35 @@ fn observe_inner(
         serde_json::to_string(&untrusted_view(&value, owner.data_class)).map_err(|_| "agent_input")?
     );
     let class = owner.data_class.into();
+    let reserve_decision = |previous_step| {
+        let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+        if !store
+            .reserve_mock_decision(
+                &owner.task,
+                owner.revision,
+                previous_step,
+                cancelled,
+                expires,
+                claim,
+            )
+            .map_err(|error| match error {
+                jarvis::storage::StorageError::Cancelled => "cancelled",
+                jarvis::storage::StorageError::Expired => "agent_expired",
+                _ => "agent_storage",
+            })?
+        {
+            return Err("agent_steps");
+        }
+        Ok(())
+    };
+    let mut claim_step = 0;
     let output = if owner.mode == Mode::ModelObserve {
         let mut observations = vec![value.clone()];
         let mut completed = vec![serde_json::json!({"request":proposed,"observation":value})];
         let mut read_index = usize::from(proposed.tool == "read");
         let mut result = None;
         for index in 1..owner.max_steps {
-            let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-            if !store
-                .reserve_mock_decision(
-                    &owner.task,
-                    owner.revision,
-                    index,
-                    cancelled,
-                    expires,
-                    claim,
-                )
-                .map_err(|error| match error {
-                    jarvis::storage::StorageError::Cancelled => "cancelled",
-                    jarvis::storage::StorageError::Expired => "agent_expired",
-                    _ => "agent_storage",
-                })?
-            {
-                return Err("agent_steps");
-            }
+            reserve_decision(index)?;
             match model_decision(&observations, &completed)? {
                 MockResult::Tool { .. } if index + 1 == owner.max_steps => {
                     return Err("agent_steps")
@@ -2071,6 +2076,7 @@ fn observe_inner(
                     observations.push(value.clone());
                 }
                 MockResult::Claim { value } => {
+                    claim_step = index + 1;
                     result = Some(serde_json::json!({"kind":"claim","value":value}).to_string());
                     break;
                 }
@@ -2096,24 +2102,7 @@ fn observe_inner(
         let mut read_index = 0;
         let mut result = None;
         for index in 1..script.ok_or("agent_input")?.len() {
-            let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
-            if !store
-                .reserve_mock_decision(
-                    &owner.task,
-                    owner.revision,
-                    index as u32,
-                    cancelled,
-                    expires,
-                    claim,
-                )
-                .map_err(|error| match error {
-                    jarvis::storage::StorageError::Cancelled => "cancelled",
-                    jarvis::storage::StorageError::Expired => "agent_expired",
-                    _ => "agent_storage",
-                })?
-            {
-                return Err("agent_steps");
-            }
+            reserve_decision(index as u32)?;
             #[cfg(test)]
             OBSERVE_SECOND_DECISION.with(|hook| {
                 if let Some(hook) = hook.borrow_mut().take() {
@@ -2179,8 +2168,12 @@ fn observe_inner(
         kind: String,
         value: String,
     }
-    let observation: Claim = serde_json::from_str(&output).map_err(|_| "agent_inference")?;
-    if observation.kind != "claim" || observation.value != value {
+    let mut observation: Claim = serde_json::from_str(&output).map_err(|_| "agent_inference")?;
+    let can_rework = model
+        && owner.review_expected.is_some()
+        && owner.max_failures > 1
+        && claim_step < owner.max_steps;
+    if observation.kind != "claim" || (observation.value != value && !can_rework) {
         return Err("agent_verify");
     }
     if cancelled.load(Ordering::Relaxed) {
@@ -2194,56 +2187,118 @@ fn observe_inner(
     } else {
         None
     };
-    use crate::verification::Verdict;
-    let verdict = if owner.read_tool.is_some() {
-        if runner_digest.is_some() {
+    use crate::verification::{self, Evidence, Phase, Verdict};
+    let supported = jarvis::tool_policy::supports_independent_verification("read");
+    let independent = if owner.read_tool.is_none() && supported {
+        read(&owner.read_approval, &request)?
+    } else {
+        None
+    };
+    let evidence = Evidence::capture(
+        owner.data_class,
+        independent.as_deref(),
+        runner_digest.as_deref(),
+    )?;
+    let binding = owner_binding(owner)?;
+    let record = |verdict: Verdict, checks: &[verification::Check]| {
+        verdict.record(
+            owner.revision,
+            binding,
+            owner.read_tool.is_some(),
+            checks,
+            evidence.as_ref(),
+        )
+    };
+    let ask = |prompt: &str| {
+        crate::chat::agent_inference(
+            config?,
+            Reply::Claim,
+            prompt,
+            &owner.context,
+            class,
+            cancelled,
+            expires,
+            (&owner.task, owner.revision),
+            &owner.store,
+            claim,
+        )
+        .ok()
+    };
+    let mut checks = Vec::new();
+    let mut reason = None;
+    let verdict = loop {
+        let state = if owner.read_tool.is_some() {
+            if runner_digest.is_some() {
+                Verdict::Pass
+            } else {
+                Verdict::Inconclusive
+            }
+        } else if !supported {
+            Verdict::Blocked
+        } else {
+            verification::readback(&value, independent.as_deref(), || {
+                jarvis::tool_policy::verify_isolated_evidence(
+                    &owner.resource,
+                    owner.data_class,
+                    &value,
+                )
+            })
+        };
+        if state != Verdict::Pass {
+            checks.push(state.at(Phase::V0));
+            break state;
+        }
+        let v0 = if observation.value == value {
             Verdict::Pass
         } else {
-            Verdict::Inconclusive
-        }
-    } else if !jarvis::tool_policy::supports_independent_verification("read") {
-        Verdict::Blocked
-    } else {
-        let independent = read(&owner.read_approval, &request)?;
-        crate::verification::readback(&value, independent.as_deref(), || {
-            jarvis::tool_policy::verify_isolated_evidence(&owner.resource, owner.data_class, &value)
-        })
-    };
-    let mut level = "V0";
-    let verdict = match (&owner.review_expected, verdict) {
-        (Some(expected), Verdict::Pass) => {
-            level = "V1";
-            crate::verification::review(
+            Verdict::Rework
+        };
+        checks.push(v0.at(Phase::V0));
+        let Some(expected) = &owner.review_expected else {
+            break v0;
+        };
+        if v0 == Verdict::Pass {
+            let v1 = verification::review(
                 &owner.context,
                 &owner.resource,
                 expected,
-                &value,
-                |prompt| {
-                    crate::chat::agent_inference(
-                        config?,
-                        Reply::Claim,
-                        prompt,
-                        &owner.context,
-                        jarvis::inference::DataClass::Public,
-                        cancelled,
-                        expires,
-                        (&owner.task, owner.revision),
-                        &owner.store,
-                        claim,
-                    )
-                    .ok()
-                },
-            )
+                independent.as_deref().ok_or("agent_verify")?,
+                reason.as_deref(),
+                ask,
+            );
+            checks.push(v1.at(Phase::V1));
+            if v1 != Verdict::Rework {
+                break v1;
+            }
         }
-        _ => verdict,
+        // Only a report can be repaired, once. Never rerun a tool or change the evidence.
+        if !can_rework || reason.is_some() || expected != &value {
+            break Verdict::Rework;
+        }
+        reserve_decision(claim_step)?;
+        let event = serde_json::json!({
+            "type":"checkpoint","status":"rework_requested",
+            "verification":record(Verdict::Rework, &checks)
+        });
+        SqliteStore::open(&owner.store)
+            .and_then(|mut store| {
+                store.append_event_at_revision(&owner.task, owner.revision, &event.to_string())
+            })
+            .map_err(|_| "agent_storage")?;
+        match verification::correct(&owner.context, &value, ask) {
+            Ok(report) => {
+                observation.value = report.observed;
+                reason = Some(report.reason);
+                checks.push(Verdict::Pass.at(Phase::Rework));
+            }
+            Err(verdict) => {
+                checks.push(verdict.at(Phase::Rework));
+                break verdict;
+            }
+        }
     };
     let verified = verdict == Verdict::Pass;
-    let verification = verdict.record(
-        level,
-        owner.revision,
-        owner_binding(owner)?,
-        owner.read_tool.is_some(),
-    );
+    let verification = record(verdict, &checks);
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {

@@ -1,4 +1,5 @@
 use super::*;
+use formula::manifest;
 use jarvis::tool_policy::{discover_tools, DataClass, Scope, TaskContract};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -12,6 +13,12 @@ pub(super) struct Bundle {
     #[serde(rename = "SKILL.md")]
     document: String,
     pub(super) plugin: String,
+    #[serde(
+        default,
+        deserialize_with = "manifest::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) manifest: Option<manifest::Manifest>,
     #[serde(default)]
     references: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -35,7 +42,11 @@ pub(super) fn read_contract(host: &str) -> TaskContract {
 
 impl Bundle {
     pub(super) fn source(&self) -> Result<&str> {
-        if self.plugin != "formula-v1" || !self.references.is_empty() || self.learning.is_some() {
+        if self.plugin != "formula-v1"
+            || !self.references.is_empty()
+            || !self.materials.is_empty()
+            || self.learning.is_some()
+        {
             return Err(DENIED);
         }
         self.document
@@ -46,6 +57,14 @@ impl Bundle {
 
     fn name(&self) -> Result<&str> {
         Ok(self.metadata()?.0)
+    }
+
+    fn validate(&self, host: &str) -> Result<&str> {
+        let name = self.name()?;
+        if let Some(manifest) = &self.manifest {
+            manifest.validate(host, name, self.source()?)?;
+        }
+        Ok(name)
     }
 
     pub(super) fn metadata(&self) -> Result<(&str, &str)> {
@@ -112,9 +131,11 @@ impl Bundle {
 }
 
 fn stage(db: &Connection, host: &str, b: Bundle, parent: Option<i64>) -> Result<Value> {
-    let name = b.name()?;
+    let name = b.validate(host)?;
+    manifest::check_id(db, host, name, b.manifest.as_ref())?;
     if b.plugin == "formula-v1" {
         formula::run(b.source()?, 0)?;
+        manifest::init(db)?;
     }
     let content = serde_json::to_string(&b).map_err(|_| DENIED)?;
     let hash = digest(format!("{host}:{parent:?}:{content}"));
@@ -126,12 +147,35 @@ fn stage(db: &Connection, host: &str, b: Bundle, parent: Option<i64>) -> Result<
 }
 
 pub(super) fn load(db: &Connection, host: &str, hash: &str) -> Result<(Bundle, String)> {
-    let (content,state,parent):(String,String,Option<i64>)=db.query_row("SELECT content,state,parent FROM bundles WHERE host=? AND digest=? AND (parent IS NULL OR EXISTS (SELECT 1 FROM entries WHERE entries.id=bundles.parent AND entries.host=bundles.host AND body IS NOT NULL AND expires>unixepoch()))",[host,hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let (name, content, state, parent): (String, String, String, Option<i64>) = db.query_row(
+        "SELECT name,content,state,parent FROM bundles WHERE host=? AND digest=?
+         AND (parent IS NULL OR EXISTS (SELECT 1 FROM entries WHERE entries.id=bundles.parent
+         AND entries.host=bundles.host AND body IS NOT NULL AND expires>unixepoch()))",
+        [host, hash],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
     if digest(format!("{host}:{parent:?}:{content}")) != hash {
         return Err(DENIED);
     }
     let b: Bundle = serde_json::from_str(&content).map_err(|_| DENIED)?;
-    b.name()?;
+    if b.validate(host)? != name {
+        return Err(DENIED);
+    }
+    if b.plugin == "formula-v1" && matches!(state.as_str(), "tested" | "approved" | "active") {
+        if b.manifest.is_none() {
+            // Legacy approvals have no saved vectors, but still require their test receipt.
+            if !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM formula_checks WHERE digest=?
+                 AND length(evidence)=64 AND evidence NOT GLOB '*[^a-f0-9]*')",
+                [hash],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(DENIED);
+            }
+        } else if state == "active" {
+            manifest::authorize(db, hash)?;
+        }
+    }
     if let Some(p) = &b.learning {
         let (ids, hash) = evidence(db, host, Some(p.episodes))?;
         if ids != p.episodes || hash != p.evidence_sha256 {
@@ -161,8 +205,12 @@ fn bounded(value: Value) -> Result<Value> {
 
 pub(super) fn instructions(db: &Connection, host: &str, hash: &str) -> Result<Value> {
     let b = active(db, host, hash)?;
-    bounded(json!({"untrusted":true,"digest":hash,"SKILL.md":b.document,
-        "references":b.materials.keys().collect::<Vec<_>>()}))
+    let mut view = json!({"untrusted":true,"digest":hash,"SKILL.md":b.document,
+        "references":b.materials.keys().collect::<Vec<_>>()});
+    if let Some(manifest) = b.manifest {
+        view["manifest"] = json!(manifest);
+    }
+    bounded(view)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -234,6 +282,7 @@ fn learn(db: &Connection, host: &str) -> Result<Value> {
     let bundle = Bundle {
         document: format!("---\nname: verify-host\ndescription: Check public state of {host}.\n---\nRead mock/{host} twice with separate approvals. Stop on mismatch. Never write."),
         plugin: "read".into(),
+        manifest: None,
         references: episodes.iter().map(|id| format!("episode:{id}")).collect(),
         materials: BTreeMap::new(),
         learning: Some(LearningProposal {
@@ -262,7 +311,7 @@ fn dream(db: &Connection, host: &str) -> Result<Value> {
         stage(db,host,Bundle{
             document:format!("---\nname: verify-host\ndescription: Verify current public state of {host} with a fresh read.\n---\nRead mock/{host} and verify against a second approved read. Stop on mismatch. No writes."),
             plugin:"read".into(),references:vec![format!("episode:{id}")],
-            materials:BTreeMap::new(),learning:None,
+            materials:BTreeMap::new(),learning:None,manifest:None,
         },Some(id))?
     } else {
         Value::Null
@@ -324,6 +373,7 @@ fn snapshot(dir: &Path, plugin: &str) -> Result<Bundle> {
     let bundle = Bundle {
         document,
         plugin: plugin.into(),
+        manifest: None,
         references: materials.keys().cloned().collect(),
         materials,
         learning: None,
@@ -336,12 +386,24 @@ fn snapshot(dir: &Path, plugin: &str) -> Result<Bundle> {
 
 pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -> Result<Value> {
     match (action, args) {
+        ("grant", [hash, "run-public", proof]) => {
+            let (bundle, state) = load(db, host, hash)?;
+            if bundle.manifest.is_none() || state != "approved" {
+                return Err(DENIED);
+            }
+            manifest::grant(db, hash, proof)
+        }
+        ("ungrant", [hash, "run-public"]) => manifest::ungrant(db, host, hash),
+        ("manifest", [hash]) => {
+            let (bundle, state) = load(db, host, hash)?;
+            manifest::inspect(db, hash, &state, bundle.manifest.as_ref().ok_or(DENIED)?)
+        }
         ("test", [hash, tests]) => {
             let (bundle, state) = load(db, host, hash)?;
             if !matches!(state.as_str(), "draft" | "quarantined") {
                 return Err(DENIED);
             }
-            formula::verify(db, hash, bundle.source()?, tests)
+            formula::verify(db, hash, &bundle, tests)
         }
         ("dream", []) => dream(db, host),
         ("learn", []) => learn(db, host),
@@ -414,9 +476,19 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
                     bundle.test(db, host)?;
                     "tested"
                 }
-                ("approve", "tested") => "approved",
+                ("approve", "tested") => {
+                    if bundle.manifest.is_some() {
+                        manifest::approve(db, hash)?;
+                    }
+                    "approved"
+                }
                 ("activate", "approved") => {
                     bundle.test(db, host)?;
+                    if bundle.manifest.is_some() {
+                        manifest::authorize(db, hash)?;
+                        // The worker sandbox may no longer be available after an upgrade.
+                        formula::run(bundle.source()?, 0)?;
+                    }
                     if let Some(p) = &bundle.learning {
                         let current: Option<String> = db
                             .query_row(
@@ -434,7 +506,13 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
                 }
                 _ => return Err(DENIED),
             };
-            db.execute("UPDATE bundles SET state=? WHERE digest=?", [next, hash])?;
+            if db.execute(
+                "UPDATE bundles SET state=? WHERE host=? AND digest=? AND state=?",
+                [next, host, hash, &state],
+            )? != 1
+            {
+                return Err(DENIED);
+            }
             Ok(json!({"state":next,"digest":hash}))
         }
         _ => Err(Error::InvalidArguments),

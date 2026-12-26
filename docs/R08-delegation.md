@@ -1,0 +1,15 @@
+# R08.D — stopping a delegated calculation
+
+For [a public `formula-v1` plan](R08.md#delegated-public-calculations), run `jarvis memory delegate STORE HOST cancel batch a` to stop one job or omit `a` to cancel the whole plan. `ungrant DIGEST delegate-public` also cancels all unfinished work under the grant. It does not disable direct owner calls. Check `show batch` for the durable state and charges.
+
+Cancellation commits the decision in SQLite. It is not a synchronous acknowledgement from the worker. The process running `delegate … run` checks the paid claim, plan deadline, pinned digest, owner checks, active bundle and grant before spawning, before sending input and between waits (2 ms sleep). It sends SIGKILL to its own child and waits for exit on denial, expiry or monitor error. A short calculation can finish between polls. The result transaction checks authorization again before accepting any value or verdict. Already accepted results stand; a spent call is never refunded.
+
+- Job or plan cancellation, grant withdrawal and version retirement leave affected jobs `cancelled`. Restoring a version or reissuing a grant cannot revive them.
+- The Unix deadline blocks unfinished jobs (`BLOCKED`) even if calls remain. The separate two-second monotonic worker watchdog starts before spawn. A worker fault or watchdog timeout while still authorized causes quarantine; cancellation, plan expiry and lost access to the store do not.
+- If a monitor read cannot obtain a lock within the 25 ms SQLite busy timeout, execution stops. If the coordinator dies, Linux sends SIGKILL to the worker. A surviving `pending` claim stays charged: inspect and cancel it, never replay. Scheduling, filesystem I/O, process startup and SQLite commits are not hard real-time operations. Keep the workspace private and current; an external rollback of the database is outside this fence.
+
+## Worker boundary
+
+Core launches its own executable on Linux x86-64 with an empty environment, `/` as working directory, private input/output pipes and null stderr. Other descriptors close at exec (`close_range` with `CLOSE_RANGE_CLOEXEC` is required). Before interpreting the bounded input, the worker lowers CPU time to at most two seconds, address space to at most 64 MiB and the core file limit to zero. Seccomp allows only exit and eight-byte writes to stdout. No reads, socket calls, process creation or new mappings are allowed during evaluation. Core accepts exactly one signed 64-bit result after successful exit.
+
+`tests/r08_delegation.rs` uses Linux ptrace on its own descendants to stop the actual worker at the result write. It checks termination before the watchdog, storage before `show`, replay denial, descriptor inheritance and limits. The isolation unit tests probe forbidden syscalls. This is a fixed, stateless integer interpreter under the caller’s UID. Per-process limits do not bound aggregate workspace resources or isolate hostile same-UID processes. No general generated-code, plugin, shell or model execution is authorized by this profile.

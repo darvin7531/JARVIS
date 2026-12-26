@@ -2,7 +2,13 @@
 use super::*;
 
 mod isolation;
+pub(super) mod manifest;
+pub(super) use isolation::run_cancellable;
 pub(crate) use isolation::worker;
+
+const MAX_BYTES: usize = 1024;
+const MAX_INSTRUCTIONS: usize = 64;
+const STACK: usize = 16;
 
 pub(super) fn run(source: &str, x: i64) -> Result<i64> {
     isolation::run(source, x).map_err(|error| match error {
@@ -23,13 +29,13 @@ pub(super) fn quarantine(db: &Connection, host: &str, hash: &str) -> Result<()> 
 }
 
 fn evaluate(source: &str, x: i64) -> Result<i64> {
-    if source.len() > 1024 {
+    if source.len() > MAX_BYTES {
         return Err(DENIED);
     }
-    let mut stack = [0_i64; 16];
+    let mut stack = [0_i64; STACK];
     let mut depth = 0;
     for (pc, token) in source.split_ascii_whitespace().enumerate() {
-        if pc >= 64 {
+        if pc >= MAX_INSTRUCTIONS {
             return Err(DENIED);
         }
         match token {
@@ -57,7 +63,13 @@ fn evaluate(source: &str, x: i64) -> Result<i64> {
     (depth == 1).then_some(stack[0]).ok_or(DENIED)
 }
 
-pub(super) fn verify(db: &Connection, hash: &str, source: &str, tests: &str) -> Result<Value> {
+pub(super) fn verify(
+    db: &Connection,
+    hash: &str,
+    bundle: &skills::Bundle,
+    tests: &str,
+) -> Result<Value> {
+    let source = bundle.source()?;
     let cases: Vec<(i64, i64)> = input(Path::new(tests))?;
     if !(2..=64).contains(&cases.len()) || cases.iter().all(|c| c.0 == cases[0].0) {
         return Err(DENIED);
@@ -67,10 +79,13 @@ pub(super) fn verify(db: &Connection, hash: &str, source: &str, tests: &str) -> 
             return Err(DENIED);
         }
     }
-    let evidence = digest(serde_json::to_vec(&cases).map_err(|_| DENIED)?);
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS formula_checks(digest TEXT PRIMARY KEY, evidence TEXT NOT NULL)",
-    )?;
+    let vectors = serde_json::to_string(&cases).map_err(|_| DENIED)?;
+    let evidence = digest(&vectors);
+    // A legacy draft may predate the checks table.
+    manifest::init(db)?;
+    if bundle.manifest.is_some() {
+        manifest::record(db, hash, &vectors)?;
+    }
     db.execute(
         "INSERT INTO formula_checks VALUES(?,?) ON CONFLICT(digest) DO UPDATE SET evidence=excluded.evidence",
         params![hash, evidence],

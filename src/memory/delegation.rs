@@ -2,6 +2,7 @@
 use super::*;
 use rusqlite::TransactionBehavior::Immediate;
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -231,10 +232,37 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 return Err(DENIED);
             }
             tx.commit()?;
-            let execution = formula::run(source, x);
+            // End each read before polling again: the revoker needs to commit between polls.
+            let mut watch = db.prepare(
+                "SELECT 1 FROM delegated_job j JOIN delegation d ON d.host=j.host AND d.id=j.parent
+                 JOIN delegation_grant g ON g.host=d.host AND g.digest=d.digest AND g.checks=d.checks
+                 JOIN bundles b ON b.host=d.host AND b.digest=d.digest
+                 WHERE j.host=? AND j.parent=? AND j.job=? AND j.state='pending'
+                 AND d.digest=? AND d.checks=? AND d.cancelled=0 AND d.deadline>unixepoch()
+                 AND b.state='active'",
+            )?;
+            let busy_ms = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+            db.busy_timeout(Duration::from_millis(25))?;
+            let execution = formula::run_cancellable(source, x, || {
+                if watch.exists(params![host, id, job, hash, checks])? {
+                    Ok(())
+                } else {
+                    Err(DENIED)
+                }
+            });
+            drop(watch);
+            db.busy_timeout(Duration::from_millis(busy_ms))?;
             let crashed = matches!(execution, Err(Error::Chat("formula_worker_failed")));
-            let value = execution.ok();
             let tx = db.transaction_with_behavior(Immediate)?;
+            let value = match execution {
+                Ok(n) => Some(n),
+                Err(Error::Chat("formula_worker_failed" | "formula_input")) => None,
+                Err(error) => {
+                    settle(&tx, &host, id)?;
+                    tx.commit()?;
+                    return Err(error);
+                }
+            };
             let verdict = match value {
                 Some(n) if n == expected => "PASS",
                 Some(_) => "REWORK",
@@ -246,9 +274,9 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                  AND state='pending' AND EXISTS(SELECT 1 FROM delegation d JOIN bundles b
                  ON b.host=d.host AND b.digest=d.digest JOIN delegation_grant g
                  ON g.host=d.host AND g.digest=d.digest AND g.checks=d.checks
-                 WHERE d.host=? AND d.id=? AND d.cancelled=0
+                 WHERE d.host=? AND d.id=? AND d.digest=? AND d.checks=? AND d.cancelled=0
                  AND d.deadline>unixepoch() AND b.state='active')",
-                params![verdict, value, host, id, job, host, id],
+                params![verdict, value, host, id, job, host, id, hash, checks],
             )? != 1
             {
                 settle(&tx, &host, id)?;

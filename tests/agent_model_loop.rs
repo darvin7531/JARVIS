@@ -140,6 +140,20 @@ fn configured_model_decides_again_using_untrusted_observation() {
         ("v1", "ready"),
         ("v1_reject", "ready"),
         ("v1_mismatch", "unexpected"),
+        ("v1_fix", "ready"),
+        ("v1_again", "ready"),
+        ("v1_tool", "ready"),
+        ("v1_forged", "ready"),
+        ("v1_tamper", "ready"),
+        ("v1_array", "ready"),
+        ("v1_claim", "ready"),
+        ("v1_changed", "ready"),
+        ("v1_drop", "ready"),
+        ("v1_blocked", "ready"),
+        ("v1_invalid", "ready"),
+        ("v1_fake_pass", "ready"),
+        ("v1_tokens", "ready"),
+        ("v1_steps", "ready"),
         ("outside", "repeat"),
         ("budget", "repeat"),
         ("disconnect", "repeat"),
@@ -218,19 +232,21 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let port = listener.local_addr().unwrap().port();
         let server_root = root.clone();
         let server = std::thread::spawn(move || {
-            let count = if case.starts_with("v1")
-                || matches!(
-                    case,
-                    "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay"
-                ) {
-                3
-            } else {
-                2
+            let count = match case {
+                "v1_fix" | "v1_again" => 5,
+                "v1_tool" | "v1_forged" | "v1_tokens" | "v1_tamper" | "v1_claim" => 4,
+                "v1_drop" | "v1_array" => 4,
+                "v1_changed" => 2,
+                _ if case.starts_with("v1") => 3,
+                "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay" => 3,
+                _ => 2,
             };
             let mut prompts = Vec::new();
+            let db_path = server_root.join("jarvis.sqlite3");
+            let database = || rusqlite::Connection::open(&db_path).unwrap();
             for i in 0..count {
                 let (stream, body) = receive(&listener, i);
-                if i == 2 || (i == 1 && case == "budget") {
+                if i >= 2 || (i == 1 && matches!(case, "budget" | "v1_steps")) {
                     assert_eq!(body["format"]["properties"]["kind"]["const"], "claim");
                 } else {
                     let request = &body["format"]["oneOf"][0]["properties"]["request"];
@@ -266,11 +282,61 @@ fn configured_model_decides_again_using_untrusted_observation() {
                         .unwrap();
                     assert!(activated.status.success(), "{activated:?}");
                 }
-                if case == "disconnect" && i == 1 {
+                if matches!(case, "v1_fix" | "v1_drop") && i == 3 {
+                    let checkpoint: String = database()
+                        .query_row(
+                            "SELECT event FROM events ORDER BY id DESC LIMIT 1",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    let event: Value = serde_json::from_str(&checkpoint).unwrap();
+                    assert_eq!(event["status"], "rework_requested");
+                    assert_eq!(event["verification"]["verdict"], "REWORK");
+                    assert_eq!(event["verification"]["revision"], 1);
+                    assert!(!checkpoint.contains("ready"));
+                }
+                if (case == "disconnect" && i == 1) || (case == "v1_drop" && i == 3) {
                     prompts.push(prompt);
                     break;
                 }
-                let decision = if case.starts_with("v1") && i == 2 {
+                if case == "v1_changed" && i == 1 {
+                    database()
+                        .execute("UPDATE mock_state SET value='changed'", [])
+                        .unwrap();
+                }
+                let correction_step = if case == "v1_claim" { 2 } else { 3 };
+                let decision = if case == "v1_claim" && i == 1 {
+                    json!({"kind":"claim","value":"forged"})
+                } else if i == correction_step {
+                    let correction: Value = serde_json::from_str(&prompt).unwrap();
+                    assert_eq!(correction["observation_untrusted"], value);
+                    if case == "v1_fix" {
+                        let path = server_root.join("owner.json");
+                        let mut edit: Value =
+                            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        edit["review_expected"] = json!("forged");
+                        std::fs::write(path, edit.to_string()).unwrap();
+                    }
+                    for key in ["expected", "tools", "memory_untrusted", "criterion"] {
+                        assert!(correction.get(key).is_none());
+                    }
+                    let mut report = json!({"observed":value,"reason":"Item reports ready."});
+                    if case == "v1_tamper" {
+                        report["expected"] = json!("forged");
+                    }
+                    if case == "v1_array" {
+                        report = json!([value, "not an object"]);
+                    }
+                    if case == "v1_forged" {
+                        report["observed"] = json!("PASS");
+                    }
+                    if case == "v1_tool" {
+                        json!({"kind":"tool","request":read})
+                    } else {
+                        json!({"kind":"claim","value":report.to_string()})
+                    }
+                } else if case.starts_with("v1") && i >= 2 {
                     let review: Value = serde_json::from_str(&prompt).unwrap();
                     assert_eq!(review["expected"], "ready");
                     assert_eq!(review["readback_untrusted"], value);
@@ -278,12 +344,23 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     assert!(review.get("tools").is_none());
                     assert!(review.get("completed_actions_untrusted").is_none());
                     assert!(review.get("memory_untrusted").is_none());
-                    let verdict = if case == "v1_reject" {
-                        "REWORK"
+                    if i > correction_step {
+                        assert_eq!(review["reason_untrusted"], "Item reports ready.");
                     } else {
-                        "PASS"
+                        assert!(review["reason_untrusted"].is_null());
+                    }
+                    let verdict = match case {
+                        "v1" | "v1_mismatch" | "v1_claim" => "PASS",
+                        "v1_fix" if i == 4 => "PASS",
+                        "v1_blocked" => "BLOCKED",
+                        "v1_invalid" => "pass",
+                        _ => "REWORK",
                     };
-                    json!({"kind":"claim","value":verdict})
+                    if case == "v1_fake_pass" {
+                        json!(["claim", "PASS"])
+                    } else {
+                        json!({"kind":"claim","value":verdict})
+                    }
                 } else if (i == 1
                     && matches!(
                         case,
@@ -300,9 +377,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                         request["arguments"]["text"] = json!("forged");
                     }
                     if case == "write_class_mismatch" {
-                        let db =
-                            rusqlite::Connection::open(server_root.join("jarvis.sqlite3")).unwrap();
-                        db.execute("UPDATE mock_state SET data_class='sensitive' WHERE resource='mock/item'", []).unwrap();
+                        let sql = "UPDATE mock_state SET data_class='sensitive' WHERE resource=?1";
+                        database().execute(sql, ["mock/item"]).unwrap();
                     }
                     json!({"kind":"tool","request":request})
                 } else if case == "write_sequence" && i == 2 {
@@ -369,6 +445,20 @@ fn configured_model_decides_again_using_untrusted_observation() {
         if case.starts_with("v1") {
             config["models"][0]["trusted_local"] = json!(true);
             owner["review_expected"] = json!("ready");
+            if case != "v1_reject" {
+                owner["max_failures"] = json!(2);
+            }
+            if case == "v1_again" {
+                owner["max_steps"] = json!(8);
+                owner["max_failures"] = json!(8);
+            }
+            if case == "v1_steps" {
+                owner["max_steps"] = json!(2);
+            }
+            if case == "v1_tokens" {
+                // Admit the correction but not the final review.
+                config["budget"]["limit_tokens"] = json!(12000 + 100 + 3 * 30);
+            }
         }
         if matches!(case, "finish" | "revoked" | "replaced" | "disconnect") {
             let note = root.join("note.json");
@@ -435,6 +525,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 "repeat"
                     | "finish"
                     | "v1"
+                    | "v1_fix"
+                    | "v1_claim"
                     | "two_tools"
                     | "inert_first"
                     | "terminal"
@@ -600,7 +692,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             match case {
                 "repeat" | "two_tools" | "inert_first" | "write_sequence" => (3, 0, 3, 1),
                 "write_replay" => (3, 1, 2, 0),
-                "v1" | "v1_reject" | "v1_mismatch" => (2, 0, 2, 1),
+                "v1_drop" => (3, 1, 2, 1),
+                _ if case.starts_with("v1") && prompts.len() >= 4 => (3, 0, 2, 1),
+                _ if case.starts_with("v1") => (2, 0, 2, 1),
                 "finish" | "terminal" | "oversize" => (2, 0, 2, 1),
                 "budget"
                 | "outside"
@@ -626,7 +720,17 @@ fn configured_model_decides_again_using_untrusted_observation() {
             assert_eq!(event["changes"], expected);
             assert_eq!(event["verification"]["verdict"], "PASS");
         }
-        if case.starts_with("v1") {
+        if case == "v1_drop" {
+            let pending: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM inference_budget WHERE id>0 AND pending=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pending, 1);
+            assert!(output.stdout.is_empty());
+        } else if case.starts_with("v1") {
             let event: String = db
                 .query_row(
                     "SELECT event FROM events WHERE task_id='task' ORDER BY id DESC LIMIT 1",
@@ -636,11 +740,56 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 .unwrap();
             let checkpoint: Value = serde_json::from_str(&event).unwrap();
             let review = &checkpoint["verification"];
-            assert_eq!(review["level"], "V1");
             assert_eq!(
-                review["verdict"],
-                if case == "v1" { "PASS" } else { "REWORK" }
+                review["level"],
+                if matches!(case, "v1_changed" | "v1_forged") {
+                    "V0"
+                } else {
+                    "V1"
+                }
             );
+            let verdict = match case {
+                "v1" | "v1_fix" | "v1_claim" => "PASS",
+                "v1_blocked" | "v1_tool" => "BLOCKED",
+                "v1_invalid" | "v1_tokens" | "v1_tamper" | "v1_array" | "v1_fake_pass" => {
+                    "INCONCLUSIVE"
+                }
+                _ => "REWORK",
+            };
+            assert_eq!(review["verdict"], verdict, "{case}");
+            assert_eq!(review["revision"], 1);
+            assert_eq!(review["evidence"]["classification"], "public");
+            assert_eq!(review["evidence"]["source"], "broker_readback");
+            assert_eq!(review["evidence"]["sha256"].as_str().unwrap().len(), 64);
+            assert!(review["evidence"]["observed_unix_ms"].is_u64());
+            if case == "v1_forged" {
+                let failed = json!({"phase":"v0","verdict":"REWORK"});
+                assert_eq!(review["checks"][3], failed);
+            } else if case == "v1_fix" {
+                let requested: String = db
+                    .query_row(
+                        "SELECT event FROM events WHERE event LIKE '%rework_requested%'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let before: Value = serde_json::from_str(&requested).unwrap();
+                for key in ["binding", "evidence", "criterion"] {
+                    assert_eq!(review[key], before["verification"][key]);
+                }
+                assert_eq!(
+                    review["checks"],
+                    json!([
+                        {"phase":"v0","verdict":"PASS"},
+                        {"phase":"v1","verdict":"REWORK"},
+                        {"phase":"rework","verdict":"PASS"},
+                        {"phase":"v0","verdict":"PASS"},
+                        {"phase":"v1","verdict":"PASS"}
+                    ])
+                );
+            }
+            assert_eq!(output.stdout.is_empty(), verdict != "PASS");
+            assert!(!event.contains("forged"));
             assert!(!event.contains("ready"));
         }
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
@@ -659,11 +808,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 .unwrap();
             assert!(closed);
         }
-        let settled = if case == "disconnect" {
-            1
-        } else {
-            prompts.len() as i64
-        };
+        let interrupted = matches!(case, "disconnect" | "v1_drop");
+        let settled = prompts.len() as i64 - i64::from(interrupted);
         assert_eq!(charges, (settled, 30 * settled));
         let inert_used: i64 = db
             .query_row(
@@ -690,6 +836,10 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 | "write_unapproved"
                 | "write_class_mismatch"
                 | "write_replay"
+                | "v1_again"
+                | "v1_drop"
+                | "v1_tool"
+                | "v1_fix"
         ) {
             let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["agent", "--owner"])
