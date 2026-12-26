@@ -199,6 +199,27 @@ pub(in crate::memory) fn init(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+// Keep the identity reserved for check_id and the factory's next version. The owner
+// transaction also records the transition; revocation already fenced paid jobs.
+pub(in crate::memory) fn remove(db: &Connection, host: &str, hash: &str) -> Result<Value> {
+    let (bundle, state) = skills::load(db, host, hash)?;
+    if state != "revoked" {
+        return Err(DENIED);
+    }
+    let version = bundle.manifest.ok_or(DENIED)?.version;
+    if db.execute(
+        "UPDATE bundles SET state='removed',content=json_object('manifest',json_object('version',?))
+         WHERE host=? AND digest=? AND state='revoked'",
+        params![version, host, hash],
+    )? != 1
+    {
+        return Err(DENIED);
+    }
+    db.execute("DELETE FROM formula_review WHERE digest=?", [hash])?;
+    db.execute("DELETE FROM formula_checks WHERE digest=?", [hash])?;
+    Ok(json!({"state":"removed","digest":hash}))
+}
+
 pub(super) fn record(db: &Connection, hash: &str, vectors: &str) -> Result<()> {
     db.execute(
         "INSERT INTO formula_review(digest,vectors) VALUES(?,?) ON CONFLICT(digest)

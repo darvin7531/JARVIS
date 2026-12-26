@@ -710,7 +710,10 @@ fn manifest_cannot_grant_or_replace_an_unrelated_tool() {
     call("revoke", &["lab", pin], false);
     assert_eq!(call("list", &["lab"], true), json!([]));
     let audit = call("audit", &["lab", "0"], true);
-    assert_eq!(audit.as_array().unwrap().last().unwrap()["event"], "removed");
+    assert_eq!(
+        audit.as_array().unwrap().last().unwrap()["event"],
+        "removed"
+    );
     let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
     let erased: bool = db
         .query_row(

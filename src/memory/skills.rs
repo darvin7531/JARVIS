@@ -492,10 +492,11 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
         }
         ("draft", [dir, plugin]) => stage(db, host, snapshot(Path::new(dir), plugin)?, None),
         ("list", []) => {
-            let mut s=db.prepare("SELECT name,id,digest,state,parent FROM bundles WHERE host=? ORDER BY id DESC LIMIT 64")?;
+            let mut s=db.prepare("SELECT name,id,digest,state,parent FROM bundles WHERE host=? AND state!='removed' ORDER BY id DESC LIMIT 64")?;
             let rows=s.query_map([host],|r|Ok(json!({"name":r.get::<_,String>(0)?,"version":r.get::<_,i64>(1)?,"digest":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"episode":r.get::<_,Option<i64>>(4)?})))?;
             Ok(json!(rows.collect::<rusqlite::Result<Vec<_>>>()?))
         }
+        ("remove", [hash]) => manifest::remove(db, host, hash),
         ("revoke" | "disable", [hash]) => {
             let next = if action == "revoke" {
                 "revoked"
@@ -503,7 +504,7 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
                 "approved"
             };
             if db.execute(
-                "UPDATE bundles SET state=? WHERE host=? AND digest=? AND (?='revoke' OR state='active')",
+                "UPDATE bundles SET state=? WHERE host=? AND digest=? AND state!='removed' AND (?='revoke' OR state='active')",
                 [next, host, hash, action],
             )? != 1 {
                 return Err(DENIED);
