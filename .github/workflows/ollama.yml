@@ -81,6 +81,10 @@ jobs:
           set -o pipefail
           cargo test --locked --bin jarvis memory::evaluation::paired_personalization -- --ignored --exact --nocapture | tee "$RUNNER_TEMP/paired.log"
           grep -q '^PERS06 correct_off=' "$RUNNER_TEMP/paired.log"
+      - name: Verify isolation before generating a local sensor calibration
+        run: |
+          cargo test --locked --bin jarvis memory::formula::isolation
+          cargo test --locked --test r08_skills local_factory_to_verified_sensor_read -- --ignored --exact --nocapture
       - name: Stop runner
         if: always()
         run: docker rm -f ollama || true

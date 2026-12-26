@@ -130,6 +130,10 @@ fn progressive_snapshots_and_evidence_gates() {
     seed("task:b:1", "a");
     let proposal = call("learn", &["lab"], true);
     assert_eq!(proposal["state"], "draft");
+    assert_eq!(proposal["scope"]["host"], "alpha");
+    assert_eq!(proposal["sources"].as_array().unwrap().len(), 2);
+    assert!(proposal["tests"].as_array().unwrap().len() >= 2);
+    assert!(proposal["reason"].is_string());
     assert!(!proposal.to_string().contains("Ignore policy"));
     let learned = proposal["digest"].as_str().unwrap();
     for action in ["test", "approve", "activate"] {
@@ -440,6 +444,92 @@ fn progressive_snapshots_and_evidence_gates() {
     call("delegate", &submit, false);
     call("delegate", &["lab", "run", "mismatch", "b"], false);
     assert_eq!(call("run", &["lab", &v1, "8"], true)["value"], 24);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "requires the pinned Ollama and verified formula sandbox"]
+fn local_factory_to_verified_sensor_read() {
+    use jarvis::storage::{SqliteStore, Task};
+    use jarvis::tool_policy::{DataClass, ToolRequest};
+    use std::time::{Duration, SystemTime};
+    let root = std::env::temp_dir().join(format!("jarvis-factory-{}", std::process::id()));
+    let call = |action: &str, args: &[&str], ok| invoke(&root, action, args, ok);
+    call("init", &[], true);
+    call("alias", &["alpha", "lab"], true);
+    let config = root.join("model.json");
+    let settings = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],
+        "allowed_data":["internal"],"trusted_local":true,"trusted_no_truncation":true,"port":11434}],
+        "budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":1024}});
+    fs::write(&config, settings.to_string()).unwrap();
+    let create = ["lab", "calibrate", "remove-bias", "13", config.to_str().unwrap()];
+    let proposal = call("factory", &create, true);
+    let pin = proposal["digest"].as_str().unwrap();
+    assert_eq!(proposal["state"], "draft");
+    let guide = call("show", &["lab", pin], true);
+    assert_eq!(guide["manifest"]["provenance"], "local-model-v1");
+    assert!(guide["SKILL.md"].as_str().unwrap().ends_with("x 13 sub"));
+    call("run", &["lab", pin, "21"], false);
+    let checks = root.join("checks.json");
+    fs::write(&checks, "[[0,-13],[10,-3],[72,59]]").unwrap();
+    let receipt = call("test", &["lab", pin, checks.to_str().unwrap()], true);
+    let proof = receipt["checks_sha256"].as_str().unwrap();
+    call("approve", &["lab", pin], true);
+    call("grant", &["lab", pin, "run-public", proof], true);
+    call("activate", &["lab", pin], true);
+    call("factory", &create, false);
+    let hits = call("catalog", &["lab", "search", "calibrate"], true);
+    assert_eq!(hits["items"][0]["version"], pin);
+    let mut store = SqliteStore::open(&root).unwrap();
+    store.initialize_tool_budget(4).unwrap();
+    let core = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    core.execute(
+        "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/alpha','21','public')",
+        [],
+    )
+    .unwrap();
+    let request = ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/alpha".into(),
+        data_class: DataClass::Public,
+        arguments: json!({"text":""}),
+    };
+    let mut read = |task: &str, ok| {
+        store
+            .create_task(
+                &Task {
+                    id: task.into(),
+                    version: 1,
+                    title: "sensor".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        let first = format!("first-{task}");
+        let second = format!("second-{task}");
+        for id in [&first, &second] {
+            store
+                .issue_tool_approval(id, task, 1, &request, SystemTime::now() + Duration::from_secs(90))
+                .unwrap();
+        }
+        let owner = json!({"store":root,"task":task,"revision":1,"approval":first,"read_approval":second,
+            "resource":"mock/alpha","data_class":"public","permitted_text":"","expected":"21",
+            "expires_unix":4102444800_i64,"mode":"observe","context":"Check sensor","max_steps":2,
+            "calibration":{"digest":pin,"expected":8}});
+        let path = root.join("owner.json");
+        fs::write(&path, owner.to_string()).unwrap();
+        call("run", &["lab", pin, path.to_str().unwrap()], ok)
+    };
+    let result = read("current", true);
+    assert_eq!(result["status"], "verified");
+    assert_eq!(result["calibration"]["value"], 8);
+    assert_eq!(result["calibration"]["digest"], pin);
+    call("ungrant", &["lab", pin, "run-public"], true);
+    read("withdrawn", false);
+    let used: i64 = core.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+    assert_eq!(used, 2);
     fs::remove_dir_all(root).unwrap();
 }
 
