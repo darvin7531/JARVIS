@@ -701,6 +701,30 @@ fn manifest_cannot_grant_or_replace_an_unrelated_tool() {
     assert_eq!(review["state"], "quarantined");
     assert_eq!(review["granted"], json!([]));
     call("run", &["lab", pin, "7"], false);
+    call("remove", &["lab", pin], false);
+    call("revoke", &["lab", pin], true);
+    call("remove", &["other", pin], false);
+    call("remove", &["lab", pin], true);
+    call("show", &["lab", pin], false);
+    call("activate", &["lab", pin], false);
+    call("revoke", &["lab", pin], false);
+    assert_eq!(call("list", &["lab"], true), json!([]));
+    let audit = call("audit", &["lab", "0"], true);
+    assert_eq!(audit.as_array().unwrap().last().unwrap()["event"], "removed");
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    let erased: bool = db
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM bundles WHERE digest=?1 AND instr(content,'x 5 sub')>0)
+         AND NOT EXISTS(SELECT 1 FROM formula_checks WHERE digest=?1)
+         AND NOT EXISTS(SELECT 1 FROM formula_review WHERE digest=?1)",
+            [pin],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(erased);
+    stage(&formula_bundle(1, "x 6 sub"), false);
+    stage(&stripped, false);
+    stage(&formula_bundle(2, "x 6 sub"), true);
     fs::remove_dir_all(root).unwrap();
 }
 
