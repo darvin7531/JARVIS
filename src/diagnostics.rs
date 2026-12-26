@@ -82,7 +82,14 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
     }
     let deadline = Instant::now() + Duration::from_millis(millis);
     if path == UNIT {
-        return systemd(deadline, inventory(mode)?, store);
+        let target: Inventory = inventory(mode)?;
+        if store.to_str() != Some(&target.invocation) {
+            return Err(DENIED);
+        }
+        return systemd(deadline, target, None);
+    }
+    if mode == "ssh" {
+        return systemd(deadline, inventory(path)?, Some(store));
     }
     let api = match mode.to_str() {
         Some("https") => Api::Health,
@@ -228,21 +235,50 @@ fn health(deadline: Instant, api: Api, target: &Health, store: &OsString) -> Res
     writeln!(std::io::stdout().lock(), "{report}").map_err(|_| Error::OutputFailed)
 }
 
-fn systemd(deadline: Instant, inventory: Inventory, pin: &OsString) -> Result<(), Error> {
+fn systemd(deadline: Instant, inventory: Inventory, ssh: Option<&OsString>) -> Result<(), Error> {
     let id = inventory.invocation;
-    if inventory.unit != UNIT
-        || pin.to_str() != Some(id.as_str())
-        || id.len() != 32
-        || !id.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if inventory.unit != UNIT || id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(DENIED);
     }
-    let snapshot = || {
+    let read = |operation: &str, program: &str, args: &[&str]| {
+        let Some(root) = ssh else {
+            return query(deadline, program, args, None);
+        };
+        let dir = root.to_str().ok_or(DENIED)?;
+        if !dir.starts_with('/')
+            || !dir
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
+        {
+            return Err(DENIED);
+        }
         query(
             deadline,
+            "/usr/bin/ssh",
+            &[
+                "-F",
+                "/dev/null",
+                "-T",
+                "-oBatchMode=yes",
+                "-oIdentitiesOnly=yes",
+                "-oStrictHostKeyChecking=yes",
+                "-oGlobalKnownHostsFile=/dev/null",
+                &format!("-oUserKnownHostsFile={dir}/known_hosts"),
+                "-i",
+                &format!("{dir}/client"),
+                "-p",
+                "18222",
+                "jarvisprobe@127.0.0.1",
+                operation,
+            ],
+            None,
+        )
+    };
+    let snapshot = || {
+        read(
+            "status",
             "/usr/bin/systemctl",
             &["show", UNIT, "-p", "InvocationID,ActiveState,MainPID"],
-            None,
         )
     };
     let before = snapshot()?;
@@ -252,8 +288,8 @@ fn systemd(deadline: Instant, inventory: Inventory, pin: &OsString) -> Result<()
     {
         return Err(DENIED);
     }
-    let journal = query(
-        deadline,
+    let journal = read(
+        "logs",
         "/usr/bin/journalctl",
         &[
             "--no-pager",
@@ -266,7 +302,6 @@ fn systemd(deadline: Instant, inventory: Inventory, pin: &OsString) -> Result<()
             &format!("_SYSTEMD_INVOCATION_ID={id}"),
             "MESSAGE=jarvis-r08-ready",
         ],
-        None,
     )?;
     let after = snapshot()?;
     let verdict = verification::readback(&before, Some(&after), || journal == "jarvis-r08-ready\n");

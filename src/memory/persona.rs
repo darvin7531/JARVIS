@@ -78,7 +78,16 @@ pub(super) fn consolidate(db: &Connection, host: &str) -> Result<Value> {
         "suggestions":suggestions,"conflicts":conflicts}))
 }
 
-fn checkpoint(db: &Connection, host: &str) -> Result<Value> {
+pub(super) fn invalidate_learning(db: &Connection, host: &str) -> Result<()> {
+    db.execute(
+        "UPDATE persona_checkpoint SET report=json_set(json_remove(report,'$.learning'),'$.dirty',1)
+         WHERE host=?",
+        [host],
+    )?;
+    Ok(())
+}
+
+fn saved(db: &Connection, host: &str) -> Result<Value> {
     let raw: Option<String> = db
         .query_row(
             "SELECT report FROM persona_checkpoint JOIN persona USING(host,revision)
@@ -90,9 +99,15 @@ fn checkpoint(db: &Connection, host: &str) -> Result<Value> {
     let Some(raw) = raw else {
         return Ok(Value::Null);
     };
-    let report: Value = serde_json::from_str(&raw).map_err(|_| DENIED)?;
-    if report["learning"]["expires"].as_i64().unwrap_or(i64::MAX) <= now(db)? {
-        return Ok(Value::Null);
+    serde_json::from_str(&raw).map_err(|_| DENIED)
+}
+
+fn current(db: &Connection, host: &str, report: &Value) -> Result<bool> {
+    if report.is_null()
+        || report.get("dirty").is_some()
+        || report["learning"]["expires"].as_i64().unwrap_or(i64::MAX) <= now(db)?
+    {
+        return Ok(false);
     }
     if let Some(hash) = report["learning"]["draft"].as_str() {
         if !db.query_row(
@@ -100,10 +115,10 @@ fn checkpoint(db: &Connection, host: &str) -> Result<Value> {
             [host, hash],
             |r| r.get::<_, bool>(0),
         )? {
-            return Ok(Value::Null);
+            return Ok(false);
         }
     }
-    Ok(report)
+    Ok(true)
 }
 
 pub(crate) fn idle(
@@ -118,10 +133,12 @@ pub(crate) fn idle(
         let host = canonical(&tx, alias)?;
         let (revision, profile) = load(&tx, &host)?;
         let Some(profile) = profile else { continue };
-        if !checkpoint(&tx, &host)?.is_null() {
+        let prior = saved(&tx, &host)?;
+        if current(&tx, &host, &prior)? {
             continue;
         }
         let review = model.is_some()
+            && prior.get("reflection").is_none()
             && profile
                 .values()
                 .flat_map(|choices| choices.values())
@@ -137,6 +154,8 @@ pub(crate) fn idle(
                     }
                     if review {
                         report["reflection"] = json!("inconclusive");
+                    } else if let Some(previous) = prior.get("reflection") {
+                        report["reflection"] = previous.clone();
                     }
                     tx.execute(
                         "INSERT OR REPLACE INTO persona_checkpoint VALUES(?,?,?)",
@@ -221,7 +240,14 @@ pub(super) fn manage(db: &Connection, host: &str, args: &[&str]) -> Result<Value
             return Ok(view);
         }
         ["consolidate"] => return consolidate(db, host),
-        ["checkpoint"] => return checkpoint(db, host),
+        ["checkpoint"] => {
+            let report = saved(db, host)?;
+            return Ok(if current(db, host, &report)? {
+                report
+            } else {
+                Value::Null
+            });
+        }
         _ => (),
     }
     let (revision, mut profile) = load(db, host)?;
