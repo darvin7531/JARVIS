@@ -134,7 +134,13 @@ fn paired_personalization() {
     assert!(idle().is_empty());
     let report = edit(&["checkpoint"]);
     assert_eq!(report["suggestions"]["detail"], "brief");
-    assert!(report["reflection"].is_string());
+    assert!(matches!(
+        report["reflection"].as_str(),
+        Some("conflict" | "suggest" | "abstain")
+    ));
+    verified(&root, "alpha", "new-observation", 1, "ready").unwrap();
+    assert!(idle().is_empty(), "unchanged feedback was sent twice");
+    assert_eq!(edit(&["checkpoint"])["reflection"], report["reflection"]);
     assert_eq!(edit(&["context"])["preferences"], json!({}));
     edit(&["disable"]);
     assert!(persona::style(&root, Some(("alpha", None)), None)
