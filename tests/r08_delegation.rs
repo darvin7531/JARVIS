@@ -224,7 +224,11 @@ fn revocation_and_deadline_kill_running_workers_without_refunds() {
         assert_eq!(report["jobs"][0]["state"], state);
         assert!(report["jobs"][0]["value"].is_null());
         assert_eq!(report["charged"], 1);
-        assert!(!command("delegate", &args).output().unwrap().status.success());
+        assert!(!command("delegate", &args)
+            .output()
+            .unwrap()
+            .status
+            .success());
         if state == "pending" {
             call("delegate", &["lab", "cancel", id]);
         } else if id == "job" {

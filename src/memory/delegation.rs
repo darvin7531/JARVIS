@@ -241,7 +241,7 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                  AND d.digest=? AND d.checks=? AND d.cancelled=0 AND d.deadline>unixepoch()
                  AND b.state='active'",
             )?;
-            let busy_ms = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
+            let busy_ms: u32 = db.query_row("PRAGMA busy_timeout", [], |r| r.get(0))?;
             db.busy_timeout(Duration::from_millis(25))?;
             let execution = formula::run_cancellable(source, x, || {
                 if watch.exists(params![host, id, job, hash, checks])? {
@@ -251,7 +251,7 @@ pub(super) fn manage(db: &mut Connection, alias: &str, args: &[&str]) -> Result<
                 }
             });
             drop(watch);
-            db.busy_timeout(Duration::from_millis(busy_ms))?;
+            db.busy_timeout(Duration::from_millis(busy_ms.into()))?;
             let crashed = matches!(execution, Err(Error::Chat("formula_worker_failed")));
             let tx = db.transaction_with_behavior(Immediate)?;
             let value = match execution {
