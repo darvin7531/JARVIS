@@ -112,6 +112,30 @@ fn paired_personalization() {
         scores[1], 4,
         "owner preferences or explicit request ignored"
     );
+    edit(&["feedback", "4", "detail", "brief", "positive"]);
+    edit(&["feedback", "5", "detail", "brief", "positive"]);
+    let worker = root.join("idle.json");
+    std::fs::write(
+        &worker,
+        json!({"store":root,"owners":[],"consolidate":["alpha"],"reflection_model":config})
+            .to_string(),
+    )
+    .unwrap();
+    let idle = || {
+        let output = Command::new("target/debug/jarvis")
+            .args(["worker", "--once", "--config"])
+            .arg(&worker)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        output.stderr
+    };
+    assert!(!idle().is_empty());
+    assert!(idle().is_empty());
+    let report = edit(&["checkpoint"]);
+    assert_eq!(report["suggestions"]["detail"], "brief");
+    assert!(report["reflection"].is_string());
+    assert_eq!(edit(&["context"])["preferences"], json!({}));
     edit(&["disable"]);
     assert!(persona::style(&root, Some(("alpha", None)), None)
         .unwrap()

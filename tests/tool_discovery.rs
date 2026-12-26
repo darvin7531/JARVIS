@@ -32,6 +32,11 @@ fn discovery_pages_list_mock_tools_without_granting_authority() {
             jarvis::tool_policy::tool_schema(tool["name"].as_str().unwrap()).unwrap()
         );
         assert_eq!(tool["authorization"], "broker_required");
+        let name = tool["name"].as_str().unwrap();
+        assert_eq!(tool["id"], format!("core.{name}"));
+        assert_eq!(tool["version"].as_str().unwrap().len(), 64);
+        assert!(tool["output_schema"].is_object());
+        assert!(jarvis::tool_policy::validate_tool(name, &tool["example"]).is_ok());
         assert!(!tool["purpose"].as_str().unwrap_or("").is_empty());
         let verification = &tool["verification"];
         assert_eq!(verification["broker_verifies"], false);

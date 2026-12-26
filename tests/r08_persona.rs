@@ -93,6 +93,20 @@ fn preferences_require_consent_and_owner_resolution_across_restarts() {
     call("persona", &["two", "disable"], true);
     idle();
     assert_eq!(call("persona", &["two", "checkpoint"], true), Value::Null);
+    let reflection = root.join("reflection.json");
+    std::fs::write(
+        &reflection,
+        json!({"store":root,"owners":[],"consolidate":["one"],"reflection_model":remote})
+            .to_string(),
+    )
+    .unwrap();
+    let rejected = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["worker", "--once", "--config"])
+        .arg(&reflection)
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert_eq!(run(&["checkpoint"]), report);
     run(&["set", "3", "detail", "brief"]);
     assert_eq!(run(&["checkpoint"]), Value::Null);
     let context = call("persona", &["alpha", "context"], true);

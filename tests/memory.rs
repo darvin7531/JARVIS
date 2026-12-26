@@ -308,12 +308,34 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
         call(action, &["alpha", learned], true);
     }
     call("instructions", &["lab", learned], false);
+    let catalog = |args: &[&str], ok: bool| {
+        let mut tail = vec!["alpha", "task", "no-grant", "1"];
+        tail.extend_from_slice(args);
+        call("catalog", &tail, ok)
+    };
+    let page = catalog(&["list", "all", "1"], true);
+    let cursor = &page["next_cursor"];
+    assert!(cursor.is_string());
+    assert_eq!(catalog(&["state"], true)["cursor"], *cursor);
+    let load = ["load", "skill.verify-host", learned];
+    catalog(&load, true);
+    call("run", &["alpha", learned, path], false);
+    assert_eq!(catalog(&["state"], true)["loaded"]["version"], learned);
+    catalog(&["unload"], true);
+    assert!(catalog(&["state"], true)["loaded"].is_null());
+    catalog(&load, true);
+    call("catalog", &["alpha", "task", "no-grant", "2", "state"], false);
     observe("using-guide", learned);
     call("forget", &["alpha", &results[0]["id"].to_string()], true);
     call("instructions", &["alpha", learned], false);
+    assert!(catalog(&["state"], true)["loaded"].is_null());
+    catalog(&load, false);
     assert!(!idle().to_string().contains(learned));
     call("show", &["alpha", proposed], false);
-    for row in call("search", &["alpha", "verified"], true).as_array().unwrap() {
+    for row in call("search", &["alpha", "verified"], true)
+        .as_array()
+        .unwrap()
+    {
         call("forget", &["alpha", &row["id"].to_string()], true);
     }
     assert!(call("dream", &["alpha"], true)["proposal"].is_null());
