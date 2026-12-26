@@ -125,9 +125,8 @@ impl Bundle {
 
     pub(super) fn run(&self, root: &Path, host: &str, arg: &Path) -> Result<()> {
         match self.plugin.as_str() {
-            "read" => {
-                crate::agent::run_memory_read(root, host, arg.as_os_str(), None).map_err(Error::Chat)
-            }
+            "read" => crate::agent::run_memory_read(root, host, arg.as_os_str(), None)
+                .map_err(Error::Chat),
             "recall" => output(&context(root, host, arg.to_str().ok_or(DENIED)?)?),
             _ => Err(DENIED),
         }
@@ -302,7 +301,11 @@ fn learn(db: &Connection, host: &str) -> Result<Value> {
     result["sources"] = json!(episodes.map(|id| format!("episode:{id}")));
     result["scope"] = json!({"host":host,"resource":format!("mock/{host}"),"class":"public"});
     result["utility"] = json!("Repeat a known read procedure without reusing its old value.");
-    result["tests"] = json!(["distinct_live_tasks", "no_contradiction", "read_scope_required"]);
+    result["tests"] = json!([
+        "distinct_live_tasks",
+        "no_contradiction",
+        "read_scope_required"
+    ]);
     result["conflicts"] = json!([]);
     result["reason"] = json!("Independent readbacks agree. Owner review required.");
     Ok(result)
@@ -448,7 +451,10 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
             let bundle: Bundle = input(Path::new(path))?;
             if bundle.learning.is_some()
                 || !bundle.materials.is_empty()
-                || bundle.manifest.as_ref().is_some_and(manifest::Manifest::generated)
+                || bundle
+                    .manifest
+                    .as_ref()
+                    .is_some_and(manifest::Manifest::generated)
             {
                 return Err(DENIED);
             }

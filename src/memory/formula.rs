@@ -35,7 +35,9 @@ pub(crate) fn measure(
         return Err(DENIED);
     }
     let result = run_cancellable(bundle.source()?, x, || {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) || std::time::SystemTime::now() >= expires {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+            || std::time::SystemTime::now() >= expires
+        {
             return Err(DENIED);
         }
         Ok(())

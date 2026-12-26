@@ -2312,7 +2312,11 @@ fn observe_inner(
         }
     };
     let mut calibration = None;
-    if let Some(spec) = owner.calibration.as_ref().filter(|_| verdict == Verdict::Pass) {
+    if let Some(spec) = owner
+        .calibration
+        .as_ref()
+        .filter(|_| verdict == Verdict::Pass)
+    {
         let host = owner.resource.strip_prefix("mock/").ok_or("agent_input")?;
         let result = crate::memory::formula::measure(
             &owner.store,
@@ -2325,7 +2329,8 @@ fn observe_inner(
         );
         match result {
             Ok(Some(n)) => {
-                calibration = Some(serde_json::json!({"value":n,"digest":spec.digest,"untrusted":true}));
+                calibration =
+                    Some(serde_json::json!({"value":n,"digest":spec.digest,"untrusted":true}));
             }
             Ok(None) => verdict = Verdict::Rework,
             Err(_) => verdict = Verdict::Blocked,

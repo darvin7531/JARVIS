@@ -540,6 +540,9 @@ fn local_factory_to_verified_sensor_read() {
     assert_eq!(result["calibration"]["digest"], pin);
     call("ungrant", &["lab", pin, "run-public"], true);
     read("withdrawn", false);
+    let audit = call("audit", &["lab", "0"], true);
+    assert!(audit.as_array().unwrap().iter().any(|e| e["event"] == "activated" && e["digest"] == pin));
+    assert!(audit.as_array().unwrap().iter().any(|e| e["event"] == "ungranted"));
     let used: i64 = core
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();

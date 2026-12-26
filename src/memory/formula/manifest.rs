@@ -140,14 +140,17 @@ pub(in crate::memory) fn factory(
     if canonical(&tx, alias)? != host || version(&tx)? != next {
         return Err(DENIED);
     }
-    let document = format!("---\nname: {name}\ndescription: {purpose} {n} (public sensor calibration).\n---\n{code}");
+    let document = format!(
+        "---\nname: {name}\ndescription: {purpose} {n} (public sensor calibration).\n---\n{code}"
+    );
     let bundle = serde_json::from_value(json!({"plugin":"formula-v1","SKILL.md":document,
         "manifest":{"id":name,"version":next,"host":host,"abi":"formula-v1",
         "artifact_sha256":digest(&code),"source":"SKILL.md","provenance":"local-model-v1",
         "dependencies":[],"tool_id":format!("skill.{name}"),"entrypoint":"eval(i64)->i64",
         "requested":["run-public"],"data_class":"public","limits":{"bytes":MAX_BYTES,
         "instructions":MAX_INSTRUCTIONS,"stack":STACK,"timeout_ms":2000},
-        "state":"stateless","tests":"owner-v1"}})).map_err(|_| DENIED)?;
+        "state":"stateless","tests":"owner-v1"}}))
+    .map_err(|_| DENIED)?;
     let draft = skills::stage(&tx, &host, bundle, None)?;
     tx.commit()?;
     Ok(draft)
