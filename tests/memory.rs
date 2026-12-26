@@ -294,9 +294,20 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
         assert!(out.status.success(), "{out:?}");
         call("persona", &["alpha", "checkpoint"], true)
     };
-    assert!(idle()["learning"]["draft"].is_null());
+    // The denied CLI run still needs owner reconciliation; it must block idle claims.
+    assert_eq!(idle(), Value::Null);
+    store
+        .reconcile_agent_runtime(
+            "no-grant",
+            1,
+            jarvis::storage::ReconciliationOutcome::Failed,
+            "no grant, no execution",
+        )
+        .unwrap();
+    assert_eq!(idle()["learning"]["observations"], 1);
     observe("second", hash);
     let report = idle();
+    assert_eq!(report["learning"]["observations"], 2, "{report}");
     let learned = report["learning"]["draft"].as_str().expect("verified pair");
     assert_eq!(idle(), report);
     call("run", &["alpha", learned, path], false);
