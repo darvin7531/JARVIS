@@ -173,7 +173,11 @@ struct LearningProposal {
     replaces: Option<String>,
 }
 
-fn evidence(db: &Connection, host: &str, ids: Option<[i64; 2]>) -> Result<([i64; 2], String)> {
+pub(super) fn evidence(
+    db: &Connection,
+    host: &str,
+    ids: Option<[i64; 2]>,
+) -> Result<([i64; 2], String)> {
     // Conservative rule: even one different live verified observation blocks reuse.
     let mut stmt = db.prepare(
         "SELECT id,source,evidence FROM entries WHERE host=? AND episode=1 AND body IS NOT NULL

@@ -321,10 +321,16 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     catalog(&load, true);
     call("run", &["alpha", learned, path], false);
     assert_eq!(catalog(&["state"], true)["loaded"]["version"], learned);
+    assert_eq!(catalog(&["resume"], true)["digest"], learned);
     catalog(&["unload"], true);
+    catalog(&["resume"], false);
     assert!(catalog(&["state"], true)["loaded"].is_null());
     catalog(&load, true);
-    call("catalog", &["alpha", "task", "no-grant", "2", "state"], false);
+    call(
+        "catalog",
+        &["alpha", "task", "no-grant", "2", "state"],
+        false,
+    );
     observe("using-guide", learned);
     call("forget", &["alpha", &results[0]["id"].to_string()], true);
     call("instructions", &["alpha", learned], false);

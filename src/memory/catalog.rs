@@ -7,15 +7,8 @@ fn core(visible: &[Value]) -> Vec<Value> {
         .into_iter()
         .filter(|item| visible.iter().any(|tool| tool["name"] == item["name"]))
         .map(|item| {
-            let name = item["name"].as_str().unwrap_or_default();
-            let aliases = match name {
-                "read" => "читать прочитать чтение проверить состояние статус status inspect",
-                "write" => "запись записать изменить обновить update change",
-                "inert" => "эхо повторить echo repeat",
-                _ => "",
-            };
-            json!({"id":format!("core.{name}"),"name":name,"version":digest(item.to_string()),
-                "category":item["risk"],"description":item["purpose"],"aliases":aliases})
+            json!({"id":item["id"],"name":item["name"],"version":item["version"],
+                "category":item["risk"],"description":item["purpose"],"aliases":item["aliases"]})
         })
         .collect()
 }
@@ -166,6 +159,83 @@ pub(crate) fn select(
     hits.retain(|item| item["category"] != "skills");
     visible.retain(|tool| hits.iter().any(|item| item["name"] == tool["name"]));
     Ok(Some(json!({"items":hits,"fallback":false})))
+}
+
+pub(super) fn task(
+    db: &Connection,
+    host: &str,
+    task: &str,
+    revision: i64,
+    args: &[&str],
+) -> Result<Value> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tool_context(
+           host TEXT, task TEXT, revision INTEGER, cursor TEXT, loaded TEXT,
+           PRIMARY KEY(host,task,revision));
+         CREATE TRIGGER IF NOT EXISTS unload_replaced AFTER UPDATE OF state ON bundles
+         WHEN old.state='active' AND new.state!='active' BEGIN
+           UPDATE tool_context SET loaded=NULL WHERE host=old.host
+             AND json_extract(loaded,'$.version')=old.digest; END;
+         CREATE TRIGGER IF NOT EXISTS unload_forgotten AFTER DELETE ON bundles BEGIN
+           UPDATE tool_context SET loaded=NULL WHERE host=old.host
+             AND json_extract(loaded,'$.version')=old.digest; END;",
+    )?;
+    db.execute(
+        "INSERT OR IGNORE INTO tool_context(host,task,revision) VALUES(?,?,?)",
+        params![host, task, revision],
+    )?;
+    let update = |loaded: Option<String>| -> Result<()> {
+        db.execute(
+            "UPDATE tool_context SET loaded=? WHERE host=? AND task=? AND revision=?",
+            params![loaded, host, task, revision],
+        )?;
+        Ok(())
+    };
+    match args {
+        ["unload"] => {
+            update(None)?;
+            Ok(json!({"loaded":null}))
+        }
+        ["state"] | ["resume"] => {
+            let (cursor, raw): (Option<String>, Option<String>) = db.query_row(
+                "SELECT cursor,loaded FROM tool_context WHERE host=? AND task=? AND revision=?",
+                params![host, task, revision],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            let mut loaded = Value::Null;
+            if let Some(raw) = raw {
+                let card: Value = serde_json::from_str(&raw).map_err(|_| DENIED)?;
+                let id = card["id"].as_str().ok_or(DENIED)?;
+                let version = card["version"].as_str().ok_or(DENIED)?;
+                match browse(db, host, &["load", id, version]) {
+                    Ok(schema) if args == ["resume"] => return Ok(schema),
+                    Ok(_) => loaded = card,
+                    Err(Error::Chat("memory_denied")) => update(None)?,
+                    Err(error) => return Err(error),
+                }
+            }
+            if args == ["resume"] {
+                return Err(DENIED);
+            }
+            Ok(json!({"cursor":cursor,"loaded":loaded}))
+        }
+        _ => {
+            let result = browse(db, host, args)?;
+            match args {
+                ["load", id, version] => {
+                    update(Some(json!({"id":id,"version":version}).to_string()))?;
+                }
+                ["list" | "search", ..] => {
+                    db.execute(
+                        "UPDATE tool_context SET cursor=? WHERE host=? AND task=? AND revision=?",
+                        params![result["next_cursor"].as_str(), host, task, revision],
+                    )?;
+                }
+                _ => (),
+            }
+            Ok(result)
+        }
+    }
 }
 
 pub(super) fn browse(db: &Connection, host: &str, args: &[&str]) -> Result<Value> {

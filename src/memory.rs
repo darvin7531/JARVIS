@@ -10,6 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 pub(crate) mod catalog;
+mod consolidation;
 mod delegation;
 #[cfg(test)]
 mod evaluation;
@@ -266,6 +267,7 @@ pub(crate) fn verified(
         confidence: Some(100),
     };
     remember(&tx, note, Some(evidence))?;
+    tx.execute("DELETE FROM persona_checkpoint WHERE host=?", [host])?;
     tx.commit()?;
     Ok(())
 }
@@ -274,6 +276,7 @@ fn forget(db: &Connection, host: &str, id: i64) -> Result<()> {
     if db.execute("UPDATE entries SET body=NULL,source=NULL,evidence=NULL WHERE id=? AND host=? AND body IS NOT NULL", params![id,host])? != 1 {
         return Err(DENIED);
     }
+    db.execute("DELETE FROM persona_checkpoint WHERE host=?", [host])?;
     db.execute(
         "DELETE FROM bundles WHERE host=?1 AND (parent=?2 OR
          ?2 IN (SELECT value FROM json_each(content,'$.learning.episodes')))",
@@ -342,6 +345,16 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let value = match (action, args) {
         ("backup", []) => recovery::backup(&tx)?,
+        ("catalog", [host, "task", task, rev, rest @ ..]) => {
+            let current = jarvis::storage::SqliteStore::open(root)
+                .and_then(|store| store.task(task))
+                .map_err(|_| DENIED)?
+                .ok_or(DENIED)?;
+            if current.version.to_string() != *rev {
+                return Err(DENIED);
+            }
+            catalog::task(&tx, &canonical(&tx, host)?, task, current.version, rest)?
+        }
         ("catalog", [host, rest @ ..]) => catalog::browse(&tx, &canonical(&tx, host)?, rest)?,
         ("persona", [host, rest @ ..]) => persona::manage(&tx, &canonical(&tx, host)?, rest)?,
         ("add", [file]) => json!({"id":remember(&tx,input(Path::new(file))?,None)?}),

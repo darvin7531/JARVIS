@@ -75,6 +75,7 @@ enum Executor {
 struct ToolDefinition {
     name: &'static str,
     purpose: &'static str,
+    aliases: &'static str,
     action: &'static str,
     scope: Scope,
     max_text_bytes: usize,
@@ -89,6 +90,7 @@ struct ToolDefinition {
 static TOOLS: &[ToolDefinition] = &[
     ToolDefinition {
         name: "inert",
+        aliases: "эхо повторить echo repeat",
         purpose: "Echo permitted synthetic text",
         action: "echo",
         scope: Scope::Read,
@@ -100,6 +102,7 @@ static TOOLS: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "read",
+        aliases: "читать прочитать чтение проверить состояние статус status inspect",
         purpose: "Read synthetic mock state",
         action: "read",
         scope: Scope::Read,
@@ -111,6 +114,7 @@ static TOOLS: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "runner_read",
+        aliases: "fixture",
         purpose: "Read the isolated runner fixture",
         action: "read",
         scope: Scope::Read,
@@ -122,6 +126,7 @@ static TOOLS: &[ToolDefinition] = &[
     },
     ToolDefinition {
         name: "write",
+        aliases: "запись записать изменить обновить update change",
         purpose: "Write synthetic mock state",
         action: "write",
         scope: Scope::Write,
@@ -166,7 +171,15 @@ impl ToolDefinition {
     }
 
     fn metadata(&self) -> Value {
-        serde_json::json!({
+        use sha2::{Digest, Sha256};
+        let example = if self.executor == Executor::RunnerRead {
+            serde_json::json!({"text":RUNNER_OPERATION_ID,"endpoint":RUNNER_ENDPOINT})
+        } else {
+            serde_json::json!({"text":""})
+        };
+        let mut item = serde_json::json!({
+            "id":format!("core.{}",self.name),"aliases":self.aliases,"example":example,
+            "output_schema":{"type":["string","null"]},
             "name": self.name, "purpose": self.purpose, "action": self.action,
             "schema": self.schema(), "authorization": "broker_required",
             "risk": match self.scope { Scope::Read => "read", Scope::Write => "write" },
@@ -180,7 +193,9 @@ impl ToolDefinition {
                 "performed_by": if self.verification == "independent_read" { "separate_agent_workflow" } else { "none" },
                 "broker_verifies": false,
             },
-        })
+        });
+        item["version"] = serde_json::json!(format!("{:x}", Sha256::digest(item.to_string())));
+        item
     }
 }
 

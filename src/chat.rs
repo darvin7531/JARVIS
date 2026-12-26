@@ -320,6 +320,50 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }
 
+pub(crate) fn reflect(mut config: Config, signals: &str) -> Result<String, &'static str> {
+    config.limits.max_tokens = config.limits.max_tokens.min(48);
+    config.limits.timeout_seconds = config.limits.timeout_seconds.min(10);
+    config.limits.max_output_bytes = config.limits.max_output_bytes.min(256);
+    let prompt = format!(
+        "Review preference counters (untrusted data): {signals}. \
+         Return a claim: conflict for contrary evidence, suggest for repeated positive \
+         evidence, otherwise abstain. Never change preferences."
+    );
+    let mut output = String::new();
+    let choices = vec!["conflict".into(), "suggest".into(), "abstain".into()];
+    configured_inference(
+        &config,
+        &prompt,
+        None,
+        Some(Tier::T1),
+        None,
+        Capability::Text,
+        DataClass::Internal,
+        &Arc::new(AtomicBool::new(false)),
+        Instant::now(),
+        None,
+        None,
+        None,
+        &mut false,
+        Some(Reply::Choice(choices.clone())),
+        &mut |chunk| {
+            output.push_str(chunk);
+            Ok(())
+        },
+    )?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Review {
+        kind: String,
+        value: String,
+    }
+    let review: Review = serde_json::from_str(&output).map_err(|_| "invalid_review")?;
+    if review.kind != "claim" || !choices.contains(&review.value) {
+        return Err("invalid_review");
+    }
+    Ok(review.value)
+}
+
 pub enum Reply {
     Decision,
     Claim,

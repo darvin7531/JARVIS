@@ -9,6 +9,7 @@ pub(crate) struct Config {
     owners: Vec<Entry>,
     #[serde(default)]
     consolidate: Vec<String>,
+    reflection_model: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -113,7 +114,18 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     match first_error {
         Some(error) => Err(error),
         None if !config.consolidate.is_empty() => {
-            crate::memory::persona::idle(&config.store, &config.consolidate, &mut store)
+            let model = config
+                .reflection_model
+                .as_deref()
+                .map(|path| crate::chat::agent_config(path.as_os_str()))
+                .transpose()?;
+            if model
+                .as_ref()
+                .is_some_and(|m| !m.local_only() || !m.budget_is_in(&config.store))
+            {
+                return Err("invalid_config");
+            }
+            crate::memory::persona::idle(&config.store, &config.consolidate, &mut store, model)
                 .map_err(|_| "worker_failed")
         }
         None => Ok(()),

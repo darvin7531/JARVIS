@@ -9,7 +9,7 @@ fn paired_personalization() {
     let db = open(&root, true).unwrap();
     let config = root.join("model.json");
     let settings = json!({"default_language":"en","models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],
-        "allowed_data":["public"],"trusted_local":true,"trusted_no_truncation":true,"port":11434}],
+        "allowed_data":["public","internal"],"trusted_local":true,"trusted_no_truncation":true,"port":11434}],
         "budget":{"workspace":root,"limit_tokens":32768,"max_input_tokens":2048}});
     std::fs::write(&config, settings.to_string()).unwrap();
     for (host, text) in [

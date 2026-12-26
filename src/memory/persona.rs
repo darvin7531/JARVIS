@@ -87,29 +87,57 @@ fn checkpoint(db: &Connection, host: &str) -> Result<Value> {
             |r| r.get(0),
         )
         .optional()?;
-    raw.map_or(Ok(Value::Null), |data| {
-        serde_json::from_str(&data).map_err(|_| DENIED)
-    })
+    let Some(raw) = raw else {
+        return Ok(Value::Null);
+    };
+    let report: Value = serde_json::from_str(&raw).map_err(|_| DENIED)?;
+    if report["learning"]["expires"].as_i64().unwrap_or(i64::MAX) <= now(db)? {
+        return Ok(Value::Null);
+    }
+    if let Some(hash) = report["learning"]["draft"].as_str() {
+        if !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bundles WHERE host=? AND digest=? AND state='draft')",
+            [host, hash],
+            |r| r.get::<_, bool>(0),
+        )? {
+            return Ok(Value::Null);
+        }
+    }
+    Ok(report)
 }
 
 pub(crate) fn idle(
     root: &Path,
     hosts: &[String],
     store: &mut jarvis::storage::SqliteStore,
+    model: Option<crate::chat::Config>,
 ) -> Result<()> {
     let mut db = open(root, false)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for alias in hosts {
         let host = canonical(&tx, alias)?;
         let (revision, profile) = load(&tx, &host)?;
-        if profile.is_none() || !checkpoint(&tx, &host)?.is_null() {
+        let Some(profile) = profile else { continue };
+        if !checkpoint(&tx, &host)?.is_null() {
             continue;
         }
-        let key = digest(format!("persona_v1:{host}:{revision}"));
+        let review = model.is_some()
+            && profile
+                .values()
+                .flat_map(|choices| choices.values())
+                .any(|signal| signal.negative > 0 || signal.positive >= 2);
+        let batch = consolidation::episodes(&tx, &host)?;
+        let key = digest(format!("persona_v2:{host}:{revision}:{batch:?}"));
         let mut outcome = Ok(());
         let admitted = store
             .admit_consolidation(&key, || {
-                outcome = consolidate(&tx, &host).and_then(|report| {
+                outcome = consolidate(&tx, &host).and_then(|mut report| {
+                    if !batch.is_empty() {
+                        report["learning"] = consolidation::reflect(&tx, &host, &batch)?;
+                    }
+                    if review {
+                        report["reflection"] = json!("inconclusive");
+                    }
                     tx.execute(
                         "INSERT OR REPLACE INTO persona_checkpoint VALUES(?,?,?)",
                         params![host, revision, report.to_string()],
@@ -120,8 +148,19 @@ pub(crate) fn idle(
             })
             .map_err(|_| DENIED)?;
         outcome?;
-        if admitted {
-            tx.commit()?;
+        if !admitted {
+            break;
+        }
+        tx.commit()?;
+        // Commit the conservative verdict before dispatch. Never replay after a crash.
+        if let Some(config) = model.filter(|_| review) {
+            let signals = serde_json::to_string(&profile).map_err(|_| DENIED)?;
+            let assessment = crate::chat::reflect(config, &signals).map_err(Error::Chat)?;
+            db.execute(
+                "UPDATE persona_checkpoint SET report=json_set(report,'$.reflection',?)
+                 WHERE host=? AND revision=? AND json_extract(report,'$.reflection')='inconclusive'",
+                params![assessment, host, revision],
+            )?;
         }
         break;
     }
