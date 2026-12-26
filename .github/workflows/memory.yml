@@ -39,6 +39,7 @@ jobs:
             test ! -s "$RUNNER_TEMP/out"
             jq -e --arg expected "$expected" '.error == $expected' "$RUNNER_TEMP/err"
           }
+          bash tests/fixtures/pinned_systemd.sh
           reject diagnostic_denied other.service "$pin" 5000
           reject diagnostic_timeout "$unit" "$pin" 1
           reject diagnostic_denied "$unit" 00000000000000000000000000000000 5000
