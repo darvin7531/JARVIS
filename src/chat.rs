@@ -906,6 +906,48 @@ mod claim_inference_regression {
     }
 
     #[test]
+    fn foreground_arriving_after_reflection_reservation_prevents_dispatch() {
+        let root = std::env::temp_dir().join(format!("idle-reserved-{}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["internal"],
+                "trusted_local":true,"trusted_no_truncation":true,"port":port}],
+            "limits":{"timeout_seconds":1},
+            "budget":{"workspace":root,"limit_tokens":1000,"max_input_tokens":512}
+        }))
+        .unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+            reflect(config, "{}")
+        });
+        barrier.wait();
+        store
+            .create_task(
+                &Task {
+                    id: "primary".into(),
+                    version: 1,
+                    title: "primary".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("primary", "mock/item").unwrap();
+        store.set_task_policy("primary", None, true, 0).unwrap();
+        barrier.wait();
+        assert_eq!(worker.join().unwrap(), Err("foreground_pending"));
+        assert!(listener.accept().is_err());
+        assert!(store.pending_inference().unwrap().is_empty());
+        assert!(store.claim_inference_task("primary").unwrap().is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn invalidated_claim_after_reservation_never_dispatches() {
         for case in ["cancel", "expiry", "generation"] {
             let root =

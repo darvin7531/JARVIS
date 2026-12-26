@@ -5,7 +5,10 @@ set -euo pipefail
 root=$(mktemp -d "$RUNNER_TEMP/ssh.XXXXXXXX")
 cleanup() {
     if [[ -f "$root/pid" ]]; then sudo kill "$(cat "$root/pid")" || :; fi
-    if [[ -f "$root/account" ]]; then sudo userdel jarvisprobe; fi
+    if [[ -f "$root/account" ]]; then
+        sudo systemctl stop "user-$(id -u jarvisprobe).slice"
+        sudo userdel jarvisprobe
+    fi
     sudo rm -f /run/sshd/jarvis-probe-read /run/sshd/jarvis-probe-keys
     rm -rf -- "$root"
 }
@@ -59,6 +62,9 @@ if probe 5000 > "$root/out" 2> "$root/err"; then exit 1; fi
 test ! -s "$root/out"
 jq -e '.error == "diagnostic_denied"' "$root/err"
 pin host
+if ssh -F /dev/null -oBatchMode=yes -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes \
+    -oGlobalKnownHostsFile=/dev/null -oUserKnownHostsFile="$root/known_hosts" \
+    -i "$root/client" -p 18222 jarvisprobe@127.0.0.1 unsupported; then exit 1; fi
 probe 5000 | jq -e --arg id "$(systemctl show "$unit" -p InvocationID --value)" \
     '.verdict == "PASS" and .invocation == $id and .logs == ["jarvis-r08-ready"]'
 if probe 0 > "$root/out" 2> "$root/err"; then exit 1; fi

@@ -13,7 +13,7 @@ jobs:
           toolchain: 1.89.0
           components: rustfmt
       - run: cargo test --locked --no-fail-fast --test memory --test agent_model_loop --test r08_skills --test r08_persona --test agent_observation_negative
-      - run: cargo test --locked --bin jarvis -- memory::catalog::tests memory::formula::isolation
+      - run: cargo test --locked --bin jarvis -- memory::catalog::tests memory::formula::isolation foreground_arriving_after_reflection
       - name: Read one pinned disposable systemd invocation
         env:
           JARVIS_R08_CI: fixture
