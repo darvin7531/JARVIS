@@ -967,7 +967,11 @@ fn context_window_reserves_output_before_dispatch_and_checks_usage() {
         assert_eq!(body["options"]["num_predict"], 64);
         assert_eq!(body["prompt"], "a".repeat(160));
         let reply = r#"{"response":"unsafe","done":true,"done_reason":"stop","prompt_eval_count":193,"eval_count":1}"#;
-        writeln!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}").unwrap();
+        writeln!(
+            socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}"
+        )
+        .unwrap();
     });
     let over = run(&settings, &prompt);
     assert!(over

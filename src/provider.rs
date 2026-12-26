@@ -27,6 +27,10 @@ pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
 }
+pub struct ContextBounds {
+    pub input: u32,
+    pub window: u32,
+}
 pub struct Request<'a> {
     pub model: &'a str,
     pub prompt: &'a str,
@@ -122,7 +126,11 @@ impl Ollama {
         emit: &mut dyn FnMut(&str),
         max_input_tokens: Option<u32>,
     ) -> Result<Usage, Error> {
-        self.generate_bounded_json(r, cancelled, emit, max_input_tokens, None, None)
+        let bounds = max_input_tokens.map(|input| ContextBounds {
+            input,
+            window: input,
+        });
+        self.generate_bounded_json(r, cancelled, emit, bounds, None, None)
     }
 
     pub fn generate_bounded_json(
@@ -130,7 +138,7 @@ impl Ollama {
         r: &Request<'_>,
         cancelled: &Arc<AtomicBool>,
         emit: &mut dyn FnMut(&str),
-        max_input_tokens: Option<u32>,
+        bounds: Option<ContextBounds>,
         format: Option<&serde_json::Value>,
         system: Option<&str>,
     ) -> Result<Usage, Error> {
@@ -145,9 +153,10 @@ impl Ollama {
         if let Some(format) = format {
             payload["format"] = format.clone();
         }
-        if let Some(bound) = max_input_tokens {
-            payload["options"]["num_ctx"] = bound.into();
+        if let Some(bound) = &bounds {
+            payload["options"]["num_ctx"] = bound.window.into();
         }
+        let max_input_tokens = bounds.map(|bound| bound.input);
         let payload = serde_json::to_vec(&payload).map_err(|_| Error::InvalidRequest)?;
         check_deadline(r, cancelled)?;
         let parent = std::process::id();

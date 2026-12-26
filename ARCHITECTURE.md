@@ -8,7 +8,7 @@ Single-owner Linux Core. Rust modules share one authority boundary. A model, ski
 | `src/storage.rs` | `SqliteStore`, task revisions, claims, one-shot decisions, budgets, pending effects and recovery in `jarvis.sqlite3` | `storage`, `durable_proposal`, `shared_budget`, `recovery_cli` |
 | `src/agent.rs` | `run_owner_inner` ties the task to model proposals, observations and independent readback | `agent_model_loop`, `agent_observation_crash`, `agent_reconciliation` |
 | `src/tool_policy.rs` | `discover_tools` filters visibility; `validate_request` and broker recheck actual calls | `scoped_discovery`, `tool_broker`, `isolated_executor` |
-| `src/inference.rs`, `chat.rs`, `provider.rs`, `secret_store.rs` | `route`, bounded requests, `Provider`, usage and credentials | `router_policy`, `chat_security`, `provider_ollama`, `secret_store` |
+| `src/inference.rs`, `chat.rs`, `chat/context.rs`, `provider.rs`, `secret_store.rs` | `route`, context admission before reservation, `Provider`, usage and credentials | `router_policy`, `chat_security`, `provider_ollama`, `secret_store` |
 | `src/memory.rs`, `src/memory/` | Core-only notes and verified episodes, scoped retrieval and pinned declarative bundles in `memory.sqlite3` | `memory`, `agent_model_loop` |
 
 ## Observation verification

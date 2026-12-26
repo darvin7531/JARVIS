@@ -71,7 +71,8 @@ fn real_ollama_budgeted_cli() {
     drop(SqliteStore::create(&root).unwrap());
     let config = root.join("config.json");
     fs::write(&config, serde_json::json!({
-        "models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],
+        "models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],
+            "trusted_no_truncation":true,"port":11434,"context":{"window_tokens":2048,"template_tokens":64}}],
         "budget":{"workspace":root,"limit_tokens":2176,"max_input_tokens":2048}
     }).to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -89,7 +90,7 @@ fn real_ollama_budgeted_cli() {
     let usage: serde_json::Value = serde_json::from_slice(&result.stderr).unwrap();
     let input = usage["input_tokens"].as_u64().unwrap();
     let output = usage["output_tokens"].as_u64().unwrap();
-    assert!(input > 0 && output > 0 && output <= 128);
+    assert!(input > 0 && input <= 1920 && output > 0 && output <= 128);
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let tokens: i64 = db
         .query_row("SELECT sum(tokens) FROM inference_budget", [], |r| r.get(0))

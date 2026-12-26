@@ -1,4 +1,6 @@
-use crate::provider::{Ollama, Request};
+mod context;
+
+use crate::provider::{ContextBounds, Ollama, Request};
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, RouteError, Tier};
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::signal::{SIGINT, SIGTERM};
@@ -78,6 +80,8 @@ struct Model {
     trusted_local: bool,
     #[serde(default)]
     trusted_no_truncation: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<context::Profile>,
 }
 fn tier(s: &str) -> Option<Tier> {
     match s {
@@ -557,12 +561,39 @@ fn configured_inference(
             .ok_or("unsupported_runtime")?
     };
     let budget = config.budget.as_ref().ok_or("invalid_config")?;
-    // ponytail: byte precheck is not tokenization; runtime must enforce context and usage.
-    if expires.is_some() && prompt.len() > budget.max_input_tokens as usize {
-        return Err("budget_exceeded");
+    let mut claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
+    if let Some(Reply::Choice(options) | Reply::Reflection(options)) = &reply {
+        claim_schema["properties"]["value"]["enum"] = serde_json::json!(options);
     }
+    let proposal_schema = serde_json::json!({"oneOf":[
+        {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
+        {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
+        claim_schema
+    ]});
+    let format = reply.as_ref().map(|mode| match mode {
+        Reply::Decision => &proposal_schema,
+        _ => &claim_schema,
+    });
+    let bounds = if let Some(profile) = &config.models[index].context {
+        profile.admit(
+            budget.max_input_tokens,
+            config.limits.max_tokens,
+            prompt,
+            style.as_deref(),
+            format,
+        )?
+    } else {
+        // Existing profiles use the input cap as num_ctx, including the agent byte guard.
+        if expires.is_some() && prompt.len() > budget.max_input_tokens as usize {
+            return Err("budget_exceeded");
+        }
+        ContextBounds {
+            input: budget.max_input_tokens,
+            window: budget.max_input_tokens,
+        }
+    };
     let mut reservation = {
-        let amount = u64::from(budget.max_input_tokens) + u64::from(config.limits.max_tokens);
+        let amount = u64::from(bounds.input) + u64::from(config.limits.max_tokens);
         if amount > budget.limit_tokens {
             return Err("budget_exceeded");
         }
@@ -637,15 +668,6 @@ fn configured_inference(
     }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
-    let mut claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
-    if let Some(Reply::Choice(options) | Reply::Reflection(options)) = &reply {
-        claim_schema["properties"]["value"]["enum"] = serde_json::json!(options);
-    }
-    let proposal_schema = serde_json::json!({"oneOf":[
-        {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
-        {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
-        claim_schema
-    ]});
     let result = Ollama {
         port: config.models[index].port,
         trusted_no_truncation: config.models[index].trusted_no_truncation,
@@ -659,14 +681,8 @@ fn configured_inference(
                 cancelled.store(true, Ordering::Relaxed);
             }
         },
-        Some(budget.max_input_tokens),
-        reply.map(|mode| {
-            if !matches!(mode, Reply::Decision) {
-                &claim_schema
-            } else {
-                &proposal_schema
-            }
-        }),
+        Some(bounds),
+        format,
         style.as_deref(),
     );
     {
