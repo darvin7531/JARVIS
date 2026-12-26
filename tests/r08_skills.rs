@@ -540,9 +540,6 @@ fn local_factory_to_verified_sensor_read() {
     assert_eq!(result["calibration"]["digest"], pin);
     call("ungrant", &["lab", pin, "run-public"], true);
     read("withdrawn", false);
-    let audit = call("audit", &["lab", "0"], true);
-    assert!(audit.as_array().unwrap().iter().any(|e| e["event"] == "activated" && e["digest"] == pin));
-    assert!(audit.as_array().unwrap().iter().any(|e| e["event"] == "ungranted"));
     let used: i64 = core
         .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
         .unwrap();
@@ -678,6 +675,18 @@ fn manifest_cannot_grant_or_replace_an_unrelated_tool() {
     drop(db);
     assert_eq!(call("run", &["lab", pin, "7"], true)["value"], 2);
     call("ungrant", &["lab", pin, "run-public"], true);
+    let audit = call("audit", &["lab", "0"], true);
+    assert!(audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["event"] == "activated" && e["digest"] == pin));
+    assert!(audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["event"] == "ungranted"));
+    assert_eq!(call("audit", &["other", "0"], true), json!([]));
     call("run", &["lab", pin, "7"], false);
     call("activate", &["lab", pin], false);
     assert_eq!(call("discover", &["lab"], true), json!([]));

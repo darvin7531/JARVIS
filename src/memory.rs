@@ -51,10 +51,6 @@ fn output(value: &impl Serialize) -> Result<()> {
 }
 
 fn audit_failure(db: &Connection, host: &str, event: &str) -> Result<()> {
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS extension_audit(
-            host TEXT NOT NULL, event TEXT NOT NULL, at INTEGER DEFAULT(unixepoch()))",
-    )?;
     db.execute(
         "INSERT INTO extension_audit(host,event) VALUES(?,?)",
         [host, event],
@@ -103,7 +99,26 @@ fn schema(db: &mut Connection, init: bool) -> Result<()> {
         )?;
     }
     records::migrate(db)?;
-    persona::init(db)
+    persona::init(db)?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS extension_audit(
+            host TEXT NOT NULL, event TEXT NOT NULL, at INTEGER DEFAULT(unixepoch()));
+         CREATE TRIGGER IF NOT EXISTS bundle_transition AFTER UPDATE OF state ON bundles
+         WHEN NEW.state!=OLD.state BEGIN
+           INSERT INTO extension_audit(host,event) VALUES(NEW.host,
+             (CASE WHEN NEW.state='active' THEN 'activated'
+                   WHEN OLD.state='active' AND NEW.state='approved' THEN 'retired'
+                   ELSE NEW.state END) || ':' || NEW.digest);
+         END;
+         CREATE TRIGGER IF NOT EXISTS invalidate_procedure AFTER UPDATE ON entries
+         WHEN OLD.kind='procedure' BEGIN
+           DELETE FROM bundles WHERE host=OLD.host
+             AND json_extract(content,'$.learning.correction[0]')=OLD.id;
+           UPDATE persona_checkpoint SET report=json_set(json_remove(report,'$.learning'),'$.dirty',1)
+             WHERE host=OLD.host;
+         END;",
+    )?;
+    Ok(())
 }
 
 fn canonical(db: &Connection, alias: &str) -> Result<String> {
@@ -350,6 +365,20 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let value = match (action, args) {
         ("backup", []) => recovery::backup(&tx)?,
+        ("audit", [alias, after]) => {
+            let host = canonical(&tx, alias)?;
+            let after: u32 = after.parse().map_err(|_| DENIED)?;
+            let mut query = tx.prepare(
+                "SELECT rowid,event,at FROM extension_audit WHERE host=? AND rowid>? ORDER BY rowid LIMIT 32",
+            )?;
+            let rows = query.query_map(params![host, after], |row| {
+                let raw: String = row.get(1)?;
+                let (event, hash) = raw.split_once(':').unwrap_or((&raw, ""));
+                Ok(json!({"id":row.get::<_,i64>(0)?,"event":event,"digest":hash,
+                    "at":row.get::<_,i64>(2)?,"classification":"internal"}))
+            })?;
+            Value::Array(rows.collect::<rusqlite::Result<_>>()?)
+        }
         ("catalog", [host, "task", task, rev, rest @ ..]) => {
             let current = jarvis::storage::SqliteStore::open(root)
                 .and_then(|store| store.task(task))

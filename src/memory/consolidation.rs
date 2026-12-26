@@ -18,6 +18,32 @@ pub(super) fn reflect(db: &Connection, host: &str, batch: &[(i64, i64)]) -> Resu
         Err(Error::Chat("memory_denied")) => return Ok(report),
         Err(error) => return Err(error),
     };
+    // A pending owner correction takes precedence over the existing guide.
+    let corrected: Option<(String, i64)> = db
+        .query_row(
+            "SELECT b.digest,e.expires FROM bundles b JOIN entries e
+             ON e.id=json_extract(b.content,'$.learning.correction[0]') AND e.host=b.host
+             WHERE b.host=? AND b.state='draft' AND e.expires>unixepoch()
+             AND json_extract(b.content,'$.learning.replaces') IS
+             (SELECT digest FROM bundles WHERE host=b.host AND name=b.name AND state='active')
+             ORDER BY b.id DESC LIMIT 1",
+            [host],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((hash, expires)) = corrected {
+        match skills::load(db, host, &hash) {
+            Err(Error::Chat("memory_denied")) => return Ok(report),
+            Err(error) => return Err(error),
+            Ok((bundle, _)) => {
+                report["episodes"] = json!(bundle)["learning"]["episodes"].take();
+                report["expires"] = json!(expires.min(report["expires"].as_i64().ok_or(DENIED)?));
+                report["status"] = json!("owner_review_required");
+                report["draft"] = json!(hash);
+                return Ok(report);
+            }
+        }
+    }
     // Do not propose a replacement on every read or revive rejected evidence.
     let previous: Option<(String, String)> = db
         .query_row(

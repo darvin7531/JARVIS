@@ -79,7 +79,22 @@ pub(super) fn correct(
     {
         return Err(DENIED);
     }
-    Ok(json!({"id":id,"revision":next}))
+    let mut result = json!({"id":id,"revision":next});
+    let procedure: bool = db.query_row(
+        "SELECT kind='procedure' FROM entries WHERE id=? AND host=?",
+        params![id, host],
+        |r| r.get(0),
+    )?;
+    if procedure {
+        match skills::learn(db, host, Some(([id, next], &edit.text))) {
+            Ok(proposal) => result["proposal"] = proposal,
+            Err(Error::Chat("memory_denied")) => {
+                result["reason"] = json!("insufficient_or_conflicting")
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {

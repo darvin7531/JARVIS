@@ -124,21 +124,25 @@ pub(in crate::memory) fn factory(
     if !config.budget_is_in(root) {
         return Err(DENIED);
     }
+    let expression = match opcode {
+        "add" => "+",
+        "sub" => "-",
+        _ => "*",
+    };
     let prompt = format!(
-        "Write one postfix integer program for a public sensor reading x. \
-         {purpose} {n}. Use add for addition, sub for subtraction, mul for multiplication. \
-         Return a claim with the program as value."
+        "Convert the expression into postfix code. Return kind claim and the program as value.\n\
+         x + 7 => x 7 add\nx - 4 => x 4 sub\nx * 9 => x 9 mul\nx {expression} {n} =>"
     );
     let choices = ["add", "sub", "mul"]
         .map(|op| format!("x {n} {op}"))
         .to_vec();
     let code = crate::chat::local_choice(config, &prompt, choices, false).map_err(Error::Chat)?;
     if code != format!("x {n} {opcode}") {
-        return Err(DENIED);
+        return Err(Error::Chat("factory_spec_mismatch"));
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     if canonical(&tx, alias)? != host || version(&tx)? != next {
-        return Err(DENIED);
+        return Err(Error::Chat("factory_stale"));
     }
     let document = format!(
         "---\nname: {name}\ndescription: {purpose} {n} (public sensor calibration).\n---\n{code}"
@@ -181,6 +185,12 @@ pub(in crate::memory) fn init(db: &Connection) -> Result<()> {
         "CREATE TABLE IF NOT EXISTS formula_checks(digest TEXT PRIMARY KEY, evidence TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS formula_review(
             digest TEXT PRIMARY KEY, vectors TEXT NOT NULL, approved TEXT, granted TEXT);
+         CREATE TRIGGER IF NOT EXISTS formula_authority AFTER UPDATE OF granted ON formula_review
+         WHEN NEW.granted IS NOT OLD.granted BEGIN
+           INSERT INTO extension_audit(host,event)
+             SELECT host,(CASE WHEN NEW.granted IS NULL THEN 'ungranted:' ELSE 'granted:' END) || digest
+             FROM bundles WHERE digest=NEW.digest;
+         END;
          CREATE TRIGGER IF NOT EXISTS retire_formula AFTER UPDATE OF state ON bundles
          WHEN (OLD.state='active' AND NEW.state!='active') OR NEW.state='revoked' BEGIN
            UPDATE formula_review SET granted=NULL WHERE digest=OLD.digest;

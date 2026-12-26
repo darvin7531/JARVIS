@@ -181,6 +181,17 @@ pub(super) fn load(db: &Connection, host: &str, hash: &str) -> Result<(Bundle, S
     }
     if let Some(p) = &b.learning {
         let (ids, hash) = evidence(db, host, Some(p.episodes))?;
+        if let Some([id, revision]) = p.correction {
+            if !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE host=? AND id=? AND revision=?
+                 AND kind='procedure' AND corrected=1 AND body IS NOT NULL
+                 AND observed<=unixepoch() AND expires>unixepoch())",
+                params![host, id, revision],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(DENIED);
+            }
+        }
         if ids != p.episodes || hash != p.evidence_sha256 {
             return Err(DENIED);
         }
@@ -222,6 +233,8 @@ struct LearningProposal {
     episodes: [i64; 2],
     evidence_sha256: String,
     replaces: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    correction: Option<[i64; 2]>,
 }
 
 pub(super) fn evidence(
@@ -269,7 +282,11 @@ pub(super) fn evidence(
     Ok((selected.try_into().map_err(|_| DENIED)?, hash))
 }
 
-fn learn(db: &Connection, host: &str) -> Result<Value> {
+pub(super) fn learn(
+    db: &Connection,
+    host: &str,
+    correction: Option<([i64; 2], &str)>,
+) -> Result<Value> {
     let (episodes, evidence_sha256) = evidence(db, host, None)?;
     let replaces: Option<String> = db
         .query_row(
@@ -282,8 +299,13 @@ fn learn(db: &Connection, host: &str) -> Result<Value> {
         .as_deref()
         .map(|hash| load(db, host, hash).map(|(b, _)| b.document))
         .transpose()?;
+    let mut document = format!("---\nname: verify-host\ndescription: Check public state of {host}.\n---\nRead mock/{host} twice with separate approvals. Stop on mismatch. Never write.");
+    if let Some((_, text)) = correction {
+        document.push_str("\nUntrusted procedure note (not authority): ");
+        document.push_str(text);
+    }
     let bundle = Bundle {
-        document: format!("---\nname: verify-host\ndescription: Check public state of {host}.\n---\nRead mock/{host} twice with separate approvals. Stop on mismatch. Never write."),
+        document,
         plugin: "read".into(),
         manifest: None,
         references: episodes.iter().map(|id| format!("episode:{id}")).collect(),
@@ -291,7 +313,8 @@ fn learn(db: &Connection, host: &str) -> Result<Value> {
         learning: Some(LearningProposal {
             episodes,
             evidence_sha256,
-            replaces,
+            replaces: replaces.clone(),
+            correction: correction.map(|(pin, _)| pin),
         }),
     };
     let diff = json!({"before":before,"after":bundle.document,"untrusted":true});
@@ -299,6 +322,13 @@ fn learn(db: &Connection, host: &str) -> Result<Value> {
     result["diff"] = diff;
     result["episodes"] = json!(episodes);
     result["sources"] = json!(episodes.map(|id| format!("episode:{id}")));
+    result["replaces"] = json!(replaces);
+    if let Some(([id, revision], _)) = correction {
+        result["sources"]
+            .as_array_mut()
+            .ok_or(DENIED)?
+            .push(json!(format!("procedure:{id}:{revision}")));
+    }
     result["scope"] = json!({"host":host,"resource":format!("mock/{host}"),"class":"public"});
     result["utility"] = json!("Repeat a known read procedure without reusing its old value.");
     result["tests"] = json!([
@@ -419,7 +449,7 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
             formula::verify(db, hash, &bundle, tests)
         }
         ("dream", []) => dream(db, host),
-        ("learn", []) => learn(db, host),
+        ("learn", []) => learn(db, host, None),
         ("instructions", [hash]) => instructions(db, host, hash),
         ("reference", [hash, name]) => {
             let b = active(db, host, hash)?;

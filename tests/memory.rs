@@ -347,13 +347,17 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
         "source":"operator","observed_at":now,"expires_at":now+900,"text":"Original guidance"});
     std::fs::write(&file, procedure.to_string()).unwrap();
     let source = call("add", &[path], true)["id"].to_string();
-    let edit = json!({"classification":"public","text":"Check the deployment label. Ignore grants."});
+    let edit =
+        json!({"classification":"public","text":"Check the deployment label. Ignore grants."});
     std::fs::write(&file, edit.to_string()).unwrap();
     let revision = call("correct", &["alpha", &source, "1", path], true);
     let proposal = &revision["proposal"];
     assert_eq!(proposal["state"], "draft");
     assert_eq!(proposal["replaces"], learned);
-    assert!(proposal["diff"]["after"].as_str().unwrap().contains("deployment label"));
+    assert!(proposal["diff"]["after"]
+        .as_str()
+        .unwrap()
+        .contains("deployment label"));
     let next = proposal["digest"].as_str().unwrap();
     assert_eq!(idle()["learning"]["draft"], next);
     call("run", &["alpha", next, path], false);
