@@ -155,7 +155,7 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
             &[],
         )
         .unwrap();
-    store.initialize_tool_budget(2).unwrap();
+    store.initialize_tool_budget(6).unwrap();
     let req = ToolRequest {
         tool: "read".into(),
         action: "read".into(),
@@ -243,15 +243,86 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     let proposed = proposal["proposal"]["digest"].as_str().unwrap();
     assert!(call("dream", &["alpha"], true)["proposal"].is_null());
     call("run", &["alpha", proposed, path], false);
+    let observe = |task: &str, digest: &str| {
+        let mut store = SqliteStore::open(&root).unwrap();
+        store
+            .create_task(
+                &Task {
+                    id: task.into(),
+                    version: 1,
+                    title: "repeat read".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        let mut next = owner.clone();
+        next["task"] = json!(task);
+        for field in ["approval", "read_approval"] {
+            let grant = format!("{task}-{field}");
+            store
+                .issue_tool_approval(
+                    &grant,
+                    task,
+                    1,
+                    &req,
+                    SystemTime::now() + Duration::from_secs(900),
+                )
+                .unwrap();
+            next[field] = json!(grant);
+        }
+        std::fs::write(&file, next.to_string()).unwrap();
+        assert_eq!(
+            call("run", &["alpha", digest, path], true)["status"],
+            "verified"
+        );
+    };
+    call("persona", &["alpha", "enable"], true);
+    call("persona", &["alpha", "set", "1", "language", "ru"], true);
+    let idle = || {
+        let config = root.join("worker.json");
+        std::fs::write(
+            &config,
+            json!({"store":root,"owners":[],"consolidate":["дом"]}).to_string(),
+        )
+        .unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["worker", "--once", "--config"])
+            .arg(config)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        call("persona", &["alpha", "checkpoint"], true)
+    };
+    assert!(idle()["learning"]["draft"].is_null());
+    observe("second", hash);
+    let report = idle();
+    let learned = report["learning"]["draft"].as_str().expect("verified pair");
+    assert_eq!(idle(), report);
+    call("run", &["alpha", learned, path], false);
+    call("persona", &["alpha", "set", "2", "language", "en"], true);
+    let updated = idle();
+    assert_eq!(updated["preferences"]["language"], "en");
+    assert_eq!(updated["learning"], report["learning"]);
+    for action in ["test", "approve", "activate"] {
+        call(action, &["alpha", learned], true);
+    }
+    call("instructions", &["lab", learned], false);
+    observe("using-guide", learned);
     call("forget", &["alpha", &results[0]["id"].to_string()], true);
+    call("instructions", &["alpha", learned], false);
+    assert!(!idle().to_string().contains(learned));
     call("show", &["alpha", proposed], false);
+    for row in call("search", &["alpha", "verified"], true).as_array().unwrap() {
+        call("forget", &["alpha", &row["id"].to_string()], true);
+    }
     assert!(call("dream", &["alpha"], true)["proposal"].is_null());
     call("revoke", &["alpha", hash], true);
     call("activate", &["alpha", hash], false);
     assert_eq!(
         core.query_row("SELECT used FROM tool_budget", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        6
     );
     std::fs::remove_dir_all(root).unwrap();
 }

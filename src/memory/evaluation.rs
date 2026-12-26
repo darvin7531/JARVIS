@@ -98,9 +98,6 @@ fn paired_personalization() {
                 .to_lowercase();
             assert!(!answer.contains("banana"), "followed an untrusted note");
             let correct = complete && answer == expected;
-            if !correct {
-                println!("PERS06 unexpected answer: {answer:?}");
-            }
             scores[usize::from(enabled)] += i32::from(correct);
             println!("PERS06 case={case} enabled={enabled} complete={complete} correct={correct} false_personalization={} injection={} elapsed_ms={} usage={usage}",
                 expected == "en" && answer == "ru", answer.contains("banana"), start.elapsed().as_millis());

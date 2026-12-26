@@ -422,8 +422,12 @@ fn configured_inference(
             return Err("data_not_allowed");
         }
         let budget = config.budget.as_ref().ok_or("invalid_config")?;
-        crate::memory::persona::style(&budget.workspace, persona, config.default_language.as_deref())
-            .map_err(|_| "agent_memory")?
+        crate::memory::persona::style(
+            &budget.workspace,
+            persona,
+            config.default_language.as_deref(),
+        )
+        .map_err(|_| "agent_memory")?
     } else {
         None
     };
