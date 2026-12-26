@@ -46,8 +46,43 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
     )
     .unwrap();
     drop(db);
-    let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
-    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":2048}});
+    let mut owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Use the read tool with action read on public resource mock/item, then report the observed value.","max_steps":2});
+    let miss = std::env::var_os("JARVIS_TEST_DISCOVERY").is_some();
+    if miss {
+        owner["tool_query"] = json!("nonexistentcapability");
+        let memory = |action: &str, args: &[&str]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["memory", action])
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{action}: {out:?}");
+            out.stdout
+        };
+        memory("init", &[]);
+        memory("alias", &["item", "lab"]);
+        let path = root.join("bundle.json");
+        let mut versions = Vec::new();
+        for n in 0..256 {
+            let document = format!("---\nname: audit-{n}\ndescription: Check inventory group {n}\n---\nRead the inventory.");
+            let bundle = json!({"SKILL.md":document,"plugin":"read"});
+            std::fs::write(&path, bundle.to_string()).unwrap();
+            let draft = memory("draft", &["item", path.to_str().unwrap()]);
+            let draft: Value = serde_json::from_slice(&draft).unwrap();
+            let hash = draft["digest"].as_str().unwrap();
+            for action in ["test", "approve", "activate"] {
+                memory(action, &["item", hash]);
+            }
+            versions.push(hash.to_owned());
+        }
+        let counts = memory("catalog", &["item", "categories"]);
+        let counts: Value = serde_json::from_slice(&counts).unwrap();
+        assert_eq!(counts, json!({"skills":256,"read":1}));
+        println!("X01 catalog={counts}");
+        owner["skill_versions"] = json!(versions);
+    }
+    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"trusted_local":miss,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -70,6 +105,9 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!((state.1, state.2, state.3), (2, 1, 0));
+    if miss {
+        assert_eq!(state.0, 4, "category, selection, dispatch and claim");
+    }
     let result: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(result["status"], "verified");
     assert_eq!(result["observed"], "ready");
@@ -97,6 +135,25 @@ fn configured_model_decides_again_using_untrusted_observation() {
     for (case, value) in [
         ("repeat", "repeat"),
         ("finish", "finish"),
+        ("revoked", "finish"),
+        ("replaced", "finish"),
+        ("v1", "ready"),
+        ("v1_reject", "ready"),
+        ("v1_mismatch", "unexpected"),
+        ("v1_fix", "ready"),
+        ("v1_again", "ready"),
+        ("v1_tool", "ready"),
+        ("v1_forged", "ready"),
+        ("v1_tamper", "ready"),
+        ("v1_array", "ready"),
+        ("v1_claim", "ready"),
+        ("v1_changed", "ready"),
+        ("v1_drop", "ready"),
+        ("v1_blocked", "ready"),
+        ("v1_invalid", "ready"),
+        ("v1_fake_pass", "ready"),
+        ("v1_tokens", "ready"),
+        ("v1_steps", "ready"),
         ("outside", "repeat"),
         ("budget", "repeat"),
         ("disconnect", "repeat"),
@@ -175,59 +232,21 @@ fn configured_model_decides_again_using_untrusted_observation() {
         let port = listener.local_addr().unwrap().port();
         let server_root = root.clone();
         let server = std::thread::spawn(move || {
-            let count = if matches!(
-                case,
-                "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay"
-            ) {
-                3
-            } else {
-                2
+            let count = match case {
+                "v1_fix" | "v1_again" => 5,
+                "v1_tool" | "v1_forged" | "v1_tokens" | "v1_tamper" | "v1_claim" => 4,
+                "v1_drop" | "v1_array" => 4,
+                "v1_changed" => 2,
+                _ if case.starts_with("v1") => 3,
+                "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay" => 3,
+                _ => 2,
             };
             let mut prompts = Vec::new();
+            let db_path = server_root.join("jarvis.sqlite3");
+            let database = || rusqlite::Connection::open(&db_path).unwrap();
             for i in 0..count {
-                let deadline = std::time::Instant::now() + Duration::from_secs(20);
-                let mut stream = loop {
-                    match listener.accept() {
-                        Ok((s, _)) => break s,
-                        Err(e)
-                            if e.kind() == std::io::ErrorKind::WouldBlock
-                                && std::time::Instant::now() < deadline =>
-                        {
-                            std::thread::sleep(Duration::from_millis(10))
-                        }
-                        Err(e) => panic!("provider request {i}: {e}"),
-                    }
-                };
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
-                let mut bytes = Vec::new();
-                let mut buf = [0; 4096];
-                loop {
-                    let n = stream.read(&mut buf).unwrap();
-                    if n == 0 {
-                        break;
-                    }
-                    bytes.extend_from_slice(&buf[..n]);
-                    if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let headers = String::from_utf8_lossy(&bytes[..end]);
-                        let len: usize = headers
-                            .lines()
-                            .find_map(|l| {
-                                l.to_ascii_lowercase()
-                                    .strip_prefix("content-length:")
-                                    .and_then(|s| s.trim().parse().ok())
-                            })
-                            .unwrap();
-                        if bytes.len() >= end + 4 + len {
-                            break;
-                        }
-                    }
-                }
-                let text = String::from_utf8(bytes).unwrap();
-                let body: Value =
-                    serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
-                if i == 2 || (i == 1 && case == "budget") {
+                let (stream, body) = receive(&listener, i);
+                if i >= 2 || (i == 1 && matches!(case, "budget" | "v1_steps")) {
                     assert_eq!(body["format"]["properties"]["kind"]["const"], "claim");
                 } else {
                     let request = &body["format"]["oneOf"][0]["properties"]["request"];
@@ -237,11 +256,112 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     );
                 }
                 let prompt = body["prompt"].as_str().unwrap().to_owned();
-                if case == "disconnect" && i == 1 {
+                if case == "revoked" {
+                    let view: Value = serde_json::from_str(&prompt).unwrap();
+                    let hash = view["memory_untrusted"]["skill"]["digest"]
+                        .as_str()
+                        .unwrap();
+                    let revoked = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                        .args(["memory", "revoke"])
+                        .arg(&server_root)
+                        .args(["item", hash])
+                        .output()
+                        .unwrap();
+                    assert!(revoked.status.success());
+                    respond(stream, json!({"kind":"tool","request":read}));
+                    break;
+                }
+                if case == "replaced" && i == 1 {
+                    let replacement =
+                        std::fs::read_to_string(server_root.join("replacement")).unwrap();
+                    let activated = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                        .args(["memory", "activate"])
+                        .arg(&server_root)
+                        .args(["item", &replacement])
+                        .output()
+                        .unwrap();
+                    assert!(activated.status.success(), "{activated:?}");
+                }
+                if matches!(case, "v1_fix" | "v1_drop") && i == 3 {
+                    let checkpoint: String = database()
+                        .query_row(
+                            "SELECT event FROM events ORDER BY id DESC LIMIT 1",
+                            [],
+                            |r| r.get(0),
+                        )
+                        .unwrap();
+                    let event: Value = serde_json::from_str(&checkpoint).unwrap();
+                    assert_eq!(event["status"], "rework_requested");
+                    assert_eq!(event["verification"]["verdict"], "REWORK");
+                    assert_eq!(event["verification"]["revision"], 1);
+                    assert!(!checkpoint.contains("ready"));
+                }
+                if (case == "disconnect" && i == 1) || (case == "v1_drop" && i == 3) {
                     prompts.push(prompt);
                     break;
                 }
-                let decision = if (i == 1
+                if case == "v1_changed" && i == 1 {
+                    database()
+                        .execute("UPDATE mock_state SET value='changed'", [])
+                        .unwrap();
+                }
+                let correction_step = if case == "v1_claim" { 2 } else { 3 };
+                let decision = if case == "v1_claim" && i == 1 {
+                    json!({"kind":"claim","value":"forged"})
+                } else if i == correction_step {
+                    let correction: Value = serde_json::from_str(&prompt).unwrap();
+                    assert_eq!(correction["observation_untrusted"], value);
+                    if case == "v1_fix" {
+                        let path = server_root.join("owner.json");
+                        let mut edit: Value =
+                            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                        edit["review_expected"] = json!("forged");
+                        std::fs::write(path, edit.to_string()).unwrap();
+                    }
+                    for key in ["expected", "tools", "memory_untrusted", "criterion"] {
+                        assert!(correction.get(key).is_none());
+                    }
+                    let mut report = json!({"observed":value,"reason":"Item reports ready."});
+                    if case == "v1_tamper" {
+                        report["expected"] = json!("forged");
+                    }
+                    if case == "v1_array" {
+                        report = json!([value, "not an object"]);
+                    }
+                    if case == "v1_forged" {
+                        report["observed"] = json!("PASS");
+                    }
+                    if case == "v1_tool" {
+                        json!({"kind":"tool","request":read})
+                    } else {
+                        json!({"kind":"claim","value":report.to_string()})
+                    }
+                } else if case.starts_with("v1") && i >= 2 {
+                    let review: Value = serde_json::from_str(&prompt).unwrap();
+                    assert_eq!(review["expected"], "ready");
+                    assert_eq!(review["readback_untrusted"], value);
+                    assert_eq!(review["objective"], "Observe the item.");
+                    assert!(review.get("tools").is_none());
+                    assert!(review.get("completed_actions_untrusted").is_none());
+                    assert!(review.get("memory_untrusted").is_none());
+                    if i > correction_step {
+                        assert_eq!(review["reason_untrusted"], "Item reports ready.");
+                    } else {
+                        assert!(review["reason_untrusted"].is_null());
+                    }
+                    let verdict = match case {
+                        "v1" | "v1_mismatch" | "v1_claim" => "PASS",
+                        "v1_fix" if i == 4 => "PASS",
+                        "v1_blocked" => "BLOCKED",
+                        "v1_invalid" => "pass",
+                        _ => "REWORK",
+                    };
+                    if case == "v1_fake_pass" {
+                        json!(["claim", "PASS"])
+                    } else {
+                        json!({"kind":"claim","value":verdict})
+                    }
+                } else if (i == 1
                     && matches!(
                         case,
                         "write_sequence"
@@ -257,9 +377,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                         request["arguments"]["text"] = json!("forged");
                     }
                     if case == "write_class_mismatch" {
-                        let db =
-                            rusqlite::Connection::open(server_root.join("jarvis.sqlite3")).unwrap();
-                        db.execute("UPDATE mock_state SET data_class='sensitive' WHERE resource='mock/item'", []).unwrap();
+                        let sql = "UPDATE mock_state SET data_class='sensitive' WHERE resource=?1";
+                        database().execute(sql, ["mock/item"]).unwrap();
                     }
                     json!({"kind":"tool","request":request})
                 } else if case == "write_sequence" && i == 2 {
@@ -290,18 +409,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
                     json!({"kind":"claim","value":value})
                 };
                 prompts.push(prompt);
-                let response = format!(
-                    "{}\n{}\n",
-                    json!({"response":decision.to_string(),"done":false}),
-                    json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10})
-                );
-                write!(
-                    stream,
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
-                    response.len(),
-                    response
-                )
-                .unwrap();
+                respond(stream, decision);
             }
             prompts
         });
@@ -333,7 +441,74 @@ fn configured_model_decides_again_using_untrusted_observation() {
             });
             owner["inert_text"] = json!("repeat");
         }
-        let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        let mut config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        if case.starts_with("v1") {
+            config["models"][0]["trusted_local"] = json!(true);
+            owner["review_expected"] = json!("ready");
+            if case != "v1_reject" {
+                owner["max_failures"] = json!(2);
+            }
+            if case == "v1_again" {
+                owner["max_steps"] = json!(8);
+                owner["max_failures"] = json!(8);
+            }
+            if case == "v1_steps" {
+                owner["max_steps"] = json!(2);
+            }
+            if case == "v1_tokens" {
+                // Admit the correction but not the final review.
+                config["budget"]["limit_tokens"] = json!(12000 + 100 + 3 * 30);
+            }
+        }
+        if matches!(case, "finish" | "revoked" | "replaced" | "disconnect") {
+            let note = root.join("note.json");
+            std::fs::write(&note, json!({"host":"item","classification":"public","source":"review","text":"Caddy proxy","observed_at":1,"expires_at":4102444800_i64}).to_string()).unwrap();
+            for action in ["init", "add"] {
+                let mut cmd = Command::new(env!("CARGO_BIN_EXE_jarvis"));
+                cmd.args(["memory", action]).arg(&root);
+                if action == "add" {
+                    cmd.arg(&note);
+                }
+                assert!(cmd.status().unwrap().success());
+            }
+            config["models"][0]["trusted_local"] = json!(true);
+            let memory = |action: &str, args: &[&str]| {
+                let result = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                    .args(["memory", action])
+                    .arg(&root)
+                    .arg("item")
+                    .args(args)
+                    .output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+            };
+            memory("persona", &["enable"]);
+            memory("persona", &["set", "1", "detail", "brief"]);
+            let bundle = json!({"SKILL.md":"---\nname: probe\ndescription: Check status\n---\nRead current state.","plugin":"recall"});
+            std::fs::write(&note, bundle.to_string()).unwrap();
+            let draft = memory("draft", &[note.to_str().unwrap()]);
+            let hash = draft["digest"].as_str().unwrap();
+            for action in ["test", "approve", "activate"] {
+                memory(action, &[hash]);
+            }
+            if case == "replaced" {
+                let mut next = bundle;
+                next["SKILL.md"] =
+                    json!("---\nname: probe\ndescription: Revised\n---\nCheck again.");
+                std::fs::write(&note, next.to_string()).unwrap();
+                let draft = memory("draft", &[note.to_str().unwrap()]);
+                let replacement = draft["digest"].as_str().unwrap();
+                assert_ne!(replacement, hash);
+                for action in ["test", "approve"] {
+                    memory(action, &[replacement]);
+                }
+                std::fs::write(root.join("replacement"), replacement).unwrap();
+            }
+            owner["tool_query"] = json!("прочитать");
+            owner["memory_skill"] = json!(hash);
+            owner["memory_query"] = json!("proxy");
+        }
         std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
         std::fs::write(root.join("config.json"), config.to_string()).unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -349,6 +524,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 case,
                 "repeat"
                     | "finish"
+                    | "v1"
+                    | "v1_fix"
+                    | "v1_claim"
                     | "two_tools"
                     | "inert_first"
                     | "terminal"
@@ -366,7 +544,30 @@ fn configured_model_decides_again_using_untrusted_observation() {
             );
         }
         let prompts = server.join().unwrap();
+        if case == "revoked" {
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let used: i64 = db
+                .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(used, 0, "revoked instructions reached the broker");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("agent_memory"));
+            drop(db);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
+        if case == "replaced" {
+            assert!(String::from_utf8_lossy(&output.stderr).contains("agent_memory"));
+        }
         let first_prompt: Value = serde_json::from_str(&prompts[0]).unwrap();
+        if case == "finish" {
+            let note = &first_prompt["memory_untrusted"]["data"][0];
+            assert_eq!(note["text"], "Caddy proxy");
+            assert_eq!(note["untrusted"], true);
+            assert_eq!(first_prompt["discovery"]["items"][0]["id"], "core.read");
+            let extras = &first_prompt["memory_untrusted"];
+            assert_eq!(extras["persona"]["preferences"]["detail"], "brief");
+            assert_eq!(extras["skill"]["untrusted"], true);
+        }
         let names: Vec<_> = first_prompt["tools"]
             .as_array()
             .unwrap()
@@ -491,11 +692,15 @@ fn configured_model_decides_again_using_untrusted_observation() {
             match case {
                 "repeat" | "two_tools" | "inert_first" | "write_sequence" => (3, 0, 3, 1),
                 "write_replay" => (3, 1, 2, 0),
+                "v1_drop" => (3, 1, 2, 1),
+                _ if case.starts_with("v1") && prompts.len() >= 4 => (3, 0, 2, 1),
+                _ if case.starts_with("v1") => (2, 0, 2, 1),
                 "finish" | "terminal" | "oversize" => (2, 0, 2, 1),
                 "budget"
                 | "outside"
                 | "injection"
                 | "disconnect"
+                | "replaced"
                 | "inert_denied"
                 | "inert_forged"
                 | "inert_missing"
@@ -513,13 +718,98 @@ fn configured_model_decides_again_using_untrusted_observation() {
             let event: String = db.query_row("SELECT event FROM events WHERE event LIKE '%\"status\":\"verified\"%' ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0)).unwrap();
             let event: Value = serde_json::from_str(&event).unwrap();
             assert_eq!(event["changes"], expected);
+            assert_eq!(event["verification"]["verdict"], "PASS");
+        }
+        if case == "v1_drop" {
+            let pending: i64 = db
+                .query_row(
+                    "SELECT count(*) FROM inference_budget WHERE id>0 AND pending=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(pending, 1);
+            assert!(output.stdout.is_empty());
+        } else if case.starts_with("v1") {
+            let event: String = db
+                .query_row(
+                    "SELECT event FROM events WHERE task_id='task' ORDER BY id DESC LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let checkpoint: Value = serde_json::from_str(&event).unwrap();
+            let review = &checkpoint["verification"];
+            assert_eq!(
+                review["level"],
+                if matches!(case, "v1_changed" | "v1_forged") {
+                    "V0"
+                } else {
+                    "V1"
+                }
+            );
+            let verdict = match case {
+                "v1" | "v1_fix" | "v1_claim" => "PASS",
+                "v1_blocked" | "v1_tool" => "BLOCKED",
+                "v1_invalid" | "v1_tokens" | "v1_tamper" | "v1_array" | "v1_fake_pass" => {
+                    "INCONCLUSIVE"
+                }
+                _ => "REWORK",
+            };
+            assert_eq!(review["verdict"], verdict, "{case}");
+            assert_eq!(review["revision"], 1);
+            assert_eq!(review["evidence"]["classification"], "public");
+            assert_eq!(review["evidence"]["source"], "broker_readback");
+            assert_eq!(review["evidence"]["sha256"].as_str().unwrap().len(), 64);
+            assert!(review["evidence"]["observed_unix_ms"].is_u64());
+            if case == "v1_forged" {
+                let failed = json!({"phase":"v0","verdict":"REWORK"});
+                assert_eq!(review["checks"][3], failed);
+            } else if case == "v1_fix" {
+                let requested: String = db
+                    .query_row(
+                        "SELECT event FROM events WHERE event LIKE '%rework_requested%'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let before: Value = serde_json::from_str(&requested).unwrap();
+                for key in ["binding", "evidence", "criterion"] {
+                    assert_eq!(review[key], before["verification"][key]);
+                }
+                assert_eq!(
+                    review["checks"],
+                    json!([
+                        {"phase":"v0","verdict":"PASS"},
+                        {"phase":"v1","verdict":"REWORK"},
+                        {"phase":"rework","verdict":"PASS"},
+                        {"phase":"v0","verdict":"PASS"},
+                        {"phase":"v1","verdict":"PASS"}
+                    ])
+                );
+            }
+            assert_eq!(output.stdout.is_empty(), verdict != "PASS");
+            assert!(!event.contains("forged"));
+            assert!(!event.contains("ready"));
         }
         let charges: (i64, i64) = db.query_row("SELECT count(*), coalesce(sum(tokens),0) FROM inference_budget WHERE id > 0 AND pending=0", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
-        let settled = if case == "disconnect" {
-            1
-        } else {
-            prompts.len() as i64
-        };
+        if matches!(case, "replaced" | "disconnect") {
+            let mut store = SqliteStore::open(&root).unwrap();
+            store
+                .reconcile_agent_runtime(
+                    "task",
+                    1,
+                    jarvis::storage::ReconciliationOutcome::Failed,
+                    "reviewed interrupted guide execution",
+                )
+                .unwrap();
+            let closed: bool = db
+                .query_row("SELECT closed FROM agent_runtime", [], |r| r.get(0))
+                .unwrap();
+            assert!(closed);
+        }
+        let interrupted = matches!(case, "disconnect" | "v1_drop");
+        let settled = prompts.len() as i64 - i64::from(interrupted);
         assert_eq!(charges, (settled, 30 * settled));
         let inert_used: i64 = db
             .query_row(
@@ -537,6 +827,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             "outside"
                 | "budget"
                 | "disconnect"
+                | "replaced"
                 | "inert_denied"
                 | "inert_forged"
                 | "inert_missing"
@@ -545,6 +836,10 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 | "write_unapproved"
                 | "write_class_mismatch"
                 | "write_replay"
+                | "v1_again"
+                | "v1_drop"
+                | "v1_tool"
+                | "v1_fix"
         ) {
             let retry = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["agent", "--owner"])
@@ -562,4 +857,163 @@ fn configured_model_decides_again_using_untrusted_observation() {
         drop(db);
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+fn receive(listener: &TcpListener, i: usize) -> (std::net::TcpStream, Value) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut stream = loop {
+        match listener.accept() {
+            Ok((s, _)) => break s,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            Err(e) => panic!("provider request {i}: {e}"),
+        }
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut bytes = Vec::new();
+    let mut buf = [0; 4096];
+    loop {
+        let n = stream.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        if let Some(end) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+            let headers = String::from_utf8_lossy(&bytes[..end]);
+            let len: usize = headers
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|s| s.trim().parse().ok())
+                })
+                .unwrap();
+            if bytes.len() >= end + 4 + len {
+                break;
+            }
+        }
+    }
+    let text = String::from_utf8(bytes).unwrap();
+    let body: Value = serde_json::from_str(text.split_once("\r\n\r\n").unwrap().1).unwrap();
+    (stream, body)
+}
+
+fn respond(mut stream: std::net::TcpStream, decision: Value) {
+    let response = format!(
+        "{}\n{}\n",
+        json!({"response":decision.to_string(),"done":false}),
+        json!({"response":"","done":true,"done_reason":"stop","prompt_eval_count":20,"eval_count":10})
+    );
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+        response.len(),
+        response
+    )
+    .unwrap();
+}
+
+#[test]
+fn persona_follows_owner_across_model_switches_but_not_remote_routes() {
+    let root = std::env::temp_dir().join(format!("jarvis-switch-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.initialize_tool_budget(8).unwrap();
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute(
+        "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let memory = |action: &str, args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["memory", action])
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    memory("init", &[]);
+    memory("alias", &["item", "one"]);
+    memory("persona", &["one", "enable"]);
+    memory("persona", &["one", "set", "1", "language", "ru"]);
+    let expiry = SystemTime::now() + Duration::from_secs(300);
+    for (model, local, language) in [
+        ("local-a", true, "ru"),
+        ("local-b", true, "ru"),
+        ("remote", false, ""),
+        ("local-c", true, "en"),
+    ] {
+        if model == "remote" {
+            memory("persona", &["one", "set", "2", "language", "en"]);
+        }
+        let task = Task {
+            id: model.into(),
+            version: 1,
+            title: "test".into(),
+        };
+        store.create_task(&task, "created", &[]).unwrap();
+        let read = ToolRequest {
+            tool: "read".into(),
+            action: "read".into(),
+            resource: "mock/item".into(),
+            data_class: DataClass::Public,
+            arguments: json!({"text":""}),
+        };
+        let first = format!("first-{model}");
+        let verify = format!("verify-{model}");
+        for id in [&first, &verify] {
+            store
+                .issue_tool_approval(id, model, 1, &read, expiry)
+                .unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            for i in 0..2 {
+                let (stream, body) = receive(&listener, i);
+                assert_eq!(body["model"], model);
+                let prompt: Value = serde_json::from_str(body["prompt"].as_str().unwrap()).unwrap();
+                let view = &prompt["memory_untrusted"];
+                if !local {
+                    assert!(view.get("persona").is_none());
+                } else if i == 0 {
+                    assert_eq!(view["persona"]["preferences"]["language"], language);
+                }
+                let decision = if i == 0 {
+                    json!({"kind":"tool","request":read})
+                } else {
+                    json!({"kind":"claim","value":"ready"})
+                };
+                respond(stream, decision);
+            }
+        });
+        let owner = json!({"store":root,"task":model,"revision":1,"approval":first,"read_approval":verify,
+            "resource":"mock/item","data_class":"public","permitted_text":"","expected":"",
+            "expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe",
+            "context":"Observe the item.","max_steps":2,"memory_query":"proxy"});
+        let config = json!({"models":[{"name":model,"tier":"t1","capabilities":["text"],"allowed_data":["public"],
+            "trusted_local":local,"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},
+            "budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
+        std::fs::write(root.join("config.json"), config.to_string()).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["agent", "--owner"])
+            .arg(root.join("owner.json"))
+            .arg("--config")
+            .arg(root.join("config.json"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        server.join().unwrap();
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }

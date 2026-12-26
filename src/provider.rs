@@ -122,7 +122,7 @@ impl Ollama {
         emit: &mut dyn FnMut(&str),
         max_input_tokens: Option<u32>,
     ) -> Result<Usage, Error> {
-        self.generate_bounded_json(r, cancelled, emit, max_input_tokens, None)
+        self.generate_bounded_json(r, cancelled, emit, max_input_tokens, None, None)
     }
 
     pub fn generate_bounded_json(
@@ -132,12 +132,16 @@ impl Ollama {
         emit: &mut dyn FnMut(&str),
         max_input_tokens: Option<u32>,
         format: Option<&serde_json::Value>,
+        system: Option<&str>,
     ) -> Result<Usage, Error> {
         validate(r, cancelled)?;
         if !self.trusted_no_truncation {
             return Err(Error::InvalidRequest);
         }
         let mut payload = serde_json::json!({"model":r.model,"prompt":r.prompt,"stream":true,"truncate":false,"shift":false,"options":{"num_predict":r.max_tokens}});
+        if let Some(system) = system {
+            payload["system"] = system.into();
+        }
         if let Some(format) = format {
             payload["format"] = format.clone();
         }

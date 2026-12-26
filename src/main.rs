@@ -1,8 +1,11 @@
 mod agent;
 mod chat;
 mod daemon;
+mod diagnostics;
+mod memory;
 #[allow(dead_code)]
 mod provider;
+mod verification;
 mod worker;
 
 use jarvis::{Event, Lifecycle};
@@ -70,6 +73,15 @@ fn open_config(path: impl AsRef<std::path::Path>) -> io::Result<File> {
 
 fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|arg| arg == "--formula-worker") {
+        memory::formula::worker();
+    }
+    if args.peek().is_some_and(|arg| arg == "diagnose") {
+        return diagnostics::run(args.skip(1).collect());
+    }
+    if args.peek().is_some_and(|arg| arg == "memory") {
+        return memory::run(args.skip(1));
+    }
     if args.peek().is_some_and(|arg| arg == "secret") {
         use jarvis::secret_store::{CredentialRef, ProvisionError, SecretStore};
         args.next();
@@ -491,12 +503,10 @@ fn run() -> Result<(), Error> {
                     return Err(Error::InvalidArguments);
                 }
                 seen_data = true;
-                data = match value.to_str() {
-                    Some("public") => DataClass::Public,
-                    Some("internal") => DataClass::Internal,
-                    Some("sensitive") => DataClass::Sensitive,
-                    _ => return Err(Error::InvalidArguments),
-                };
+                data = value
+                    .to_str()
+                    .and_then(DataClass::parse)
+                    .ok_or(Error::InvalidArguments)?;
             }
             prompt = args.next().ok_or(Error::InvalidArguments)?;
         }

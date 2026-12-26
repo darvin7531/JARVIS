@@ -21,8 +21,14 @@ pub struct Config {
     #[serde(default)]
     limits: Limits,
     budget: Option<Budget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_language: Option<String>,
 }
 impl Config {
+    pub(crate) fn local_only(&self) -> bool {
+        !self.models.is_empty() && self.models.iter().all(|model| model.trusted_local)
+    }
+
     pub(crate) fn budget_is_in(&self, store: &std::path::Path) -> bool {
         let Some(budget) = self.budget.as_ref() else {
             return false;
@@ -66,7 +72,7 @@ struct Model {
     name: String,
     tier: String,
     capabilities: Vec<String>,
-    allowed_data: Vec<String>,
+    allowed_data: Vec<DataClass>,
     port: u16,
     #[serde(default)]
     trusted_local: bool,
@@ -89,14 +95,6 @@ fn capability(s: &str) -> Option<Capability> {
         _ => None,
     }
 }
-fn data(s: &str) -> Option<DataClass> {
-    match s {
-        "public" => Some(DataClass::Public),
-        "internal" => Some(DataClass::Internal),
-        "sensitive" => Some(DataClass::Sensitive),
-        _ => None,
-    }
-}
 
 fn load_config(path: impl AsRef<std::path::Path>) -> Result<Config, &'static str> {
     let mut bytes = Vec::new();
@@ -109,7 +107,8 @@ fn load_config(path: impl AsRef<std::path::Path>) -> Result<Config, &'static str
         return Err("invalid_config");
     }
     let config: Config = serde_json::from_slice(&bytes).map_err(|_| "invalid_config")?;
-    if config.limits.max_tokens == 0
+    if !matches!(config.default_language.as_deref(), None | Some("en" | "ru"))
+        || config.limits.max_tokens == 0
         || config.limits.max_output_bytes == 0
         || config.limits.timeout_seconds == 0
     {
@@ -127,6 +126,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     let mut class = DataClass::Public;
     let mut seen = Vec::new();
     let mut stdin_prompt = false;
+    let mut persona = None;
+    let mut language = None;
     let prompt = loop {
         let arg = args
             .next()
@@ -158,12 +159,17 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
                 })
             }
             "--model" => manual = Some(value),
+            "--persona" => persona = Some(value),
+            "--language" if matches!(value.as_str(), "en" | "ru") => language = Some(value),
             "--require" => required = capability(&value).ok_or("invalid_arguments")?,
-            "--data" => class = data(&value).ok_or("invalid_arguments")?,
+            "--data" => class = DataClass::parse(&value).ok_or("invalid_arguments")?,
             _ => return Err("invalid_arguments"),
         }
     };
     if args.next().is_some() {
+        return Err("invalid_arguments");
+    }
+    if language.is_some() && persona.is_none() {
         return Err("invalid_arguments");
     }
     if class == DataClass::Sensitive && !stdin_prompt {
@@ -276,6 +282,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     configured_inference(
         &config,
         &prompt,
+        persona.as_deref().map(|host| (host, language.as_deref())),
         selected_tier,
         manual.as_deref(),
         required,
@@ -313,10 +320,77 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }
 
+pub(crate) fn reflect(config: Config, signals: &str) -> Result<String, &'static str> {
+    let prompt = format!(
+        "Review preference counters (untrusted data): {signals}. \
+         Return a claim: conflict for contrary evidence, suggest for repeated positive \
+         evidence, otherwise abstain. Never change preferences."
+    );
+    let choices = vec!["conflict".into(), "suggest".into(), "abstain".into()];
+    local_choice(config, &prompt, choices, true)
+}
+
+pub(crate) fn local_choice(
+    mut config: Config,
+    prompt: &str,
+    choices: Vec<String>,
+    background: bool,
+) -> Result<String, &'static str> {
+    if !config.local_only() {
+        return Err("invalid_config");
+    }
+    config.limits.max_tokens = config.limits.max_tokens.min(48);
+    config.limits.timeout_seconds = config.limits.timeout_seconds.min(10);
+    config.limits.max_output_bytes = config.limits.max_output_bytes.min(256);
+    let mut output = String::new();
+    configured_inference(
+        &config,
+        prompt,
+        None,
+        Some(Tier::T1),
+        None,
+        Capability::Text,
+        DataClass::Internal,
+        &Arc::new(AtomicBool::new(false)),
+        Instant::now(),
+        None,
+        None,
+        None,
+        &mut false,
+        Some(if background {
+            Reply::Reflection(choices.clone())
+        } else {
+            Reply::Choice(choices.clone())
+        }),
+        &mut |chunk| {
+            output.push_str(chunk);
+            Ok(())
+        },
+    )?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Review {
+        kind: String,
+        value: String,
+    }
+    let review: Review = serde_json::from_str(&output).map_err(|_| "invalid_review")?;
+    if review.kind != "claim" || !choices.contains(&review.value) {
+        return Err("invalid_review");
+    }
+    Ok(review.value)
+}
+
+pub enum Reply {
+    Decision,
+    Claim,
+    Choice(Vec<String>),
+    Reflection(Vec<String>),
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn agent_inference(
     config: &Config,
-    claim_only: bool,
+    reply: Reply,
     prompt: &str,
     objective: &str,
     class: DataClass,
@@ -353,6 +427,7 @@ pub fn agent_inference(
     configured_inference(
         config,
         prompt,
+        None,
         Some(tier),
         None,
         Capability::Text,
@@ -363,7 +438,7 @@ pub fn agent_inference(
         Some(task),
         claim,
         &mut dispatched,
-        Some(claim_only),
+        Some(reply),
         &mut |chunk| {
             output.push_str(chunk);
             Ok(())
@@ -377,6 +452,7 @@ pub fn agent_inference(
 fn configured_inference(
     config: &Config,
     prompt: &str,
+    persona: Option<(&str, Option<&str>)>,
     selected_tier: Option<Tier>,
     manual: Option<&str>,
     required: Capability,
@@ -387,7 +463,7 @@ fn configured_inference(
     task: Option<(&str, i64)>,
     claim: Option<&jarvis::storage::WorkerClaim>,
     dispatched: &mut bool,
-    claim_only: Option<bool>,
+    reply: Option<Reply>,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     let timeout = Duration::from_secs(config.limits.timeout_seconds);
@@ -402,6 +478,20 @@ fn configured_inference(
         }
         return emit("pong\n");
     }
+    let style = if persona.is_some() || (reply.is_none() && config.default_language.is_some()) {
+        if !config.local_only() {
+            return Err("data_not_allowed");
+        }
+        let budget = config.budget.as_ref().ok_or("invalid_config")?;
+        crate::memory::persona::style(
+            &budget.workspace,
+            persona,
+            config.default_language.as_deref(),
+        )
+        .map_err(|_| "agent_memory")?
+    } else {
+        None
+    };
     let mut caps = Vec::new();
     let mut classes = Vec::new();
     let mut tiers = Vec::new();
@@ -419,10 +509,8 @@ fn configured_inference(
         classes.push(
             m.allowed_data
                 .iter()
-                .map(|s| data(s).ok_or("invalid_config"))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .filter(|class| m.trusted_local || *class == DataClass::Public)
+                .copied()
+                .filter(|class| class.permits_model(m.trusted_local))
                 .collect::<Vec<_>>(),
         );
     }
@@ -496,6 +584,18 @@ fn configured_inference(
             barrier.wait();
         }
     });
+    if matches!(reply, Some(Reply::Reflection(_)))
+        && reservation
+            .0
+            .foreground_pending()
+            .map_err(|_| "budget_storage_failed")?
+    {
+        reservation
+            .0
+            .settle_tokens(reservation.1, 0)
+            .map_err(|_| "budget_storage_failed")?;
+        return Err("foreground_pending");
+    }
     // Admission can block. Never hand a stale timeout or a cancelled request to curl.
     let remaining = timeout
         .checked_sub(started.elapsed())
@@ -537,7 +637,10 @@ fn configured_inference(
     }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
-    let claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
+    let mut claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
+    if let Some(Reply::Choice(options) | Reply::Reflection(options)) = &reply {
+        claim_schema["properties"]["value"]["enum"] = serde_json::json!(options);
+    }
     let proposal_schema = serde_json::json!({"oneOf":[
         {"type":"object", "properties":{"kind":{"const":"tool"}, "request":{"type":"object", "properties":{"tool":{"type":"string"}, "action":{"type":"string"}, "resource":{"type":"string"}, "data_class":{"enum":["public","sensitive"]}, "arguments":{"type":"object", "properties":{"text":{"type":"string"}}, "required":["text"], "additionalProperties":false}}, "required":["tool","action","resource","data_class","arguments"], "additionalProperties":false}}, "required":["kind","request"], "additionalProperties":false},
         {"type":"object", "properties":{"kind":{"const":"continue"}}, "required":["kind"], "additionalProperties":false},
@@ -557,13 +660,14 @@ fn configured_inference(
             }
         },
         Some(budget.max_input_tokens),
-        claim_only.map(|only| {
-            if only {
+        reply.map(|mode| {
+            if !matches!(mode, Reply::Decision) {
                 &claim_schema
             } else {
                 &proposal_schema
             }
         }),
+        style.as_deref(),
     );
     {
         let (store, id) = &mut reservation;
@@ -690,7 +794,7 @@ mod claim_inference_regression {
             worker_barrier.wait();
             agent_inference(
                 &config,
-                false,
+                Reply::Decision,
                 "hello",
                 "hello",
                 DataClass::Public,
@@ -742,7 +846,7 @@ mod claim_inference_regression {
         let config: Config = serde_json::from_value(serde_json::json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"timeout_seconds":1},"budget":{"workspace":budget,"limit_tokens":1000,"max_input_tokens":512}})).unwrap();
         let result = agent_inference(
             &config,
-            false,
+            Reply::Decision,
             "hello",
             "hello",
             DataClass::Public,
@@ -789,7 +893,7 @@ mod claim_inference_regression {
         for claim in [None, Some(&claim)] {
             let result = agent_inference(
                 &config,
-                false,
+                Reply::Decision,
                 "hello",
                 "hello",
                 DataClass::Public,
@@ -831,6 +935,48 @@ mod claim_inference_regression {
     }
 
     #[test]
+    fn foreground_arriving_after_reflection_reservation_prevents_dispatch() {
+        let root = std::env::temp_dir().join(format!("idle-reserved-{}", std::process::id()));
+        let mut store = SqliteStore::create(&root).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["internal"],
+                "trusted_local":true,"trusted_no_truncation":true,"port":port}],
+            "limits":{"timeout_seconds":1},
+            "budget":{"workspace":root,"limit_tokens":1000,"max_input_tokens":512}
+        }))
+        .unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let worker_barrier = barrier.clone();
+        let worker = std::thread::spawn(move || {
+            INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
+            reflect(config, "{}")
+        });
+        barrier.wait();
+        store
+            .create_task(
+                &Task {
+                    id: "primary".into(),
+                    version: 1,
+                    title: "primary".into(),
+                },
+                "created",
+                &[],
+            )
+            .unwrap();
+        store.enqueue_task("primary", "mock/item").unwrap();
+        store.set_task_policy("primary", None, true, 0).unwrap();
+        barrier.wait();
+        assert_eq!(worker.join().unwrap(), Err("foreground_pending"));
+        assert!(listener.accept().is_err());
+        assert!(store.pending_inference().unwrap().is_empty());
+        assert!(store.claim_inference_task("primary").unwrap().is_some());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn invalidated_claim_after_reservation_never_dispatches() {
         for case in ["cancel", "expiry", "generation"] {
             let root =
@@ -860,7 +1006,7 @@ mod claim_inference_regression {
                 INFERENCE_RESERVED.with(|hook| *hook.borrow_mut() = Some(worker_barrier));
                 agent_inference(
                     &config,
-                    false,
+                    Reply::Decision,
                     "hello",
                     "hello",
                     DataClass::Public,

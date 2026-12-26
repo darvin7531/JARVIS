@@ -7,11 +7,37 @@ pub enum Capability {
     Tools,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DataClass {
     Public,
     Internal,
     Sensitive,
+}
+
+impl DataClass {
+    pub fn parse(label: &str) -> Option<Self> {
+        match label {
+            "public" => Some(Self::Public),
+            "internal" => Some(Self::Internal),
+            "sensitive" => Some(Self::Sensitive),
+            _ => None,
+        }
+    }
+
+    pub fn permits_model(self, trusted_local: bool) -> bool {
+        self == Self::Public || trusted_local
+    }
+}
+
+// Tool contracts have no internal wire class. Never widen them by deserialization.
+impl From<crate::tool_policy::DataClass> for DataClass {
+    fn from(class: crate::tool_policy::DataClass) -> Self {
+        match class {
+            crate::tool_policy::DataClass::Public => Self::Public,
+            crate::tool_policy::DataClass::Sensitive => Self::Sensitive,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
