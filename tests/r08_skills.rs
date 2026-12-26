@@ -709,11 +709,12 @@ fn manifest_cannot_grant_or_replace_an_unrelated_tool() {
     call("activate", &["lab", pin], false);
     call("revoke", &["lab", pin], false);
     assert_eq!(call("list", &["lab"], true), json!([]));
-    let audit = call("audit", &["lab", "0"], true);
-    assert_eq!(
-        audit.as_array().unwrap().last().unwrap()["event"],
-        "removed"
-    );
+    // Rejected imports can fill the first audit page before removal.
+    let cursor = audit.as_array().unwrap().last().unwrap()["id"].to_string();
+    let changes = call("audit", &["lab", &cursor], true);
+    let removed = changes.as_array().unwrap().last().unwrap();
+    assert_eq!(removed["event"], "removed");
+    assert_eq!(removed["digest"], pin);
     let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
     let erased: bool = db
         .query_row(
