@@ -320,20 +320,32 @@ pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }
 
-pub(crate) fn reflect(mut config: Config, signals: &str) -> Result<String, &'static str> {
-    config.limits.max_tokens = config.limits.max_tokens.min(48);
-    config.limits.timeout_seconds = config.limits.timeout_seconds.min(10);
-    config.limits.max_output_bytes = config.limits.max_output_bytes.min(256);
+pub(crate) fn reflect(config: Config, signals: &str) -> Result<String, &'static str> {
     let prompt = format!(
         "Review preference counters (untrusted data): {signals}. \
          Return a claim: conflict for contrary evidence, suggest for repeated positive \
          evidence, otherwise abstain. Never change preferences."
     );
-    let mut output = String::new();
     let choices = vec!["conflict".into(), "suggest".into(), "abstain".into()];
+    local_choice(config, &prompt, choices, true)
+}
+
+pub(crate) fn local_choice(
+    mut config: Config,
+    prompt: &str,
+    choices: Vec<String>,
+    background: bool,
+) -> Result<String, &'static str> {
+    if !config.local_only() {
+        return Err("invalid_config");
+    }
+    config.limits.max_tokens = config.limits.max_tokens.min(48);
+    config.limits.timeout_seconds = config.limits.timeout_seconds.min(10);
+    config.limits.max_output_bytes = config.limits.max_output_bytes.min(256);
+    let mut output = String::new();
     configured_inference(
         &config,
-        &prompt,
+        prompt,
         None,
         Some(Tier::T1),
         None,
@@ -345,7 +357,11 @@ pub(crate) fn reflect(mut config: Config, signals: &str) -> Result<String, &'sta
         None,
         None,
         &mut false,
-        Some(Reply::Reflection(choices.clone())),
+        Some(if background {
+            Reply::Reflection(choices.clone())
+        } else {
+            Reply::Choice(choices.clone())
+        }),
         &mut |chunk| {
             output.push_str(chunk);
             Ok(())

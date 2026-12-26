@@ -437,6 +437,13 @@ fn approval_ready(
     }
 }
 
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Calibration {
+    digest: String,
+    expected: i64,
+}
+
 // This file is trusted owner input, not model output. The owner must separately
 // provision the task, budget and exact one-shot approvals in the store.
 #[derive(Deserialize, serde::Serialize)]
@@ -465,6 +472,8 @@ struct Owner {
     memory_query: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     memory_skill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    calibration: Option<Calibration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     review_expected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -618,10 +627,12 @@ pub(crate) fn run_memory_read(
     store: &std::path::Path,
     host: &str,
     path: &OsStr,
+    calibration: Option<&str>,
 ) -> Result<(), &'static str> {
     let mut snapshot = worker_owner(path, store)?;
     let owner = &snapshot.owner;
-    if owner.resource != format!("mock/{host}")
+    if owner.calibration.as_ref().map(|c| c.digest.as_str()) != calibration
+        || owner.resource != format!("mock/{host}")
         || owner.data_class != DataClass::Public
         || owner.mode != Mode::Observe
         || owner.max_steps != 2
@@ -775,6 +786,9 @@ fn run_owner_inner(
             None,
         ),
     };
+    if owner.calibration.is_some() && (!mock_observe_only || claim.is_some()) {
+        return Err("agent_input");
+    }
     if mock_observe_only
         && (owner.mode != Mode::Observe || !jarvis::storage::flat_mock(&owner.resource))
     {
@@ -2226,7 +2240,7 @@ fn observe_inner(
     };
     let mut checks = Vec::new();
     let mut reason = None;
-    let verdict = loop {
+    let mut verdict = loop {
         let state = if owner.read_tool.is_some() {
             if runner_digest.is_some() {
                 Verdict::Pass
@@ -2297,8 +2311,32 @@ fn observe_inner(
             }
         }
     };
+    let mut calibration = None;
+    if let Some(spec) = owner.calibration.as_ref().filter(|_| verdict == Verdict::Pass) {
+        let host = owner.resource.strip_prefix("mock/").ok_or("agent_input")?;
+        let result = crate::memory::formula::measure(
+            &owner.store,
+            host,
+            &spec.digest,
+            &value,
+            spec.expected,
+            cancelled,
+            expires,
+        );
+        match result {
+            Ok(Some(n)) => {
+                calibration = Some(serde_json::json!({"value":n,"digest":spec.digest,"untrusted":true}));
+            }
+            Ok(None) => verdict = Verdict::Rework,
+            Err(_) => verdict = Verdict::Blocked,
+        }
+        checks.push(verdict.at(Phase::Calibration));
+    }
     let verified = verdict == Verdict::Pass;
-    let verification = record(verdict, &checks);
+    let mut verification = record(verdict, &checks);
+    if let Some(spec) = &owner.calibration {
+        verification["calibration_digest"] = serde_json::json!(spec.digest);
+    }
     #[cfg(test)]
     OBSERVE_AFTER_SECOND_READ.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
@@ -2381,7 +2419,11 @@ fn observe_inner(
         eprintln!("{{\"warning\":\"episode_not_saved\"}}");
     }
     let view = untrusted_view(&value, owner.data_class);
-    let json = serde_json::json!({"status":status,"changes":changes,"observed":view["text"],"observation_class":view["classification"],"observation_truncated":view["truncated"],"observation_untrusted":true}).to_string();
+    let mut result = serde_json::json!({"status":status,"changes":changes,"observed":view["text"],"observation_class":view["classification"],"observation_truncated":view["truncated"],"observation_untrusted":true});
+    if let Some(calibration) = calibration {
+        result["calibration"] = calibration;
+    }
+    let json = result.to_string();
     let mut safe = String::new();
     for c in json.chars() {
         if c.is_ascii() && c != '\u{7f}' {

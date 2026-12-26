@@ -31,6 +31,7 @@ pub(crate) enum Phase {
     V0,
     V1,
     Rework,
+    Calibration,
 }
 
 #[derive(Serialize)]

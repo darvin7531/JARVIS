@@ -339,6 +339,11 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     if let ("delegate", [host, rest @ ..]) = (action, args) {
         return output(&delegation::manage(&mut db, host, rest)?);
     }
+    if let ("factory", [alias, name, operation, amount, model, prior @ ..]) = (action, args) {
+        return output(&formula::manifest::factory(
+            &mut db, root, alias, name, operation, amount, model, prior,
+        )?);
+    }
     if action == "backup" {
         recovery::attach(&db, root, true)?;
     }
@@ -397,6 +402,15 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
                 .query_map([canonical(&tx, host)?], |r| r.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             json!({"recheck":ids})
+        }
+        ("measure", [host, hash, owner]) => {
+            let host = canonical(&tx, host)?;
+            if skills::active(&tx, &host, hash)?.manifest.is_none() {
+                return Err(DENIED);
+            }
+            tx.commit()?;
+            return crate::agent::run_memory_read(root, &host, owner.as_ref(), Some(hash))
+                .map_err(Error::Chat);
         }
         ("run", [host, hash, owner]) => {
             let host = canonical(&tx, host)?;

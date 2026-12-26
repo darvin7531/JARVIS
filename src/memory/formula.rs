@@ -17,6 +17,41 @@ pub(super) fn run(source: &str, x: i64) -> Result<i64> {
     })
 }
 
+// This postprocessor sees one independently verified public integer, not a broker handle.
+pub(crate) fn measure(
+    root: &Path,
+    host: &str,
+    hash: &str,
+    reading: &str,
+    expected: i64,
+    cancelled: &std::sync::atomic::AtomicBool,
+    expires: std::time::SystemTime,
+) -> Result<Option<i64>> {
+    let x = reading.parse().map_err(|_| DENIED)?;
+    let mut db = open(root, false)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let bundle = skills::active(&tx, host, hash)?;
+    if bundle.manifest.is_none() {
+        return Err(DENIED);
+    }
+    let result = run_cancellable(bundle.source()?, x, || {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) || std::time::SystemTime::now() >= expires {
+            return Err(DENIED);
+        }
+        Ok(())
+    });
+    let value = match result {
+        Ok(n) if n == expected => Some(n),
+        Ok(_) | Err(Error::Chat("formula_worker_failed")) => {
+            quarantine(&tx, host, hash)?;
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    tx.commit()?;
+    Ok(value)
+}
+
 pub(super) fn quarantine(db: &Connection, host: &str, hash: &str) -> Result<()> {
     if db.execute(
         "UPDATE bundles SET state='quarantined' WHERE host=? AND digest=? AND state='active'",

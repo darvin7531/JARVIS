@@ -38,6 +38,10 @@ pub(in crate::memory) fn present<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Manifest {
+    pub(in crate::memory) fn generated(&self) -> bool {
+        self.provenance == "local-model-v1"
+    }
+
     pub(in crate::memory) fn validate(&self, host: &str, name: &str, code: &str) -> Result<()> {
         if self.id != name
             || self.version == 0
@@ -45,7 +49,7 @@ impl Manifest {
             || self.abi != "formula-v1"
             || self.artifact_sha256 != digest(code)
             || self.source != "SKILL.md"
-            || self.provenance != "owner-local"
+            || !matches!(self.provenance.as_str(), "owner-local" | "local-model-v1")
             || !self.dependencies.is_empty()
             || self.tool_id != format!("skill.{name}")
             || self.entrypoint != "eval(i64)->i64"
@@ -64,6 +68,89 @@ impl Manifest {
         }
         Ok(())
     }
+}
+
+// Only a typed public transformation reaches inference, never the live value or owner tests.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::memory) fn factory(
+    db: &mut Connection,
+    root: &Path,
+    alias: &str,
+    name: &str,
+    operation: &str,
+    amount: &str,
+    model: &str,
+    prior: &[&str],
+) -> Result<Value> {
+    if !skills::valid_name(name)
+        || name == "verify-host"
+        || jarvis::tool_policy::tool_schema(name).is_some()
+        || prior.len() > 1
+    {
+        return Err(DENIED);
+    }
+    let n: u32 = amount.parse().map_err(|_| DENIED)?;
+    let (purpose, opcode) = match operation {
+        "remove-bias" => ("Subtract", "sub"),
+        "add-offset" => ("Add", "add"),
+        "scale" => ("Multiply by", "mul"),
+        _ => return Err(DENIED),
+    };
+    let host = canonical(db, alias)?;
+    let version = |db: &Connection| -> Result<u32> {
+        let hits = catalog::browse(db, &host, &["search", name])?;
+        let current = &hits["items"][0];
+        if let Some(pin) = prior.first() {
+            if current["name"] != name || current["version"] != *pin {
+                return Err(DENIED);
+            }
+            let active = skills::active(db, &host, pin)?;
+            if active.manifest.is_none() || active.source()? == format!("x {n} {opcode}") {
+                return Err(DENIED);
+            }
+        } else if current["name"] == name {
+            return Err(DENIED);
+        }
+        let last: u32 = db.query_row(
+            "SELECT coalesce(max(json_extract(content,'$.manifest.version')),0)
+             FROM bundles WHERE host=? AND name=?",
+            [&host, name],
+            |r| r.get(0),
+        )?;
+        last.checked_add(1).ok_or(DENIED)
+    };
+    let next = version(db)?;
+    let config = crate::chat::agent_config(model.as_ref()).map_err(Error::Chat)?;
+    if !config.budget_is_in(root) {
+        return Err(DENIED);
+    }
+    let prompt = format!(
+        "Write one postfix integer program for a public sensor reading x. \
+         {purpose} {n}. Use add for addition, sub for subtraction, mul for multiplication. \
+         Return a claim with the program as value."
+    );
+    let choices = ["add", "sub", "mul"]
+        .map(|op| format!("x {n} {op}"))
+        .to_vec();
+    let code = crate::chat::local_choice(config, &prompt, choices, false).map_err(Error::Chat)?;
+    if code != format!("x {n} {opcode}") {
+        return Err(DENIED);
+    }
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if canonical(&tx, alias)? != host || version(&tx)? != next {
+        return Err(DENIED);
+    }
+    let document = format!("---\nname: {name}\ndescription: {purpose} {n} (public sensor calibration).\n---\n{code}");
+    let bundle = serde_json::from_value(json!({"plugin":"formula-v1","SKILL.md":document,
+        "manifest":{"id":name,"version":next,"host":host,"abi":"formula-v1",
+        "artifact_sha256":digest(&code),"source":"SKILL.md","provenance":"local-model-v1",
+        "dependencies":[],"tool_id":format!("skill.{name}"),"entrypoint":"eval(i64)->i64",
+        "requested":["run-public"],"data_class":"public","limits":{"bytes":MAX_BYTES,
+        "instructions":MAX_INSTRUCTIONS,"stack":STACK,"timeout_ms":2000},
+        "state":"stateless","tests":"owner-v1"}})).map_err(|_| DENIED)?;
+    let draft = skills::stage(&tx, &host, bundle, None)?;
+    tx.commit()?;
+    Ok(draft)
 }
 
 pub(in crate::memory) fn check_id(

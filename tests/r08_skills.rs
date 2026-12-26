@@ -462,7 +462,13 @@ fn local_factory_to_verified_sensor_read() {
         "allowed_data":["internal"],"trusted_local":true,"trusted_no_truncation":true,"port":11434}],
         "budget":{"workspace":root,"limit_tokens":8192,"max_input_tokens":1024}});
     fs::write(&config, settings.to_string()).unwrap();
-    let create = ["lab", "calibrate", "remove-bias", "13", config.to_str().unwrap()];
+    let create = [
+        "lab",
+        "calibrate",
+        "remove-bias",
+        "13",
+        config.to_str().unwrap(),
+    ];
     let proposal = call("factory", &create, true);
     let pin = proposal["digest"].as_str().unwrap();
     assert_eq!(proposal["state"], "draft");
@@ -511,7 +517,13 @@ fn local_factory_to_verified_sensor_read() {
         let second = format!("second-{task}");
         for id in [&first, &second] {
             store
-                .issue_tool_approval(id, task, 1, &request, SystemTime::now() + Duration::from_secs(90))
+                .issue_tool_approval(
+                    id,
+                    task,
+                    1,
+                    &request,
+                    SystemTime::now() + Duration::from_secs(90),
+                )
                 .unwrap();
         }
         let owner = json!({"store":root,"task":task,"revision":1,"approval":first,"read_approval":second,
@@ -520,7 +532,7 @@ fn local_factory_to_verified_sensor_read() {
             "calibration":{"digest":pin,"expected":8}});
         let path = root.join("owner.json");
         fs::write(&path, owner.to_string()).unwrap();
-        call("run", &["lab", pin, path.to_str().unwrap()], ok)
+        call("measure", &["lab", pin, path.to_str().unwrap()], ok)
     };
     let result = read("current", true);
     assert_eq!(result["status"], "verified");
@@ -528,7 +540,9 @@ fn local_factory_to_verified_sensor_read() {
     assert_eq!(result["calibration"]["digest"], pin);
     call("ungrant", &["lab", pin, "run-public"], true);
     read("withdrawn", false);
-    let used: i64 = core.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+    let used: i64 = core
+        .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+        .unwrap();
     assert_eq!(used, 2);
     fs::remove_dir_all(root).unwrap();
 }
