@@ -487,6 +487,14 @@ fn independent_tool_pending(db: &Connection, task: &str) -> Result<bool, Storage
 }
 
 impl SqliteStore {
+    pub fn foreground_pending(&self) -> Result<bool, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_queue WHERE foreground=1 AND state IN ('queued','running'))",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Aggregate queue state without exposing task content or credentials.
     pub fn queue_status(&self) -> Result<Vec<(String, i64)>, StorageError> {
         let mut statement = self

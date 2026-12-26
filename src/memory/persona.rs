@@ -174,7 +174,18 @@ pub(crate) fn idle(
         // Commit the conservative verdict before dispatch. Never replay after a crash.
         if let Some(config) = model.filter(|_| review) {
             let signals = serde_json::to_string(&profile).map_err(|_| DENIED)?;
-            let assessment = crate::chat::reflect(config, &signals).map_err(Error::Chat)?;
+            let assessment = match crate::chat::reflect(config, &signals) {
+                Ok(value) => value,
+                Err("foreground_pending") => {
+                    db.execute(
+                        "UPDATE persona_checkpoint SET report=json_set(json_remove(report,'$.reflection'),'$.dirty',1)
+                         WHERE host=? AND revision=?",
+                        params![host, revision],
+                    )?;
+                    break;
+                }
+                Err(error) => return Err(Error::Chat(error)),
+            };
             db.execute(
                 "UPDATE persona_checkpoint SET report=json_set(report,'$.reflection',?)
                  WHERE host=? AND revision=? AND json_extract(report,'$.reflection')='inconclusive'",

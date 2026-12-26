@@ -345,7 +345,7 @@ pub(crate) fn reflect(mut config: Config, signals: &str) -> Result<String, &'sta
         None,
         None,
         &mut false,
-        Some(Reply::Choice(choices.clone())),
+        Some(Reply::Reflection(choices.clone())),
         &mut |chunk| {
             output.push_str(chunk);
             Ok(())
@@ -368,6 +368,7 @@ pub enum Reply {
     Decision,
     Claim,
     Choice(Vec<String>),
+    Reflection(Vec<String>),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -567,6 +568,18 @@ fn configured_inference(
             barrier.wait();
         }
     });
+    if matches!(reply, Some(Reply::Reflection(_)))
+        && reservation
+            .0
+            .foreground_pending()
+            .map_err(|_| "budget_storage_failed")?
+    {
+        reservation
+            .0
+            .settle_tokens(reservation.1, 0)
+            .map_err(|_| "budget_storage_failed")?;
+        return Err("foreground_pending");
+    }
     // Admission can block. Never hand a stale timeout or a cancelled request to curl.
     let remaining = timeout
         .checked_sub(started.elapsed())
@@ -609,7 +622,7 @@ fn configured_inference(
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
     let mut claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
-    if let Some(Reply::Choice(options)) = &reply {
+    if let Some(Reply::Choice(options) | Reply::Reflection(options)) = &reply {
         claim_schema["properties"]["value"]["enum"] = serde_json::json!(options);
     }
     let proposal_schema = serde_json::json!({"oneOf":[
