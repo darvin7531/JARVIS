@@ -374,8 +374,10 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             let rows = query.query_map(params![host, after], |row| {
                 let raw: String = row.get(1)?;
                 let (event, hash) = raw.split_once(':').unwrap_or((&raw, ""));
-                Ok(json!({"id":row.get::<_,i64>(0)?,"event":event,"digest":hash,
-                    "at":row.get::<_,i64>(2)?,"classification":"internal"}))
+                Ok(
+                    json!({"id":row.get::<_,i64>(0)?,"event":event,"digest":hash,
+                    "at":row.get::<_,i64>(2)?,"classification":"internal"}),
+                )
             })?;
             Value::Array(rows.collect::<rusqlite::Result<_>>()?)
         }
