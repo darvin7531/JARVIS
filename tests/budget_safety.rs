@@ -66,13 +66,23 @@ fn interrupted_process_retains_reservation(kill: bool) {
 #[test]
 #[ignore]
 fn real_ollama_budgeted_cli() {
-    let root = std::env::temp_dir().join(format!("jarvis-budget-real-{}", std::process::id()));
+    real_budgeted_chat("ollama");
+}
+
+#[test]
+#[ignore]
+fn real_local_chat_completions_cli() {
+    real_budgeted_chat("chat_completions");
+}
+
+fn real_budgeted_chat(provider: &str) {
+    let root = std::env::temp_dir().join(format!("jarvis-{provider}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     drop(SqliteStore::create(&root).unwrap());
     let config = root.join("config.json");
     fs::write(&config, serde_json::json!({
         "models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],
-            "trusted_no_truncation":true,"port":11434,"context":{"window_tokens":2048,"template_tokens":64}}],
+            "provider":provider,"trusted_local":true,"trusted_no_truncation":true,"port":11434,"context":{"window_tokens":2048,"template_tokens":64}}],
         "budget":{"workspace":root,"limit_tokens":2176,"max_input_tokens":2048}
     }).to_string()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_jarvis"))

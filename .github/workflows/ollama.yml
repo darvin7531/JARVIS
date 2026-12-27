@@ -58,6 +58,8 @@ jobs:
         run: for i in 1 2 3; do cargo test --locked --test agent_configured real_ollama_configured_agent_approved_tool -- --ignored --exact || exit; done
       - name: Run budgeted real-model CLI
         run: for i in 1 2 3; do cargo test --locked --test budget_safety real_ollama_budgeted_cli -- --ignored --exact; done
+      - name: Check Chat Completions streaming and settlement on the same local model
+        run: cargo test --locked --test budget_safety real_local_chat_completions_cli -- --ignored --exact
       - name: Confirm oversized prompt is accepted when truncation is enabled
         run: |
           python3 -c '

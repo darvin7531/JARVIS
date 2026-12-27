@@ -920,6 +920,84 @@ fn respond(mut stream: std::net::TcpStream, decision: Value) {
 }
 
 #[test]
+fn local_chat_completions_requires_finish_usage_and_done() {
+    let root = std::env::temp_dir().join(format!("jarvis-sse-{}", std::process::id()));
+    drop(SqliteStore::create(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let path = root.join("model.json");
+    let run = |trusted| {
+        let config = json!({
+            "models":[{"name":"local","provider":"chat_completions","tier":"t1","capabilities":["text"],
+                "allowed_data":["public"],"port":listener.local_addr().unwrap().port(),"trusted_local":trusted,
+                "trusted_no_truncation":true,"context":{"window_tokens":512,"template_tokens":64}}],
+            "budget":{"workspace":root,"max_input_tokens":512,"limit_tokens":1024},
+            "limits":{"max_tokens":32,"timeout_seconds":5}
+        });
+        std::fs::write(&path, config.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["chat", "--config"])
+            .arg(&path)
+            .args(["--model", "local", "Привет"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(false).stderr, b"{\"error\":\"unsupported_runtime\"}\n");
+    assert!(listener.accept().is_err());
+    let tokens = || {
+        db.query_row(
+            "SELECT coalesce(sum(tokens),0),coalesce(sum(pending),0) FROM inference_budget WHERE id>0",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(tokens(), (0, 0));
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            for (i, finish) in ["stop", "length", "stop"].iter().enumerate() {
+                let (mut socket, body) = receive(&listener, i);
+                assert_eq!(body["messages"], json!([{"role":"user","content":"Привет"}]));
+                assert_eq!(body["max_tokens"], 32);
+                assert_eq!(body["stream_options"]["include_usage"], true);
+                assert!(body.get("options").is_none());
+                let delta = json!({"index":0,"delta":{"content":"Да"},"finish_reason":null});
+                let end = json!({"index":0,"delta":{},"finish_reason":finish});
+                let mut wire = String::new();
+                for chunk in [
+                    json!({"choices":[delta]}),
+                    json!({"choices":[end]}),
+                    json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}),
+                ] {
+                    wire.push_str(&format!("data: {chunk}\r\n\r\n"));
+                }
+                if i != 2 {
+                    wire.push_str("data: [DONE]\n\n");
+                }
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
+                for bytes in wire.as_bytes().chunks(3) {
+                    socket.write_all(bytes).unwrap();
+                }
+            }
+        });
+        let ok = run(true);
+        assert!(ok.status.success(), "{ok:?}");
+        assert_eq!(ok.stdout, "Да".as_bytes());
+        assert_eq!(tokens(), (10, 0));
+        let partial = run(true);
+        assert!(partial.stderr.ends_with(b"{\"error\":\"budget_exceeded\"}\n"));
+        assert_eq!(tokens(), (20, 0));
+        let short = run(true);
+        assert!(!short.status.success());
+        assert!(short.stderr.starts_with(b"{\"usage\":null}"));
+        assert_eq!(tokens(), (532, 1));
+        server.join().unwrap();
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn context_window_reserves_output_before_dispatch_and_checks_usage() {
     use std::fs;
 
