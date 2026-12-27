@@ -144,7 +144,7 @@ fn an_opening_alone_does_not_notify_after_expiry_uncertainty_or_recovery() {
     db.execute(
         "UPDATE world_v1 SET snapshot=json_set(snapshot,
             '$.slots[0].last.observed_ms', ?1, '$.slots[0].down_since', ?1)",
-        [base as u64 - 61000],
+        [base as i64 - 61000],
     )
     .unwrap();
     let stale: Value = serde_json::from_slice(&w.run("world", "show")).unwrap();

@@ -219,7 +219,10 @@ impl World {
 
 pub(crate) fn incidents(root: &Path) -> Result<Vec<Incident>> {
     let (config, edges) = inventory(root)?;
-    let db = connect(&root.join("world.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = connect(
+        &root.join("world.sqlite3"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
     let (_, world) = load(&db, &config)?;
     let (_, causes) = world.projection(&config, &edges, now()?);
     let mut active = Vec::new();

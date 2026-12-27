@@ -170,7 +170,10 @@ fn daemon_handles_an_empty_queue_and_persists_delivery_across_restart() {
             }
             std::thread::sleep(Duration::from_millis(40));
         }
-        assert_eq!(unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) }, 0);
+        assert_eq!(
+            unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },
+            0
+        );
         while daemon.0.try_wait().unwrap().is_none() {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(20));
@@ -179,4 +182,65 @@ fn daemon_handles_an_empty_queue_and_persists_delivery_across_restart() {
     }
     let inbox = w.run("inbox");
     assert_eq!(inbox["notifications"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn killed_dream_leaves_one_uncertain_notice_and_is_not_replayed() {
+    use std::time::{Duration, Instant};
+
+    let w = Workspace(std::env::temp_dir().join(format!("r11-loss-{}", std::process::id())));
+    let jarvis = env!("CARGO_BIN_EXE_jarvis");
+    let memory = |op: &str, args: &[&str]| {
+        let out = Command::new(jarvis)
+            .args(["memory", op])
+            .arg(&w.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
+    };
+    memory("init", &[]);
+    memory("alias", &["alpha", "one"]);
+    memory("persona", &["one", "enable"]);
+    let mut rule = reminder();
+    rule["action"] = json!({"kind":"dream","host":"alpha"});
+    w.config(json!({"rules":[rule]}));
+    w.run("inbox");
+    let ledger = rusqlite::Connection::open(w.0.join("proactive.sqlite3")).unwrap();
+    let db = rusqlite::Connection::open(w.0.join("memory.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut child = Command::new(jarvis)
+        .args(["proactive", "tick"])
+        .arg(&w.0)
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    let reserved = loop {
+        let pending: rusqlite::Result<bool> = ledger.query_row(
+            "SELECT EXISTS(SELECT 1 FROM notices WHERE outcome IS NULL)",
+            [],
+            |r| r.get(0),
+        );
+        if matches!(pending, Ok(true)) {
+            break true;
+        }
+        if child.try_wait().unwrap().is_some() || Instant::now() >= until {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let _ = child.kill();
+    let status = child.wait().unwrap();
+    assert!(reserved && !status.success());
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(w.run("tick")["status"], "reconciliation_required");
+    assert_eq!(w.run("tick")["status"], "idle");
+    let inbox = w.run("inbox");
+    assert_eq!(inbox["notifications"].as_array().unwrap().len(), 1);
+    let outcome = &inbox["notifications"][0]["outcome"];
+    assert_eq!(outcome, "reconciliation_required");
+    let checkpoint = memory("persona", &["alpha", "checkpoint"]);
+    let checkpoint: Value = serde_json::from_slice(&checkpoint).unwrap();
+    assert!(checkpoint.is_null());
 }

@@ -99,15 +99,19 @@ impl Ledger {
     }
 
     pub(super) fn interrupted(&self) -> Result<bool> {
-        let count = self.db.execute(
-            "UPDATE notices SET outcome='reconciliation_required' WHERE outcome IS NULL",
-            [],
-        ).map_err(|_| STORAGE)?;
+        let count = self
+            .db
+            .execute(
+                "UPDATE notices SET outcome='reconciliation_required' WHERE outcome IS NULL",
+                [],
+            )
+            .map_err(|_| STORAGE)?;
         Ok(count != 0)
     }
 
     pub(super) fn ordered<'a>(&self, policy: &'a Policy) -> Result<Vec<&'a Rule>> {
-        let cursor: Option<String> = self.db
+        let cursor: Option<String> = self
+            .db
             .query_row("SELECT cursor FROM control", [], |r| r.get(0))
             .map_err(|_| STORAGE)?;
         let mut rules: Vec<_> = policy.rules.iter().collect();
@@ -129,11 +133,14 @@ impl Ledger {
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| STORAGE)?;
-        let previous: Option<(String, i64, u32)> = tx.query_row(
-            "SELECT binding,last_ms,used FROM rules WHERE id=?",
-            [&rule.id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        ).optional().map_err(|_| STORAGE)?;
+        let previous: Option<(String, i64, u32)> = tx
+            .query_row(
+                "SELECT binding,last_ms,used FROM rules WHERE id=?",
+                [&rule.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| STORAGE)?;
         let used = match previous {
             Some((prior, last, used)) => {
                 if prior != binding {
@@ -146,13 +153,15 @@ impl Ledger {
             }
             None => 0,
         };
-        let blocked: bool = tx.query_row(
-            "SELECT paused OR EXISTS(SELECT 1 FROM notices WHERE rule=? AND occurrence=?)
+        let blocked: bool = tx
+            .query_row(
+                "SELECT paused OR EXISTS(SELECT 1 FROM notices WHERE rule=? AND occurrence=?)
              OR (SELECT count(*) FROM notices WHERE acknowledged=0)>=128
              OR (?=0 AND (SELECT count(*) FROM rules)>=256) FROM control",
-            params![rule.id, key, used],
-            |r| r.get(0),
-        ).map_err(|_| STORAGE)?;
+                params![rule.id, key, used],
+                |r| r.get(0),
+            )
+            .map_err(|_| STORAGE)?;
         if blocked {
             return Ok(None);
         }
@@ -163,14 +172,17 @@ impl Ledger {
         tx.execute(
             "INSERT INTO notices(rule,occurrence,created_ms,outcome,suggest) VALUES(?,?,?,?,?)",
             params![rule.id, key, at as i64, outcome, suggest],
-        ).map_err(|_| STORAGE)?;
+        )
+        .map_err(|_| STORAGE)?;
         let id = tx.last_insert_rowid();
         tx.execute(
             "INSERT INTO rules VALUES(?,?,?,1) ON CONFLICT(id) DO UPDATE SET
              last_ms=excluded.last_ms,used=rules.used+1",
             params![rule.id, binding, at as i64],
-        ).map_err(|_| STORAGE)?;
-        tx.execute("UPDATE control SET cursor=?", [&rule.id]).map_err(|_| STORAGE)?;
+        )
+        .map_err(|_| STORAGE)?;
+        tx.execute("UPDATE control SET cursor=?", [&rule.id])
+            .map_err(|_| STORAGE)?;
         tx.commit().map_err(|_| STORAGE)?;
         Ok(Some(id))
     }
@@ -183,18 +195,24 @@ impl Ledger {
         if payload.len() > 16384 {
             return Err(STORAGE);
         }
-        let changed = self.db.execute(
-            "UPDATE notices SET outcome=?,report=? WHERE id=? AND outcome IS NULL",
-            params![outcome, payload, id],
-        ).map_err(|_| STORAGE)?;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE notices SET outcome=?,report=? WHERE id=? AND outcome IS NULL",
+                params![outcome, payload, id],
+            )
+            .map_err(|_| STORAGE)?;
         (changed == 1).then_some(()).ok_or(STORAGE)
     }
 
     pub(super) fn inbox(&self) -> Result<Value> {
-        let mut stmt = self.db.prepare(
-            "SELECT id,rule,occurrence,created_ms,outcome,suggest,report FROM notices
+        let mut stmt = self
+            .db
+            .prepare(
+                "SELECT id,rule,occurrence,created_ms,outcome,suggest,report FROM notices
              WHERE acknowledged=0 AND outcome IS NOT NULL ORDER BY id LIMIT 128",
-        ).map_err(|_| STORAGE)?;
+            )
+            .map_err(|_| STORAGE)?;
         let mut rows = stmt.query([]).map_err(|_| STORAGE)?;
         let mut notices = Vec::new();
         while let Some(row) = rows.next().map_err(|_| STORAGE)? {
@@ -215,10 +233,13 @@ impl Ledger {
     }
 
     pub(super) fn ack(&self, id: i64) -> Result<()> {
-        let changed = self.db.execute(
-            "UPDATE notices SET acknowledged=1,report=NULL WHERE id=? AND outcome IS NOT NULL",
-            [id],
-        ).map_err(|_| STORAGE)?;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE notices SET acknowledged=1,report=NULL WHERE id=? AND outcome IS NOT NULL",
+                [id],
+            )
+            .map_err(|_| STORAGE)?;
         (changed == 1).then_some(()).ok_or(INVALID)
     }
 }
