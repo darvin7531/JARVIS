@@ -4,6 +4,8 @@ use jarvis::secret_store::{CredentialRef, SecretStore};
 use serde::Deserialize;
 use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -18,16 +20,33 @@ struct Inventory {
     invocation: String,
 }
 
+enum QueryError {
+    Local,
+    Timeout,
+    Unavailable,
+}
+
+impl From<QueryError> for Error {
+    fn from(error: QueryError) -> Self {
+        match error {
+            QueryError::Timeout => TIMEOUT,
+            QueryError::Local | QueryError::Unavailable => DENIED,
+        }
+    }
+}
+
 fn query(
     deadline: Instant,
     program: &str,
     args: &[&str],
     header: Option<&[u8]>,
-) -> Result<String, Error> {
+) -> Result<String, QueryError> {
+    use QueryError::{Local, Timeout, Unavailable};
+
     let remaining = deadline
         .checked_duration_since(Instant::now())
         .filter(|duration| !duration.is_zero())
-        .ok_or(TIMEOUT)?;
+        .ok_or(Timeout)?;
     let mut child = Command::new("/usr/bin/timeout")
         .args([
             "--signal=KILL",
@@ -41,37 +60,67 @@ fn query(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| DENIED)?;
+        .map_err(|_| Local)?;
     if let Some(line) = header {
-        if child.stdin.take().ok_or(DENIED)?.write_all(line).is_err() {
+        if child.stdin.take().ok_or(Local)?.write_all(line).is_err() {
             let _ = child.wait();
-            return Err(DENIED);
+            return Err(Local);
         }
     }
     let mut bytes = Vec::new();
     let read = child
         .stdout
         .take()
-        .ok_or(DENIED)?
+        .ok_or(Local)?
         .take(4097)
         .read_to_end(&mut bytes);
-    let status = child.wait().map_err(|_| DENIED)?;
+    let status = child.wait().map_err(|_| Local)?;
     if Instant::now() >= deadline {
-        return Err(TIMEOUT);
+        return Err(Timeout);
+    }
+    // GNU timeout could not start the configured command.
+    if matches!(status.code(), Some(125..=127)) {
+        return Err(Local);
     }
     if !status.success() || read.is_err() || bytes.len() > 4096 {
+        return Err(Unavailable);
+    }
+    String::from_utf8(bytes).map_err(|_| Unavailable)
+}
+
+fn require_fixture() -> Result<(), Error> {
+    if option_env!("JARVIS_R08_CI") != Some("fixture") {
         return Err(DENIED);
     }
-    String::from_utf8(bytes).map_err(|_| DENIED)
+    Ok(())
+}
+
+pub(super) fn watch(root: &Path, docker: bool) -> Result<Option<bool>, Error> {
+    require_fixture()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let (api, file) = if docker {
+        (Api::Docker, "docker.json")
+    } else {
+        (Api::Pve, "pve.json")
+    };
+    let file = crate::world::owner_file(&root.join(file))?;
+    if file.metadata().map_err(|_| DENIED)?.permissions().mode() & 0o7777 != 0o600 {
+        return Err(DENIED);
+    }
+    let target = parse_inventory(file)?;
+    let header = auth_header(&api, &target, &root.join("secrets"))?;
+    match read_health(deadline, api, &target, &header) {
+        Err(QueryError::Local) => Err(DENIED),
+        Ok([first, second]) if first == second && Instant::now() < deadline => Ok(first),
+        _ => Ok(None),
+    }
 }
 
 pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
     let [mode, path, store, timeout] = args.as_slice() else {
         return Err(Error::InvalidArguments);
     };
-    if option_env!("JARVIS_R08_CI") != Some("fixture") {
-        return Err(DENIED);
-    }
+    require_fixture()?;
     let millis: u64 = timeout
         .to_str()
         .ok_or(DENIED)?
@@ -97,16 +146,29 @@ pub(super) fn run(args: Vec<OsString>) -> Result<(), Error> {
         Some("pve") => Api::Pve,
         _ => return Err(DENIED),
     };
-    health(deadline, api, &inventory(path)?, store)
+    let target = inventory(path)?;
+    let header = auth_header(&api, &target, store.as_ref())?;
+    let [first, second] = read_health(deadline, api, &target, &header)?;
+    let state = |up| if up == Some(true) { "ready" } else { "invalid" };
+    let observed = state(first);
+    let verdict = verification::readback(observed, Some(state(second)), || observed == "ready");
+    if verdict != verification::Verdict::Pass {
+        return Err(Error::Chat("diagnostic_unverified"));
+    }
+    let report = serde_json::json!({"verdict":verdict});
+    writeln!(std::io::stdout().lock(), "{report}").map_err(|_| Error::OutputFailed)
 }
 
 fn inventory<T: serde::de::DeserializeOwned>(path: &OsString) -> Result<T, Error> {
-    let file = open_config(path).map_err(|_| DENIED)?;
+    parse_inventory(open_config(path).map_err(|_| DENIED)?)
+}
+
+fn parse_inventory<T: serde::de::DeserializeOwned>(file: std::fs::File) -> Result<T, Error> {
     let mut bytes = Vec::new();
     file.take(1025)
         .read_to_end(&mut bytes)
         .map_err(|_| DENIED)?;
-    if bytes.len() > 1024 {
+    if bytes.len() > 1024 || !bytes.trim_ascii_start().starts_with(b"{") {
         return Err(DENIED);
     }
     serde_json::from_slice(&bytes).map_err(|_| DENIED)
@@ -129,16 +191,31 @@ enum Api {
 const CONTAINER: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
 impl Api {
-    fn ready(&self, response: &str) -> bool {
-        let Some(body) = response.strip_suffix("\n200") else {
-            return false;
-        };
+    fn state(&self, response: &str) -> Option<bool> {
+        let body = response.strip_suffix("\n200")?;
+        if matches!(self, Self::Health) {
+            return (body == "ready").then_some(true);
+        }
+        // Serde structs also accept positional arrays. Require named objects at both levels.
+        let raw: serde_json::Value = serde_json::from_str(body).ok()?;
         match self {
-            Self::Health => body == "ready",
-            Self::Docker => serde_json::from_str::<Docker>(body)
-                .is_ok_and(|d| d.id == CONTAINER && d.state.running && d.state.status == "running"),
-            Self::Pve => serde_json::from_str::<Pve>(body)
-                .is_ok_and(|p| p.data.vmid == 901 && p.data.status == "running"),
+            Self::Docker if raw["State"].is_object() => {
+                let d: Docker = serde_json::from_str(body).ok()?;
+                match (d.id.as_str(), d.state.running, d.state.status.as_str()) {
+                    (CONTAINER, true, "running") => Some(true),
+                    (CONTAINER, false, "exited") => Some(false),
+                    _ => None,
+                }
+            }
+            Self::Pve if raw["data"].is_object() => {
+                let p: Pve = serde_json::from_str(body).ok()?;
+                match (p.data.vmid, p.data.status.as_str()) {
+                    (901, "running") => Some(true),
+                    (901, "stopped") => Some(false),
+                    _ => None,
+                }
+            }
+            _ => None,
         }
     }
 }
@@ -168,7 +245,7 @@ struct Guest {
     status: String,
 }
 
-fn health(deadline: Instant, api: Api, target: &Health, store: &OsString) -> Result<(), Error> {
+fn auth_header(api: &Api, target: &Health, store: &Path) -> Result<Vec<u8>, Error> {
     let bearer = "Authorization: Bearer ";
     let (path, reference, prefix) = match api {
         Api::Health => ("/health".to_owned(), "probe", bearer),
@@ -196,13 +273,21 @@ fn health(deadline: Instant, api: Api, target: &Health, store: &OsString) -> Res
         return Err(DENIED);
     }
     let name = CredentialRef::parse(&target.credential_ref).map_err(|_| DENIED)?;
-    let token = SecretStore::open(store.as_ref())
+    let token = SecretStore::open(store)
         .and_then(|store| store.read(&name))
         .map_err(|_| DENIED)?;
     if token.expose().len() != 64 || !token.expose().iter().all(u8::is_ascii_hexdigit) {
         return Err(DENIED);
     }
-    let header = [prefix.as_bytes(), token.expose(), b"\n"].concat();
+    Ok([prefix.as_bytes(), token.expose(), b"\n"].concat())
+}
+
+fn read_health(
+    deadline: Instant,
+    api: Api,
+    target: &Health,
+    header: &[u8],
+) -> Result<[Option<bool>; 2], QueryError> {
     // The disposable peer has a self-signed certificate. curl checks its SPKI before HTTP.
     let read = || {
         query(
@@ -220,19 +305,11 @@ fn health(deadline: Instant, api: Api, target: &Health, store: &OsString) -> Res
                 "\n%{http_code}",
                 &target.endpoint,
             ],
-            Some(&header),
+            Some(header),
         )
+        .map(|response| api.state(&response))
     };
-    let first = read()?;
-    let second = read()?;
-    let state = |body: &str| if api.ready(body) { "ready" } else { "invalid" };
-    let observed = state(&first);
-    let verdict = verification::readback(observed, Some(state(&second)), || observed == "ready");
-    if verdict != verification::Verdict::Pass {
-        return Err(Error::Chat("diagnostic_unverified"));
-    }
-    let report = serde_json::json!({"verdict":verdict});
-    writeln!(std::io::stdout().lock(), "{report}").map_err(|_| Error::OutputFailed)
+    Ok([read()?, read()?])
 }
 
 fn systemd(deadline: Instant, inventory: Inventory, ssh: Option<&OsString>) -> Result<(), Error> {
@@ -244,13 +321,13 @@ fn systemd(deadline: Instant, inventory: Inventory, ssh: Option<&OsString>) -> R
         let Some(root) = ssh else {
             return query(deadline, program, args, None);
         };
-        let dir = root.to_str().ok_or(DENIED)?;
+        let dir = root.to_str().ok_or(QueryError::Local)?;
         if !dir.starts_with('/')
             || !dir
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"/-_.".contains(&b))
         {
-            return Err(DENIED);
+            return Err(QueryError::Local);
         }
         query(
             deadline,

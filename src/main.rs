@@ -9,6 +9,7 @@ mod provider;
 mod verification;
 mod worker;
 mod workflow;
+mod world;
 
 use jarvis::{Event, Lifecycle};
 use serde::Deserialize;
@@ -464,6 +465,9 @@ fn run() -> Result<(), Error> {
     }
     if args.peek().is_some_and(|arg| arg == "side") {
         return agent::side::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "world") {
+        return world::run(args.skip(1).collect());
     }
     if args.peek().is_some_and(|arg| arg == "workflow") {
         return workflow::run(args.skip(1).collect()).map_err(Error::Chat);

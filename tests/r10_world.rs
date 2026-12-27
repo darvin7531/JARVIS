@@ -93,3 +93,130 @@ fn correlated_outage_survives_reopen_without_duplicate_events() {
     assert_ne!(recovered["id"], event["id"]);
     assert!(!w.0.join("memory.sqlite3").exists());
 }
+
+#[test]
+fn bad_batches_are_atomic_stale_is_not_failure_and_writers_back_off() {
+    let w = World::new("atomic");
+    let config = json!({"entities":[
+        {"id":"a","source":{"kind":"monitor"},"ttl_ms":60000},
+        {"id":"b","source":{"kind":"monitor"},"ttl_ms":60000}
+    ]});
+    w.write("world.json", config.clone());
+    let ts = now() - 3000;
+    let a = json!({"id":"a","observed_ms":ts,"state":"up","metric":9});
+    let b = json!({"id":"b","observed_ms":ts-61000,"state":"down"});
+    w.write("monitor.json", json!([a,b]));
+    let snapshot = w.run("ingest", true);
+    assert_eq!(snapshot["entities"][1]["state"], "stale");
+    assert_eq!(snapshot["events"], json!([]));
+    let down = json!({"id":"a","observed_ms":ts+1,"state":"down"});
+    for batch in [
+        json!([down, {"id":"b","observed_ms":ts-62000,"state":"up"}]),
+        json!([down, {"id":"b","observed_ms":ts+60000,"state":"up"}]),
+        json!([down,down]),
+        json!([{"id":"a","observed_ms":ts,"state":"down"}]),
+        json!([{"id":"a","observed_ms":ts+2,"state":"down","raw":"blocked"}]),
+        json!(vec![down.clone(); 65]),
+    ] {
+        w.write("monitor.json", batch);
+        w.run("ingest", false);
+    }
+    w.write("monitor.json", json!([down]));
+    let db = rusqlite::Connection::open(w.0.join("world.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    w.run("ingest", false);
+    assert_eq!(w.run("show", true)["entities"], snapshot["entities"]);
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(w.run("ingest", true)["events"][0]["entity"], "a");
+    let mut other = config.clone();
+    other["entities"][0]["source"] = json!({"kind":"linux"});
+    w.write("world.json", other);
+    w.run("sample", false);
+    w.write("world.json", config);
+    assert_eq!(w.run("show", true)["entities"][0]["state"], "down");
+}
+
+#[test]
+fn only_explicit_public_root_incidents_become_unverified_notes() {
+    let root = std::env::temp_dir().join(format!("world-memory-{}", std::process::id()));
+    let w = World(root);
+    let memory = |op: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["memory", op])
+            .arg(&w.0)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        out.stdout
+    };
+    memory("init", &[]);
+    w.write(
+        "world.json",
+        json!({"entities":[
+            {"id":"a","source":{"kind":"monitor"},"ttl_ms":60000,"public":true},
+            {"id":"b","source":{"kind":"monitor"},"ttl_ms":60000}
+        ]}),
+    );
+    w.write(
+        "monitor.json",
+        json!([
+            {"id":"a","observed_ms":now(),"state":"down"},
+            {"id":"b","observed_ms":now(),"state":"down"}
+        ]),
+    );
+    let report = w.run("ingest", true);
+    let promote = |i: usize| {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["world", "remember"])
+            .arg(&w.0)
+            .arg(report["events"][i]["id"].as_str().unwrap())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!promote(1));
+    assert!(promote(0));
+    assert!(!promote(0));
+    let notes: Value = serde_json::from_slice(&memory("search", &["a", "outage"])).unwrap();
+    assert_eq!(notes[0]["episode"], false);
+    memory("forget", &["a", &notes[0]["id"].to_string()]);
+    assert!(!promote(0));
+}
+
+#[test]
+fn debounce_cooldown_and_history_bound_follow_observation_time() {
+    let w = World::new("history");
+    w.write(
+        "world.json",
+        json!({"entities":[{"id":"x","source":{"kind":"monitor"},"ttl_ms":60000}],
+        "debounce_ms":5,"cooldown_ms":12}),
+    );
+    let base = now() - 15000;
+    let observe = |delta: u128, state: &str| {
+        w.write(
+            "monitor.json",
+            json!([{"id":"x","observed_ms":base+delta,"state":state}]),
+        );
+        w.run("ingest", true)
+    };
+    assert_eq!(observe(0, "down")["events"], json!([]));
+    assert_eq!(observe(1, "up")["events"], json!([]));
+    let first = observe(2, "down");
+    assert_eq!(first["events"], json!([]));
+    assert_eq!(observe(7, "down")["events"][0]["transition"], "opened");
+    assert_eq!(observe(8, "up")["events"][1]["transition"], "recovered");
+    observe(9, "down");
+    assert_eq!(observe(14, "down")["events"].as_array().unwrap().len(), 2);
+    for n in 1_u128..=65 {
+        observe(n * 100, "down");
+        observe(n * 100 + 10, "down");
+        observe(n * 100 + 20, "up");
+    }
+    let report = w.run("show", true);
+    let events = report["events"].as_array().unwrap();
+    assert_eq!(events.len(), 128);
+    assert_eq!(events[0]["observed_ms"], json!(base + 210));
+    assert_eq!(events[127]["transition"], "recovered");
+}

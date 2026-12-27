@@ -293,6 +293,26 @@ pub(crate) fn verified(
     Ok(())
 }
 
+// Explicit owner promotion only. Observations are not verified learning episodes.
+pub(crate) fn outage(root: &Path, host: &str, event: &str, observed_ms: u64) -> Result<i64> {
+    let mut db = open(root, false)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let observed_at = (observed_ms / 1000) as i64;
+    let note = Note {
+        host: host.into(),
+        kind: None,
+        classification: "public".into(),
+        source: format!("world:{event}"),
+        observed_at,
+        expires_at: observed_at + 86400,
+        text: "A watcher reported an outage. Check current health before acting.".into(),
+        confidence: None,
+    };
+    let id = remember(&tx, note, None)?;
+    tx.commit()?;
+    Ok(id)
+}
+
 fn forget(db: &Connection, host: &str, id: i64) -> Result<()> {
     if db.execute("UPDATE entries SET body=NULL,source=NULL,evidence=NULL WHERE id=? AND host=? AND body IS NOT NULL", params![id,host])? != 1 {
         return Err(DENIED);
