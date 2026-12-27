@@ -21,6 +21,7 @@ pub(super) fn exchange(
     target: &Ssh,
     request: &[u8],
     deadline: Instant,
+    before_send: impl FnOnce() -> Result<()>,
 ) -> Result<Vec<u8>> {
     if request.is_empty() || request.len() > MAX_FRAME || request.contains(&b'\n') {
         return Err(DENIED);
@@ -100,7 +101,7 @@ pub(super) fn exchange(
     }
     let mut child = command.spawn().map_err(|_| OFFLINE)?;
     drop(command);
-    let result = transfer(&mut child, &mut stream, request, deadline);
+    let result = before_send().and_then(|_| transfer(&mut child, &mut stream, request, deadline));
     if result.is_err() {
         let _ = child.kill();
         child.wait().map_err(|_| OFFLINE)?;

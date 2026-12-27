@@ -126,12 +126,19 @@ fn receive(mut stream: &UnixStream, deadline: Instant) -> Result<Vec<u8>> {
     Err(DENIED)
 }
 
-pub(super) fn exchange(path: &Path, request: &[u8], deadline: Instant) -> Result<Vec<u8>> {
+pub(super) fn exchange(
+    path: &Path,
+    request: &[u8],
+    deadline: Instant,
+    before_send: impl FnOnce() -> Result<()>,
+) -> Result<Vec<u8>> {
     let original = private_socket(path)?;
     let stream = connect(path, deadline)?;
     if !peer_is_owner(&stream) || private_socket(path)? != original {
         return Err(DENIED);
     }
+    // The listener backlog may have held us past an owner cancellation.
+    before_send()?;
     send(&stream, request, deadline)?;
     receive(&stream, deadline)
 }

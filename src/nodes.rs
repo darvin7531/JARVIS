@@ -211,7 +211,12 @@ fn enrollment(root: &Path, id: &str) -> Result<Enrollment> {
     Ok(e)
 }
 
-fn exchange(root: &Path, target: &Enrollment, request: &Request) -> Result<Response> {
+fn exchange(
+    root: &Path,
+    target: &Enrollment,
+    request: &Request,
+    before_send: impl FnOnce() -> Result<()>,
+) -> Result<Response> {
     let remaining = request.expires_ms.saturating_sub(now()?).min(4000);
     if remaining == 0 {
         return Err(TIMEOUT);
@@ -219,8 +224,8 @@ fn exchange(root: &Path, target: &Enrollment, request: &Request) -> Result<Respo
     let deadline = Instant::now() + Duration::from_millis(remaining);
     let body = serde_json::to_vec(request).map_err(|_| DENIED)?;
     let answer = match &target.transport {
-        Transport::Unix { path } => ipc::exchange(path, &body, deadline)?,
-        Transport::Ssh(s) => ssh::exchange(root, &target.id, s, &body, deadline)?,
+        Transport::Unix { path } => ipc::exchange(path, &body, deadline, before_send)?,
+        Transport::Ssh(s) => ssh::exchange(root, &target.id, s, &body, deadline, before_send)?,
     };
     if Instant::now() >= deadline {
         return Err(TIMEOUT);

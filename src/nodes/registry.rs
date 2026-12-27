@@ -151,6 +151,20 @@ fn queue(db: &Connection, root: &Path, id: &str, name: &str, ttl: &str, at: i64)
     Ok(json!({"sequence":sequence,"state":"queued"}))
 }
 
+fn pending(db: &Connection, root: &Path, id: &str, generation: i64, sequence: i64) -> Result<()> {
+    if authorized(db, root, id)?.1 != generation {
+        return Err(DENIED);
+    }
+    let active: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM commands WHERE seq=? AND state='queued')",
+            [sequence],
+            |r| r.get(0),
+        )
+        .map_err(|_| STORAGE)?;
+    active.then_some(()).ok_or(DENIED)
+}
+
 fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
     let (target, generation) = authorized(db, root, id)?;
     let lock = create(&root.join(format!("{id}.sync.lock")))?;
@@ -194,24 +208,14 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
         nonce,
     };
     tx.commit().map_err(|_| STORAGE)?;
-    let result = exchange(root, &target, &request);
+    let result = exchange(root, &target, &request, || {
+        pending(db, root, id, generation, sequence)
+    });
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORAGE)?;
-    if authorized(&tx, root, id)?.1 != generation {
-        return Err(DENIED);
-    }
+    pending(&tx, root, id, generation, sequence)?;
     let at = now()? as i64;
-    let active: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM commands WHERE seq=? AND state='queued')",
-            [sequence],
-            |r| r.get(0),
-        )
-        .map_err(|_| STORAGE)?;
-    if !active {
-        return Err(DENIED);
-    }
     let result = match result {
         _ if at >= expires => Err(TIMEOUT),
         Ok(r) if r.observed_ms < queued as u64 => Err(DENIED),
