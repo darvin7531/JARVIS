@@ -1,5 +1,6 @@
 pub mod context;
 mod foreground;
+pub use foreground::VoiceLease;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fmt, path::Path};

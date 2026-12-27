@@ -1,9 +1,9 @@
 name: Desktop and speech
 on:
   push:
-    paths: ['native/**', 'src/voice*', 'src/voice/**', 'src/screen*', 'src/screen/**', 'tests/fixtures/r13_*', '.github/workflows/desktop.yml']
+    paths: ['native/**', 'src/voice*', 'src/storage/foreground.rs', 'src/voice/**', 'src/screen*', 'src/screen/**', 'tests/fixtures/r13_*', '.github/workflows/desktop.yml']
   pull_request:
-    paths: ['native/**', 'src/voice*', 'src/voice/**', 'src/screen*', 'src/screen/**', 'tests/fixtures/r13_*', '.github/workflows/desktop.yml']
+    paths: ['native/**', 'src/voice*', 'src/storage/foreground.rs', 'src/voice/**', 'src/screen*', 'src/screen/**', 'tests/fixtures/r13_*', '.github/workflows/desktop.yml']
   workflow_dispatch:
 permissions:
   contents: read

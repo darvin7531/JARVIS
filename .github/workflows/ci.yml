@@ -18,6 +18,7 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast --test r13_voice --test r13_screen --test r13_foreground -- --nocapture
           cargo test --locked --bin jarvis screen:: -- --nocapture
+          cargo test --locked --lib storage::foreground:: -- --nocapture
       - name: Check R12 node enrollment and reconnect
         run: |
           cargo test --locked --no-fail-fast --test r12_nodes --test r12_endpoint --test r12_ipc -- --nocapture

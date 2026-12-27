@@ -43,10 +43,10 @@ fn voice_file(root: &Path, create: bool) -> Result<Option<File>, StorageError> {
 }
 
 // Linux open-file-description locks die with the last fd. GETLK never blocks a new turn.
-fn voice_lock(file: &File, command: libc::c_int) -> Result<bool, StorageError> {
+fn voice_lock(file: &File, command: i32, kind: i32) -> Result<bool, StorageError> {
     // Zero selects SEEK_SET, the entire file and the required l_pid = 0.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = libc::F_WRLCK as _;
+    lock.l_type = kind as _;
     if unsafe { libc::fcntl(file.as_raw_fd(), command, &mut lock) } == -1 {
         return Err(match Error::last_os_error().raw_os_error() {
             Some(libc::EAGAIN | libc::EACCES) => StorageError::Busy,
@@ -56,12 +56,23 @@ fn voice_lock(file: &File, command: libc::c_int) -> Result<bool, StorageError> {
     Ok(i32::from(lock.l_type) != libc::F_UNLCK)
 }
 
+#[must_use = "keep the foreground lease for the duration of the voice turn"]
+pub struct VoiceLease(File);
+
+impl Drop for VoiceLease {
+    fn drop(&mut self) {
+        // A concurrent fork can retain a copy until exec, even with O_CLOEXEC.
+        // Unlock on normal return; last-close still covers an abrupt owner exit.
+        let _ = voice_lock(&self.0, libc::F_OFD_SETLK, libc::F_UNLCK);
+    }
+}
+
 impl SqliteStore {
-    /// Keep the returned file open for the entire voice turn. Never unlink the lock file.
-    pub fn voice_foreground(root: &Path) -> Result<File, StorageError> {
+    /// Keep the lease until playback stops. Never unlink the lock file.
+    pub fn voice_foreground(root: &Path) -> Result<VoiceLease, StorageError> {
         let file = voice_file(root, true)?.ok_or(StorageError::OperationFailed)?;
-        voice_lock(&file, libc::F_OFD_SETLK)?;
-        Ok(file)
+        voice_lock(&file, libc::F_OFD_SETLK, libc::F_WRLCK)?;
+        Ok(VoiceLease(file))
     }
 }
 
@@ -70,9 +81,27 @@ pub(super) fn voice_pending(db: &Connection) -> Result<bool, StorageError> {
         .parent()
         .ok_or(StorageError::OperationFailed)?;
     match voice_file(root, false)? {
-        Some(file) => voice_lock(&file, libc::F_OFD_GETLK),
+        Some(file) => voice_lock(&file, libc::F_OFD_GETLK, libc::F_WRLCK),
         None => Ok(false),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn turn_end_releases_lock_before_inherited_descriptor_closes() {
+    let root = std::env::temp_dir().join(format!("voice-inherited-{}", std::process::id()));
+    let store = SqliteStore::create(&root).unwrap();
+    let turn = SqliteStore::voice_foreground(&root).unwrap();
+    // Like fork before exec: both descriptors refer to the same open file description.
+    let inherited = turn.0.try_clone().unwrap();
+    assert!(store.foreground_pending().unwrap());
+    drop(turn);
+    assert!(!store.foreground_pending().unwrap());
+    let next = SqliteStore::voice_foreground(&root).unwrap();
+    drop(inherited);
+    assert!(store.foreground_pending().unwrap());
+    drop(next);
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 pub(super) fn pending(db: &Connection) -> Result<bool, StorageError> {

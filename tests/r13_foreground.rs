@@ -19,7 +19,8 @@ fn voice_is_exclusive_workspace_local_and_released_without_destructors() {
     assert!(!store.foreground_pending().unwrap());
     assert!(!lock.exists());
     let turn = SqliteStore::voice_foreground(&root).unwrap();
-    assert_eq!(turn.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    let mode = fs::metadata(&lock).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
     assert!(store.foreground_pending().unwrap());
     assert!(!other.foreground_pending().unwrap());
     assert!(matches!(
