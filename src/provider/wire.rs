@@ -177,7 +177,10 @@ impl Decoder {
     fn chat_chunk(&mut self) -> Result<Option<Event>, Error> {
         let frame = std::str::from_utf8(&self.frame).map_err(|_| Error::InvalidStream)?;
         let mut data = None;
-        for line in frame.lines().filter(|l| !l.is_empty() && !l.starts_with(':')) {
+        for line in frame
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with(':'))
+        {
             let value = line.strip_prefix("data:").ok_or(Error::InvalidStream)?;
             if data.replace(value.trim()).is_some() {
                 return Err(Error::InvalidStream);

@@ -9,6 +9,52 @@ use std::{
 };
 
 #[test]
+fn inventory_queries_only_the_selected_local_profile_without_inference() {
+    use std::io::Write;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let path = std::env::temp_dir().join(format!("jarvis-inventory-{}.json", std::process::id()));
+    let run = |trusted| {
+        let config = serde_json::json!({"models":[{
+            "name":"local","provider":"chat_completions","tier":"t1","capabilities":["text"],
+            "allowed_data":["public"],"port":listener.local_addr().unwrap().port(),"trusted_local":trusted
+        }]});
+        fs::write(&path, config.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["models", "--config"])
+            .arg(&path)
+            .args(["--model", "local"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(false).stderr, b"{\"error\":\"data_not_allowed\"}\n");
+    assert!(listener.accept().is_err());
+    let peer = listener.try_clone().unwrap();
+    peer.set_nonblocking(false).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = peer.accept().unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        assert!(bytes.starts_with(b"GET /v1/models HTTP/"));
+        let body = r#"{"data":[{"id":"local"},{"id":"other"},{"id":"other"}]}"#;
+        write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}").unwrap();
+    });
+    let result = run(true);
+    assert!(result.status.success(), "{result:?}");
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["available"], true);
+    assert_eq!(report["models"], serde_json::json!(["local", "other"]));
+    assert_eq!(report["verified"], serde_json::json!([]));
+    assert_eq!(report["eligible"], false);
+    server.join().unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn killed_process_retains_reservation() {
     interrupted_process_retains_reservation(true);
 }
@@ -85,6 +131,23 @@ fn real_budgeted_chat(provider: &str) {
             "provider":provider,"trusted_local":true,"trusted_no_truncation":true,"port":11434,"context":{"window_tokens":2048,"template_tokens":64}}],
         "budget":{"workspace":root,"limit_tokens":2176,"max_input_tokens":2048}
     }).to_string()).unwrap();
+    let inventory = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["models", "--config"])
+        .arg(&config)
+        .args(["--model", "jarvis-smoke"])
+        .output()
+        .unwrap();
+    assert!(inventory.status.success(), "{inventory:?}");
+    let report: serde_json::Value = serde_json::from_slice(&inventory.stdout).unwrap();
+    assert_eq!(report["provider"], provider);
+    assert_eq!(report["available"], true);
+    assert_eq!(report["declared"], serde_json::json!(["text"]));
+    assert_eq!(report["verified"], serde_json::json!([]));
+    assert!(report["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == "jarvis-smoke:latest"));
     let result = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["chat", "--config"])
         .arg(&config)
