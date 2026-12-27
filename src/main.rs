@@ -3,6 +3,7 @@ mod chat;
 mod daemon;
 mod diagnostics;
 mod memory;
+mod privacy;
 #[allow(dead_code)]
 mod provider;
 mod verification;
@@ -456,6 +457,9 @@ fn run() -> Result<(), Error> {
             .map_err(Error::Chat);
         }
         return Err(Error::InvalidArguments);
+    }
+    if args.peek().is_some_and(|arg| arg == "privacy") {
+        return privacy::run(args.skip(1).collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "models") {
         return chat::inventory::run(args.skip(1).collect()).map_err(Error::Chat);
