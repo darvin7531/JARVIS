@@ -24,6 +24,8 @@ struct Settings {
     microphone: bool,
     threads: u8,
     style: String,
+    steps: Option<u8>,
+    vad: Option<[u16; 3]>,
     persona: Option<String>,
     language: Option<String>,
 }
@@ -40,6 +42,8 @@ impl Settings {
         if bytes.len() > 4096
             || !matches!(value.style.as_bytes(), [b'M' | b'F', b'1'..=b'5'])
             || !matches!(value.threads, 1 | 2 | 4 | 8)
+            || !matches!(value.steps, None | Some(1..=32))
+            || !matches!(value.vad, None | Some([1..=99, 0..=2000, 32..=5000]))
             || !matches!(value.language.as_deref(), None | Some("ru" | "en"))
             || (value.language.is_some() && value.persona.is_none())
         {
@@ -77,7 +81,11 @@ impl Turn<'_> {
     }
 
     fn reply(&self, config: &crate::chat::Config, prompt: &str) -> Result<audio::Playback> {
-        let persona = self.settings.persona.as_deref().map(|name| (name, self.settings.language.as_deref()));
+        let persona = self
+            .settings
+            .persona
+            .as_deref()
+            .map(|name| (name, self.settings.language.as_deref()));
         let (send, receive) = mpsc::sync_channel(4);
         std::thread::scope(|scope| {
             let speaker = scope.spawn(|| {
@@ -88,7 +96,10 @@ impl Turn<'_> {
                 result
             });
             let mut queue = phrases::Queue::new(self, send);
-            let result = crate::chat::voice_reply(config, prompt, persona, &self.cancelled, &mut |s| queue.push(s))
+            let result =
+                crate::chat::voice_reply(config, prompt, persona, &self.cancelled, &mut |s| {
+                    queue.push(s)
+                })
                 .and_then(|_| queue.flush());
             if result.is_err() {
                 self.cancelled.store(true, Ordering::Release);
@@ -116,15 +127,20 @@ impl Turn<'_> {
         }
         self.state("thinking");
         let played = self.reply(config, prompt)?;
-        eprintln!("{}", json!({"turn_id":self.id,"voice":"complete","speech_samples":heard.samples,
+        eprintln!(
+            "{}",
+            json!({"turn_id":self.id,"voice":"complete","speech_samples":heard.samples,
             "stt_ms":heard.stt_ms,"ttfa_ms":played.first_ms,"output_samples":played.samples,
-            "elapsed_ms":self.start.elapsed().as_millis()}));
+            "elapsed_ms":self.start.elapsed().as_millis()})
+        );
         Ok(())
     }
 }
 
 pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
-    let [op, dir, tail @ ..] = args.as_slice() else { return Err("invalid_arguments") };
+    let [op, dir, tail @ ..] = args.as_slice() else {
+        return Err("invalid_arguments");
+    };
     let root = Path::new(dir);
     let meta = root.symlink_metadata().map_err(|_| DENIED)?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
@@ -143,18 +159,24 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
         return Err(DENIED);
     }
     // A turn holds private PCM and text in memory, including in its helper processes.
-    let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     if unsafe { libc::setrlimit(libc::RLIMIT_CORE, &limit) } != 0 {
         return Err(DENIED);
     }
     let config = crate::chat::voice_config(root)?;
-    let _foreground = jarvis::storage::SqliteStore::voice_foreground(root).map_err(|_| "voice_busy")?;
+    let _foreground =
+        jarvis::storage::SqliteStore::voice_foreground(root).map_err(|_| "voice_busy")?;
     let cancelled = Arc::new(AtomicBool::new(false));
     for signal in [libc::SIGINT, libc::SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&cancelled)).map_err(|_| IO)?;
     }
     let mut random = [0; 8];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut random)).map_err(|_| IO)?;
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut random))
+        .map_err(|_| IO)?;
     let turn = Turn {
         root,
         settings,

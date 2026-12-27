@@ -24,14 +24,21 @@ fn launch(mut cmd: Command) -> Result<Process> {
     // Only async-signal-safe syscalls between fork and exec. Stop audio on parent death.
     unsafe {
         cmd.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() != parent
+            {
                 return Err(io::Error::from_raw_os_error(libc::ESRCH));
             }
             Ok(())
         });
     }
     let process = Process(cmd.stderr(Stdio::null()).spawn().map_err(|_| ENGINE)?);
-    for fd in [process.0.stdout.as_ref().map(AsRawFd::as_raw_fd), process.0.stdin.as_ref().map(AsRawFd::as_raw_fd)].into_iter().flatten() {
+    for fd in [
+        process.0.stdout.as_ref().map(AsRawFd::as_raw_fd),
+        process.0.stdin.as_ref().map(AsRawFd::as_raw_fd),
+    ]
+    .into_iter()
+    .flatten()
+    {
         if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
             return Err(IO);
         }
@@ -45,17 +52,31 @@ fn engine(turn: &Turn<'_>, name: &str) -> Result<Process> {
     let path = bin.join(name);
     let meta = path.symlink_metadata().map_err(|_| DENIED)?;
     let uid = unsafe { libc::geteuid() };
-    if !dir.is_dir() || !meta.is_file() || dir.uid() != uid || meta.uid() != uid
-        || dir.mode() & 0o022 != 0 || meta.mode() & 0o022 != 0 || meta.mode() & 0o100 == 0 {
+    if !dir.is_dir()
+        || !meta.is_file()
+        || dir.uid() != uid
+        || meta.uid() != uid
+        || dir.mode() & 0o022 != 0
+        || meta.mode() & 0o022 != 0
+        || meta.mode() & 0o100 == 0
+    {
         return Err(DENIED);
     }
     let mut cmd = Command::new(path);
-    cmd.env_clear().env("PATH", "/usr/bin:/bin").env("LANG", "C.UTF-8")
+    cmd.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("LANG", "C.UTF-8")
         .arg(turn.root.join("models"))
         .arg(turn.settings.threads.to_string())
-        .stdin(Stdio::piped()).stdout(Stdio::piped());
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
     if name == "jarvis-speak" {
         cmd.arg(&turn.settings.style);
+        if let Some(steps) = turn.settings.steps {
+            cmd.arg(steps.to_string());
+        }
+    } else if let Some(vad) = turn.settings.vad {
+        cmd.args(vad.map(|value| value.to_string()));
     }
     launch(cmd)
 }
@@ -63,18 +84,30 @@ fn engine(turn: &Turn<'_>, name: &str) -> Result<Process> {
 fn pipewire(record: bool) -> Result<Process> {
     let mut cmd = Command::new("/usr/bin/pw-cat");
     if record {
-        cmd.args(["--record", "--rate=16000"]).stdin(Stdio::null()).stdout(Stdio::piped());
+        cmd.args(["--record", "--rate=16000"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
     } else {
-        cmd.args(["--playback", "--rate=44100"]).stdin(Stdio::piped()).stdout(Stdio::null());
+        cmd.args(["--playback", "--rate=44100"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null());
     }
     cmd.args(["--raw", "--channels=1", "--format=s16", "-"]);
     launch(cmd).map_err(|_| DEVICE)
 }
 
 fn pipe(read: bool) -> Result<File> {
-    let path = if read { "/proc/self/fd/0" } else { "/proc/self/fd/1" };
-    let file = OpenOptions::new().read(read).write(!read).custom_flags(libc::O_NONBLOCK)
-        .open(path).map_err(|_| IO)?;
+    let path = if read {
+        "/proc/self/fd/0"
+    } else {
+        "/proc/self/fd/1"
+    };
+    let file = OpenOptions::new()
+        .read(read)
+        .write(!read)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+        .map_err(|_| IO)?;
     if file.metadata().map_err(|_| IO)?.mode() & libc::S_IFMT != libc::S_IFIFO {
         return Err(DENIED);
     }
@@ -107,7 +140,9 @@ fn indicator(turn: &Turn<'_>, message: &str, id: Option<u32>) -> Result<u32> {
     } else {
         cmd.args(["-u", "critical", "-t", "0"]);
     }
-    cmd.args(["-p", "JARVIS", message]).stdin(Stdio::null()).stdout(Stdio::piped());
+    cmd.args(["-p", "JARVIS", message])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped());
     let mut proc = launch(cmd)?;
     let end = Instant::now() + Duration::from_secs(2);
     if id.is_none() {
@@ -118,8 +153,19 @@ fn indicator(turn: &Turn<'_>, message: &str, id: Option<u32>) -> Result<u32> {
         }
     }
     let mut response = String::new();
-    proc.0.stdout.take().ok_or(IO)?.take(32).read_to_string(&mut response).map_err(|_| IO)?;
-    response.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or(DENIED)
+    proc.0
+        .stdout
+        .take()
+        .ok_or(IO)?
+        .take(32)
+        .read_to_string(&mut response)
+        .map_err(|_| IO)?;
+    response
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or(DENIED)
 }
 
 #[derive(Deserialize)]
@@ -134,7 +180,12 @@ fn progress(turn: &Turn<'_>, op: impl FnOnce() -> io::Result<usize>) -> Result<O
     turn.check()?;
     match op() {
         Ok(size) => Ok(Some(size)),
-        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+            ) =>
+        {
             tick(turn)?;
             Ok(None)
         }
@@ -155,13 +206,19 @@ fn capture(turn: &Turn<'_>, listener: &mut Process, source: &mut dyn Read) -> Re
                 events: libc::POLLIN,
                 revents: 0,
             },
-            libc::pollfd { fd: input.as_raw_fd(), events: 0, revents: 0 },
+            libc::pollfd {
+                fd: input.as_raw_fd(),
+                events: 0,
+                revents: 0,
+            },
         ];
         if unsafe { libc::poll(fds.as_mut_ptr(), 2, 0) } > 0 {
             break;
         }
         let limit = CHUNK.min(960_000 - sent);
-        let Some(n) = progress(turn, || source.read(&mut buffer[..limit]))? else { continue };
+        let Some(n) = progress(turn, || source.read(&mut buffer[..limit]))? else {
+            continue;
+
         if n == 0 {
             if turn.live { return Err(DEVICE); }
             break;
@@ -258,7 +315,10 @@ pub(super) fn play(turn: &Turn<'_>, receive: mpsc::Receiver<String>) -> Result<P
         Some(proc) => Box::new(proc.0.stdin.take().ok_or(DEVICE)?),
         None => Box::new(pipe(false)?),
     };
-    let mut stats = Playback { first_ms: 0, samples: 0 };
+    let mut stats = Playback {
+        first_ms: 0,
+        samples: 0,
+    };
     for text in std::iter::once(first).chain(receive) {
         let lang = phrases::language(&text);
         let mut line = json!({"lang":lang,"text":text}).to_string();

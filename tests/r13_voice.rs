@@ -67,7 +67,9 @@ for line in sys.stdin.buffer:
     fn command(&self, op: &str) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_jarvis"));
         cmd.args(["voice", op]).arg(&self.0);
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         cmd
     }
 }
@@ -77,7 +79,12 @@ fn mixed_phrases_stream_before_the_end_of_the_local_core_reply() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let lab = Lab::new("stream", listener.local_addr().unwrap().port(), true);
     let mut child = lab.command("pipe").spawn().unwrap();
-    child.stdin.take().unwrap().write_all(&[51, 0].repeat(512)).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&[51, 0].repeat(512))
+        .unwrap();
     listener.set_nonblocking(true).unwrap();
     let until = Instant::now() + Duration::from_secs(6);
     let mut conn = loop {
@@ -93,7 +100,9 @@ fn mixed_phrases_stream_before_the_end_of_the_local_core_reply() {
     loop {
         let mut line = String::new();
         assert!(reader.read_line(&mut line).unwrap() > 0);
-        if line == "\r\n" { break; }
+        if line == "\r\n" {
+            break;
+        }
         if let Some(size) = line.to_lowercase().strip_prefix("content-length:") {
             len = size.trim().parse().unwrap();
         }
@@ -113,7 +122,12 @@ fn mixed_phrases_stream_before_the_end_of_the_local_core_reply() {
     };
     assert_eq!(unsafe { libc::poll(&mut ready, 1, 5000) }, 1);
     let mut first = [0; 2];
-    child.stdout.as_mut().unwrap().read_exact(&mut first).unwrap();
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
     assert_eq!(first, [1, 0]);
     writeln!(conn, "{}", json!({"response":"Docker is ready!","done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":8})).unwrap();
     drop(conn);
@@ -133,7 +147,9 @@ fn microphone_requires_consent_and_the_provider_must_be_local() {
         let out = lab.command(op).output().unwrap();
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
-        assert!(String::from_utf8(out.stderr).unwrap().contains("voice_denied"));
+        assert!(String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("voice_denied"));
         assert!(!lab.0.join("voice.sock").exists());
     }
 }
@@ -161,7 +177,11 @@ fn pause_resume_and_stale_cancel_are_scoped_to_the_active_turn() {
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     assert_eq!(call("pause")["paused"], true);
-    let stale = lab.command("cancel").arg("xxxxxxxxxxxxxxxx").output().unwrap();
+    let stale = lab
+        .command("cancel")
+        .arg("xxxxxxxxxxxxxxxx")
+        .output()
+        .unwrap();
     assert!(!stale.status.success());
     assert_eq!(call("resume")["paused"], false);
     assert_eq!(call("cancel")["cancelled"], true);
@@ -172,7 +192,10 @@ fn pause_resume_and_stale_cancel_are_scoped_to_the_active_turn() {
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success() && out.stdout.is_empty());
     assert!(!lab.0.join("voice.sock").exists());
-    assert!(!SqliteStore::open(&lab.0).unwrap().foreground_pending().unwrap());
+    assert!(!SqliteStore::open(&lab.0)
+        .unwrap()
+        .foreground_pending()
+        .unwrap());
 }
 
 #[test]
@@ -212,7 +235,13 @@ sys.stdout.buffer.write(bytes([2,0,0,0,7,0]))
         revents: 0,
     };
     assert_eq!(unsafe { libc::poll(&mut fds, 1, 150) }, 0);
-    assert!(lab.command("resume").arg(id).output().unwrap().status.success());
+    assert!(lab
+        .command("resume")
+        .arg(id)
+        .output()
+        .unwrap()
+        .status
+        .success());
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     assert_eq!(out.stdout, [7, 0]);

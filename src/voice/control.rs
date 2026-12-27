@@ -23,7 +23,10 @@ pub(super) fn send(root: &Path, action: &str, args: &[OsString]) -> Result<()> {
     write!(stream, "{action} {expected}").map_err(|_| IO)?;
     stream.shutdown(std::net::Shutdown::Write).map_err(|_| IO)?;
     let mut answer = String::new();
-    stream.take(257).read_to_string(&mut answer).map_err(|_| IO)?;
+    stream
+        .take(257)
+        .read_to_string(&mut answer)
+        .map_err(|_| IO)?;
     if answer.is_empty() || answer.len() > 256 {
         return Err("voice_stale");
     }
@@ -34,7 +37,10 @@ pub(super) fn send(root: &Path, action: &str, args: &[OsString]) -> Result<()> {
 fn apply(turn: &Turn<'_>, mut stream: UnixStream) -> Result<()> {
     owner(&stream)?;
     let mut command = String::new();
-    (&stream).take(32).read_to_string(&mut command).map_err(|_| IO)?;
+    (&stream)
+        .take(32)
+        .read_to_string(&mut command)
+        .map_err(|_| IO)?;
     let (action, expected) = command.split_once(' ').ok_or(DENIED)?;
     if !expected.is_empty() && expected != turn.id {
         return Err(DENIED);
@@ -74,7 +80,9 @@ pub(super) fn with_socket(turn: &Turn<'_>, run: impl FnOnce() -> Result<()>) -> 
                     turn.cancelled.store(true, Ordering::Release);
                 }
                 match listener.accept() {
-                    Ok((stream, _)) => { let _ = apply(turn, stream); }
+                    Ok((stream, _)) => {
+                        let _ = apply(turn, stream);
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(10));
                     }
@@ -89,7 +97,10 @@ pub(super) fn with_socket(turn: &Turn<'_>, run: impl FnOnce() -> Result<()>) -> 
         turn.done.store(true, Ordering::Release);
         result
     });
-    if path.symlink_metadata().is_ok_and(|m| (m.dev(),m.ino()) == (bound.dev(),bound.ino())) {
+    if path
+        .symlink_metadata()
+        .is_ok_and(|m| (m.dev(), m.ino()) == (bound.dev(), bound.ino()))
+    {
         std::fs::remove_file(path).map_err(|_| IO)?;
     }
     result

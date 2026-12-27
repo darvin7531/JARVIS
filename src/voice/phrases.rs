@@ -9,7 +9,12 @@ pub(super) struct Queue<'a> {
 
 impl<'a> Queue<'a> {
     pub(super) fn new(turn: &'a Turn<'a>, send: mpsc::SyncSender<String>) -> Self {
-        Self { turn, send, text: String::new(), count: 0 }
+        Self {
+            turn,
+            send,
+            text: String::new(),
+            count: 0,
+        }
     }
 
     pub(super) fn push(&mut self, chunk: &str) -> Result<()> {

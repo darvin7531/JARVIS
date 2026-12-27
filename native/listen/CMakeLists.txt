@@ -3,6 +3,8 @@ project(jarvis_listen LANGUAGES C CXX)
 find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
 find_package(nlohmann_json REQUIRED)
 add_subdirectory("${DEPS}/stt" transcribe EXCLUDE_FROM_ALL)
+# v0.6.0 uses CMAKE_SOURCE_DIR for the public header even as a subproject.
+target_include_directories(transcribe PUBLIC "$<BUILD_INTERFACE:${DEPS}/stt/include>")
 
 add_executable(jarvis-listen listen.cpp)
 target_compile_features(jarvis-listen PRIVATE cxx_std_17)

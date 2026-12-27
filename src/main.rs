@@ -6,9 +6,9 @@ mod memory;
 mod nodes;
 mod privacy;
 mod proactive;
-mod screen;
 #[allow(dead_code)]
 mod provider;
+mod screen;
 mod verification;
 mod voice;
 mod worker;
