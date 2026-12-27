@@ -202,3 +202,37 @@ fn sync_refuses_public_socket_before_connect_and_bounds_a_full_backlog() {
     rejected(sync(), "node_timeout");
     assert!(start.elapsed() < Duration::from_secs(4));
 }
+
+#[test]
+fn cancel_during_connect_prevents_dispatch_when_the_backlog_clears() {
+    let lab = Lab::new("cancel");
+    let run = |op: &str, args: &[&str]| {
+        let output = cli(op, &lab.0).args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    run("enroll", &["desk"]);
+    run("queue", &["desk", "heartbeat", "30000"]);
+    let path = lab.socket();
+    let listener = UnixListener::bind(&path).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 0) }, 0);
+    let _queued = UnixStream::connect(&path).unwrap();
+    let mut child = cli("sync", &lab.0).arg("desk").spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(lock) = fs::File::open(lab.0.join("desk.sync.lock")) {
+            if matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)) {
+                break;
+            }
+        }
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < end);
+        thread::sleep(Duration::from_millis(5));
+    }
+    run("cancel", &["desk", "1"]);
+    drop(listener.accept().unwrap());
+    listener.set_nonblocking(true).unwrap();
+    rejected(child, "node_denied");
+    if let Ok((mut stream, _)) = listener.accept() {
+        assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+    }
+}

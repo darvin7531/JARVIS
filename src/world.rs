@@ -33,9 +33,13 @@ pub(crate) struct Incident {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Source {
     Linux {},
-    Http { port: u16 },
+    Http {
+        port: u16,
+    },
     Monitor {},
-    Node { capability: crate::nodes::Capability },
+    Node {
+        capability: crate::nodes::Capability,
+    },
     Docker {},
     Pve {},
 }

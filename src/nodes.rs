@@ -136,7 +136,8 @@ fn database(root: &Path, name: &str) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|_| STORAGE)?;
-    db.busy_timeout(Duration::from_millis(100)).map_err(|_| STORAGE)?;
+    db.busy_timeout(Duration::from_millis(100))
+        .map_err(|_| STORAGE)?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;")
         .map_err(|_| STORAGE)?;
     Ok(db)
@@ -144,7 +145,10 @@ fn database(root: &Path, name: &str) -> Result<Connection> {
 
 fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let mut bytes = Vec::new();
-    file(path)?.take(4097).read_to_end(&mut bytes).map_err(|_| DENIED)?;
+    file(path)?
+        .take(4097)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DENIED)?;
     if bytes.len() > 4096 || !bytes.trim_ascii_start().starts_with(b"{") {
         return Err(DENIED);
     }
@@ -154,11 +158,17 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
 fn valid_id(id: &str) -> bool {
     (1..=32).contains(&id.len())
         && id.as_bytes()[0].is_ascii_lowercase()
-        && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
 }
 
 fn validate(version: u8, id: &str, caps: &[Capability]) -> Result<()> {
-    if version != 1 || !valid_id(id) || !(1..=2).contains(&caps.len()) || (caps.len() == 2 && caps[0] == caps[1]) {
+    if version != 1
+        || !valid_id(id)
+        || !(1..=2).contains(&caps.len())
+        || (caps.len() == 2 && caps[0] == caps[1])
+    {
         return Err(DENIED);
     }
     Ok(())
@@ -185,9 +195,14 @@ fn enrollment(root: &Path, id: &str) -> Result<Enrollment> {
         }
         Transport::Ssh(s) => {
             let pin = s.host_key.strip_prefix("ssh-ed25519 ").ok_or(DENIED)?;
-            if s.address.is_unspecified() || s.address.is_multicast() || s.port == 0
-                || !valid_id(&s.user) || pin.len() != 68
-                || !pin.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
+            if s.address.is_unspecified()
+                || s.address.is_multicast()
+                || s.port == 0
+                || !valid_id(&s.user)
+                || pin.len() != 68
+                || !pin
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/".contains(&b))
             {
                 return Err(DENIED);
             }
@@ -214,7 +229,9 @@ fn exchange(root: &Path, target: &Enrollment, request: &Request) -> Result<Respo
         return Err(DENIED);
     }
     let reply: Response = serde_json::from_slice(&answer).map_err(|_| DENIED)?;
-    if reply.request != *request || reply.observed_ms > now()? || reply.observed_ms >= request.expires_ms
+    if reply.request != *request
+        || reply.observed_ms > now()?
+        || reply.observed_ms >= request.expires_ms
         || reply.value > i64::MAX as u64
         || (request.capability == Capability::Heartbeat && reply.value != 1)
     {
@@ -224,7 +241,9 @@ fn exchange(root: &Path, target: &Enrollment, request: &Request) -> Result<Respo
 }
 
 pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
-    let [op, root, tail @ ..] = args.as_slice() else { return Err("invalid_arguments") };
+    let [op, root, tail @ ..] = args.as_slice() else {
+        return Err("invalid_arguments");
+    };
     let root = Path::new(root);
     private(root)?;
     let op = op.to_str().ok_or(DENIED)?;
@@ -235,7 +254,10 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
             _ => Err("invalid_arguments"),
         };
     }
-    let args = tail.iter().map(|s| s.to_str().ok_or(DENIED)).collect::<Result<Vec<_>>>()?;
+    let args = tail
+        .iter()
+        .map(|s| s.to_str().ok_or(DENIED))
+        .collect::<Result<Vec<_>>>()?;
     let (id, rest) = args.split_first().ok_or(DENIED)?;
     if !valid_id(id) {
         return Err(DENIED);

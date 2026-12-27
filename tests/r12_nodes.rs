@@ -170,7 +170,9 @@ fn lost_reply_reuses_the_original_event_and_revocation_fences_a_late_reply() {
             std::thread::sleep(Duration::from_millis(5));
         };
         let mut bytes = Vec::new();
-        BufReader::new(&socket).read_until(b'\n', &mut bytes).unwrap();
+        BufReader::new(&socket)
+            .read_until(b'\n', &mut bytes)
+            .unwrap();
         let mut endpoint = cli()
             .arg("stdio")
             .arg(w.0.join("desk"))

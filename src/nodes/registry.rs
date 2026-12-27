@@ -15,49 +15,66 @@ fn open(root: &Path) -> Result<Connection> {
            queued INTEGER NOT NULL, expires INTEGER NOT NULL, state TEXT NOT NULL,
            observed INTEGER, value INTEGER);
          CREATE INDEX IF NOT EXISTS fifo ON commands(node,generation,seq);",
-    ).map_err(|_| STORAGE)?;
+    )
+    .map_err(|_| STORAGE)?;
     Ok(db)
 }
 
 fn authorized(db: &Connection, root: &Path, id: &str) -> Result<(Enrollment, i64)> {
     let policy = enrollment(root, id)?;
     let binding = serde_json::to_string(&policy).map_err(|_| DENIED)?;
-    let generation = db.query_row(
-        "SELECT generation FROM nodes WHERE id=? AND revoked=0 AND binding=?",
-        params![id,binding],
-        |r| r.get(0),
-    ).map_err(|_| DENIED)?;
+    let generation = db
+        .query_row(
+            "SELECT generation FROM nodes WHERE id=? AND revoked=0 AND binding=?",
+            params![id, binding],
+            |r| r.get(0),
+        )
+        .map_err(|_| DENIED)?;
     Ok((policy, generation))
 }
 
 fn expire(db: &Connection, id: &str, at: i64) -> Result<()> {
     db.execute(
         "UPDATE commands SET state='expired' WHERE node=? AND state='queued' AND expires<=?",
-        params![id,at],
-    ).map_err(|_| STORAGE)?;
+        params![id, at],
+    )
+    .map_err(|_| STORAGE)?;
     Ok(())
 }
 
 fn status(db: &Connection, id: &str, at: i64) -> Result<Value> {
-    let (generation, revoked, seen, error): (i64, bool, Option<i64>, Option<String>) = db.query_row(
-        "SELECT generation,revoked,seen,error FROM nodes WHERE id=?",
-        [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-    ).map_err(|_| DENIED)?;
-    let connected = !revoked && error.is_none() && seen.is_some_and(|t| (0..60_000).contains(&(at-t)));
-    let mut statement = db.prepare(
-        "SELECT seq,capability,state,queued,expires,observed,value FROM commands
+    let (generation, revoked, seen, error): (i64, bool, Option<i64>, Option<String>) = db
+        .query_row(
+            "SELECT generation,revoked,seen,error FROM nodes WHERE id=?",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|_| DENIED)?;
+    let connected =
+        !revoked && error.is_none() && seen.is_some_and(|t| (0..60_000).contains(&(at - t)));
+    let mut statement = db
+        .prepare(
+            "SELECT seq,capability,state,queued,expires,observed,value FROM commands
          WHERE node=? AND generation=? ORDER BY seq",
-    ).map_err(|_| STORAGE)?;
-    let rows = statement.query_map(params![id,generation], |r| {
-        Ok(json!({"sequence":r.get::<_,i64>(0)?,"capability":r.get::<_,String>(1)?,
+        )
+        .map_err(|_| STORAGE)?;
+    let rows = statement
+        .query_map(params![id, generation], |r| {
+            Ok(
+                json!({"sequence":r.get::<_,i64>(0)?,"capability":r.get::<_,String>(1)?,
             "state":r.get::<_,String>(2)?,"queued_ms":r.get::<_,i64>(3)?,
             "expires_ms":r.get::<_,i64>(4)?,"observed_ms":r.get::<_,Option<i64>>(5)?,
-            "value":r.get::<_,Option<i64>>(6)?}))
-    }).map_err(|_| STORAGE)?;
-    let commands = rows.collect::<rusqlite::Result<Vec<_>>>().map_err(|_| STORAGE)?;
-    Ok(json!({"id":id,"generation":generation,"revoked":revoked,"connected":connected,
-        "last_seen_ms":seen,"error":error,"commands":commands}))
+            "value":r.get::<_,Option<i64>>(6)?}),
+            )
+        })
+        .map_err(|_| STORAGE)?;
+    let commands = rows
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| STORAGE)?;
+    Ok(
+        json!({"id":id,"generation":generation,"revoked":revoked,"connected":connected,
+        "last_seen_ms":seen,"error":error,"commands":commands}),
+    )
 }
 
 fn capability(s: &str) -> Result<Capability> {
@@ -81,7 +98,8 @@ pub(crate) fn observation(root: &Path, id: &str, cap: Capability) -> Result<Opti
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )
     .map_err(|_| STORAGE)?;
-    db.execute_batch("PRAGMA trusted_schema=OFF;").map_err(|_| STORAGE)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")
+        .map_err(|_| STORAGE)?;
     let (target, generation) = authorized(&db, root, id)?;
     if !target.capabilities.contains(&cap) {
         return Err(DENIED);
@@ -90,13 +108,16 @@ pub(crate) fn observation(root: &Path, id: &str, cap: Capability) -> Result<Opti
         Capability::Heartbeat => "heartbeat",
         Capability::MemoryAvailableKib => "memory_available_kib",
     };
-    let value: Option<(i64, i64)> = db.query_row(
-        "SELECT c.observed,c.value FROM commands c JOIN nodes n ON c.node=n.id
+    let value: Option<(i64, i64)> = db
+        .query_row(
+            "SELECT c.observed,c.value FROM commands c JOIN nodes n ON c.node=n.id
          WHERE n.id=? AND n.revoked=0 AND c.generation=n.generation AND n.generation=?
          AND n.error IS NULL AND c.capability=? AND c.state='done' ORDER BY c.seq DESC LIMIT 1",
-        params![id, generation, name],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    ).optional().map_err(|_| STORAGE)?;
+            params![id, generation, name],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| STORAGE)?;
     Ok(value.map(|(at, metric)| (at as u64, metric as u64)))
 }
 
@@ -109,12 +130,14 @@ fn queue(db: &Connection, root: &Path, id: &str, name: &str, ttl: &str, at: i64)
     if !(1..=60_000).contains(&ttl) {
         return Err(DENIED);
     }
-    let changed = db.execute(
-        "INSERT INTO commands(node,generation,capability,nonce,queued,expires,state)
+    let changed = db
+        .execute(
+            "INSERT INTO commands(node,generation,capability,nonce,queued,expires,state)
          SELECT ?,?,?,lower(hex(randomblob(16))),?,?,'queued'
          WHERE (SELECT count(*) FROM commands WHERE node=? AND state='queued')<16",
-        params![id,generation,name,at,at+ttl,id],
-    ).map_err(|_| STORAGE)?;
+            params![id, generation, name, at, at + ttl, id],
+        )
+        .map_err(|_| STORAGE)?;
     if changed == 0 {
         return Err("node_queue_full");
     }
@@ -122,8 +145,9 @@ fn queue(db: &Connection, root: &Path, id: &str, name: &str, ttl: &str, at: i64)
     db.execute(
         "DELETE FROM commands WHERE node=? AND state!='queued' AND seq NOT IN
          (SELECT seq FROM commands WHERE node=? ORDER BY seq DESC LIMIT 64)",
-        [id,id],
-    ).map_err(|_| STORAGE)?;
+        [id, id],
+    )
+    .map_err(|_| STORAGE)?;
     Ok(json!({"sequence":sequence,"state":"queued"}))
 }
 
@@ -131,15 +155,27 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
     let (target, generation) = authorized(db, root, id)?;
     let lock = create(&root.join(format!("{id}.sync.lock")))?;
     lock.try_lock().map_err(|_| "node_busy")?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORAGE)?;
     expire(&tx, id, now()? as i64)?;
-    let row = tx.query_row(
-        "SELECT seq,capability,nonce,queued,expires FROM commands
+    let row = tx
+        .query_row(
+            "SELECT seq,capability,nonce,queued,expires FROM commands
          WHERE node=? AND generation=? AND state='queued' ORDER BY seq LIMIT 1",
-        params![id,generation],
-        |r| Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
-            r.get::<_,i64>(3)?,r.get::<_,i64>(4)?)),
-    ).optional().map_err(|_| STORAGE)?;
+            params![id, generation],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(|_| STORAGE)?;
     let Some((sequence, name, nonce, queued, expires)) = row else {
         tx.commit().map_err(|_| STORAGE)?;
         return Err("node_empty");
@@ -159,16 +195,20 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
     };
     tx.commit().map_err(|_| STORAGE)?;
     let result = exchange(root, &target, &request);
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORAGE)?;
     if authorized(&tx, root, id)?.1 != generation {
         return Err(DENIED);
     }
     let at = now()? as i64;
-    let active: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM commands WHERE seq=? AND state='queued')",
-        [sequence],
-        |r| r.get(0),
-    ).map_err(|_| STORAGE)?;
+    let active: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM commands WHERE seq=? AND state='queued')",
+            [sequence],
+            |r| r.get(0),
+        )
+        .map_err(|_| STORAGE)?;
     if !active {
         return Err(DENIED);
     }
@@ -182,13 +222,19 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
             tx.execute(
                 "UPDATE commands SET state='done',observed=?,value=? WHERE seq=?",
                 params![response.observed_ms as i64, response.value as i64, sequence],
-            ).map_err(|_| STORAGE)?;
-            tx.execute("UPDATE nodes SET seen=?,error=NULL WHERE id=?", params![at,id]).map_err(|_| STORAGE)?;
+            )
+            .map_err(|_| STORAGE)?;
+            tx.execute(
+                "UPDATE nodes SET seen=?,error=NULL WHERE id=?",
+                params![at, id],
+            )
+            .map_err(|_| STORAGE)?;
             Ok(json!({"sequence":sequence,"state":"done"}))
         }
         Err(error) => {
             expire(&tx, id, at)?;
-            tx.execute("UPDATE nodes SET error=? WHERE id=?", [error,id]).map_err(|_| STORAGE)?;
+            tx.execute("UPDATE nodes SET error=? WHERE id=?", [error, id])
+                .map_err(|_| STORAGE)?;
             Err(error)
         }
     };
@@ -201,12 +247,14 @@ pub(super) fn command(root: &Path, op: &str, id: &str, args: &[&str]) -> Result<
     if op == "sync" && args.is_empty() {
         return sync(&mut db, root, id);
     }
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|_| STORAGE)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(|_| STORAGE)?;
     let at = now()? as i64;
     expire(&tx, id, at)?;
-    let reply = match (op,args) {
+    let reply = match (op, args) {
         ("enroll", []) => {
-            let target = enrollment(root,id)?;
+            let target = enrollment(root, id)?;
             let binding = serde_json::to_string(&target).map_err(|_| DENIED)?;
             let changed = tx.execute(
                 "INSERT INTO nodes(id,generation,binding,revoked)
@@ -221,14 +269,20 @@ pub(super) fn command(root: &Path, op: &str, id: &str, args: &[&str]) -> Result<
             json!({"enrolled":id})
         }
         ("revoke", []) => {
-            let changed = tx.execute("UPDATE nodes SET revoked=1,seen=NULL WHERE id=?", [id]).map_err(|_| STORAGE)?;
+            let changed = tx
+                .execute("UPDATE nodes SET revoked=1,seen=NULL WHERE id=?", [id])
+                .map_err(|_| STORAGE)?;
             if changed != 1 {
                 return Err(DENIED);
             }
-            tx.execute("UPDATE commands SET state='revoked' WHERE node=? AND state='queued'", [id]).map_err(|_| STORAGE)?;
+            tx.execute(
+                "UPDATE commands SET state='revoked' WHERE node=? AND state='queued'",
+                [id],
+            )
+            .map_err(|_| STORAGE)?;
             json!({"revoked":id})
         }
-        ("queue", [name, ttl]) => queue(&tx,root,id,name,ttl,at)?,
+        ("queue", [name, ttl]) => queue(&tx, root, id, name, ttl, at)?,
         ("cancel", [seq]) => {
             let seq: i64 = seq.parse().map_err(|_| DENIED)?;
             let changed = tx.execute(
@@ -240,7 +294,7 @@ pub(super) fn command(root: &Path, op: &str, id: &str, args: &[&str]) -> Result<
             }
             json!({"cancelled":seq})
         }
-        ("status", []) => status(&tx,id,at)?,
+        ("status", []) => status(&tx, id, at)?,
         _ => return Err("invalid_arguments"),
     };
     tx.commit().map_err(|_| STORAGE)?;
