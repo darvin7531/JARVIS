@@ -16,6 +16,13 @@ impl Protocol {
         *self == Self::Ollama
     }
 
+    pub(crate) fn inventory(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Ollama => ("/api/tags", "models", "name"),
+            Self::ChatCompletions => ("/v1/models", "data", "id"),
+        }
+    }
+
     pub(super) fn path(self) -> &'static str {
         match self {
             Self::Ollama => "/api/generate",
@@ -57,6 +64,8 @@ impl Protocol {
                 body["max_tokens"] = r.max_tokens.into();
                 body["stream_options"] = json!({"include_usage":true});
                 if let Some(schema) = schema {
+                    // The compatibility endpoint otherwise overrides model sampling with temperature 1.
+                    body["temperature"] = 0.into();
                     body["response_format"] = json!({
                         "type":"json_schema","json_schema":{"name":"decision","schema":schema}
                     });

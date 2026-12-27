@@ -1,4 +1,5 @@
 mod context;
+pub(crate) mod inventory;
 
 use crate::provider::{ContextBounds, Local, Protocol, Request};
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, RouteError, Tier};

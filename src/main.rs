@@ -457,6 +457,9 @@ fn run() -> Result<(), Error> {
         }
         return Err(Error::InvalidArguments);
     }
+    if args.peek().is_some_and(|arg| arg == "models") {
+        return chat::inventory::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
     if args.peek().is_some_and(|arg| arg == "chat") {
         args.next();
         let backend = args.next().ok_or(Error::InvalidArguments)?;

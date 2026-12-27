@@ -126,15 +126,20 @@ fn real_budgeted_chat(provider: &str) {
     let _ = fs::remove_dir_all(&root);
     drop(SqliteStore::create(&root).unwrap());
     let config = root.join("config.json");
+    let name = if provider == "ollama" {
+        "jarvis-smoke"
+    } else {
+        "jarvis-smoke:latest"
+    };
     fs::write(&config, serde_json::json!({
-        "models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],
+        "models":[{"name":name,"tier":"t1","capabilities":["text"],"allowed_data":["public"],
             "provider":provider,"trusted_local":true,"trusted_no_truncation":true,"port":11434,"context":{"window_tokens":2048,"template_tokens":64}}],
         "budget":{"workspace":root,"limit_tokens":2176,"max_input_tokens":2048}
     }).to_string()).unwrap();
     let inventory = Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["models", "--config"])
         .arg(&config)
-        .args(["--model", "jarvis-smoke"])
+        .args(["--model", name])
         .output()
         .unwrap();
     assert!(inventory.status.success(), "{inventory:?}");
