@@ -82,7 +82,14 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         println!("X01 catalog={counts}");
         owner["skill_versions"] = json!(versions);
     }
-    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"trusted_local":miss,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
+    let mut config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"trusted_local":miss,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
+    if std::env::var_os("JARVIS_TEST_CHAT_COMPLETIONS").is_some() {
+        let model = &mut config["models"][0];
+        model["provider"] = json!("chat_completions");
+        model["trusted_local"] = json!(true);
+        model["context"] = json!({"window_tokens":4096,"template_tokens":128});
+        config["budget"]["max_input_tokens"] = json!(3584);
+    }
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -132,7 +139,9 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
 #[test]
 fn configured_model_decides_again_using_untrusted_observation() {
     let long: &'static str = Box::leak("x".repeat(8000).into_boxed_str());
+    let repeated: &'static str = Box::leak("repeat-".repeat(200).into_boxed_str());
     for (case, value) in [
+        ("compact", repeated),
         ("repeat", "repeat"),
         ("finish", "finish"),
         ("revoked", "finish"),
@@ -238,7 +247,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 "v1_drop" | "v1_array" => 4,
                 "v1_changed" => 2,
                 _ if case.starts_with("v1") => 3,
-                "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay" => 3,
+                "compact" | "repeat" | "two_tools" | "inert_first" | "write_sequence"
+                | "write_replay" => 3,
                 _ => 2,
             };
             let mut prompts = Vec::new();
@@ -442,6 +452,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             owner["inert_text"] = json!("repeat");
         }
         let mut config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        if case == "compact" {
+            config["models"][0]["context"] = json!({"window_tokens":4600,"template_tokens":64});
+        }
         if case.starts_with("v1") {
             config["models"][0]["trusted_local"] = json!(true);
             owner["review_expected"] = json!("ready");
@@ -523,6 +536,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             matches!(
                 case,
                 "repeat"
+                    | "compact"
                     | "finish"
                     | "v1"
                     | "v1_fix"
@@ -602,6 +616,45 @@ fn configured_model_decides_again_using_untrusted_observation() {
         assert_eq!(first_prompt["resource"], "mock/item");
         assert_eq!(first_prompt["completed_actions_untrusted"], json!([]));
         let next_prompt: Value = serde_json::from_str(&prompts[1]).unwrap();
+        if case == "compact" {
+            let final_prompt: Value = serde_json::from_str(&prompts[2]).unwrap();
+            for (step, prompt) in [(1, &next_prompt), (2, &final_prompt)] {
+                assert_eq!(prompt["objective"], "Observe the item.");
+                assert_eq!(prompt["resource"], "mock/item");
+                assert_eq!(prompt["data_class"], "public");
+                assert_eq!(prompt.to_string().matches(value).count(), step);
+                assert_eq!(prompt["observation_views"][step - 1]["text"], value);
+                assert_eq!(prompt["observation_views"][step - 1]["untrusted"], true);
+                let actions = prompt["completed_actions_untrusted"].as_array().unwrap();
+                assert_eq!(actions.len(), step);
+                for (i, action) in actions.iter().enumerate() {
+                    assert_eq!(action["observation_index"], i);
+                    assert_eq!(action["request"]["resource"], "mock/item");
+                }
+            }
+            assert!(final_prompt.get("tools").is_none());
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let raw: String = db.query_row(
+                "SELECT event FROM events WHERE task_id='task' AND revision=1 AND event LIKE '%mock_decision%' ORDER BY id DESC LIMIT 1",
+                [], |r| r.get(0),
+            ).unwrap();
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(event["step"], 3);
+            assert_eq!(event["context"]["version"], 1);
+            assert_eq!(event["context"]["revision"], 1);
+            let outcomes: String = db.query_row(
+                "SELECT json_group_array(id) FROM (SELECT id FROM events WHERE task_id='task' AND revision=1 AND event LIKE '%tool_execution_outcome%' ORDER BY id LIMIT 2)",
+                [], |r| r.get(0),
+            ).unwrap();
+            assert_eq!(event["context"]["outcomes"].to_string(), outcomes);
+            assert!(!raw.contains("approval") && !raw.contains("repeat-"));
+            let used: i64 = db
+                .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(used, 3);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
         let shown = next_prompt["observations_untrusted"][0].as_str().unwrap();
         assert_eq!(
             next_prompt["observation_views"][0]["classification"],
@@ -917,6 +970,179 @@ fn respond(mut stream: std::net::TcpStream, decision: Value) {
         response
     )
     .unwrap();
+}
+
+#[test]
+fn local_chat_completions_requires_finish_usage_and_done() {
+    let root = std::env::temp_dir().join(format!("jarvis-sse-{}", std::process::id()));
+    drop(SqliteStore::create(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let path = root.join("model.json");
+    let run = |trusted| {
+        let config = json!({
+            "models":[{"name":"local","provider":"chat_completions","tier":"t1","capabilities":["text"],
+                "allowed_data":["public"],"port":listener.local_addr().unwrap().port(),"trusted_local":trusted,
+                "trusted_no_truncation":true,"context":{"window_tokens":512,"template_tokens":64}}],
+            "budget":{"workspace":root,"max_input_tokens":512,"limit_tokens":1024},
+            "limits":{"max_tokens":32,"timeout_seconds":5}
+        });
+        std::fs::write(&path, config.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["chat", "--config"])
+            .arg(&path)
+            .args(["--model", "local", "Привет"])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(false).stderr, b"{\"error\":\"unsupported_runtime\"}\n");
+    assert!(listener.accept().is_err());
+    let tokens = || {
+        db.query_row(
+            "SELECT coalesce(sum(tokens),0),coalesce(sum(pending),0) FROM inference_budget WHERE id>0",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(tokens(), (0, 0));
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            for (i, finish) in ["stop", "length", "stop"].iter().enumerate() {
+                let (mut socket, body) = receive(&listener, i);
+                assert_eq!(body["messages"], json!([{"role":"user","content":"Привет"}]));
+                assert_eq!(body["max_tokens"], 32);
+                assert_eq!(body["stream_options"]["include_usage"], true);
+                assert!(body.get("options").is_none());
+                let delta = json!({"index":0,"delta":{"content":"Да"},"finish_reason":null});
+                let end = json!({"index":0,"delta":{},"finish_reason":finish});
+                let mut wire = String::new();
+                for chunk in [
+                    json!({"choices":[delta]}),
+                    json!({"choices":[end]}),
+                    json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10,
+                        "prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":1}}}),
+                ] {
+                    wire.push_str(&format!("data: {chunk}\r\n\r\n"));
+                }
+                if i != 2 {
+                    wire.push_str("data: [DONE]\n\n");
+                }
+                write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
+                for bytes in wire.as_bytes().chunks(3) {
+                    socket.write_all(bytes).unwrap();
+                }
+            }
+        });
+        let ok = run(true);
+        assert!(ok.status.success(), "{ok:?}");
+        assert_eq!(ok.stdout, "Да".as_bytes());
+        assert_eq!(tokens(), (10, 0));
+        let inspect = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["context", "inspect"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(inspect.status.success());
+        let report: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+        let sample = &report["samples"][0];
+        assert_eq!(sample["cache_tokens"], 5);
+        assert_eq!(sample["reasoning_tokens"], 1);
+        let partial = run(true);
+        assert!(partial
+            .stderr
+            .ends_with(b"{\"error\":\"budget_exceeded\"}\n"));
+        assert_eq!(tokens(), (20, 0));
+        let short = run(true);
+        assert!(!short.status.success());
+        assert!(short.stderr.starts_with(b"{\"usage\":null}"));
+        assert_eq!(tokens(), (532, 1));
+        server.join().unwrap();
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn context_window_reserves_output_before_dispatch_and_checks_usage() {
+    use std::fs;
+
+    let root = std::env::temp_dir().join(format!("jarvis-window-{}", std::process::id()));
+    drop(jarvis::storage::SqliteStore::create(&root).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let config = root.join("model.json");
+    let mut settings = serde_json::json!({
+        "models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],
+            "port":listener.local_addr().unwrap().port(),"trusted_no_truncation":true,"trusted_local":true,
+            "context":{"window_tokens":256,"template_tokens":32}}],
+        "limits":{"max_tokens":64,"timeout_seconds":3},
+        "budget":{"workspace":root,"max_input_tokens":512,"limit_tokens":256}
+    });
+    let run = |settings: &serde_json::Value, text: &str| {
+        fs::write(&config, settings.to_string()).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["chat", "--config"])
+            .arg(&config)
+            .arg(text)
+            .output()
+            .unwrap()
+    };
+    let prompt = "a".repeat(160);
+    let denied = b"{\"error\":\"budget_exceeded\"}\n";
+    assert_eq!(run(&settings, &"a".repeat(161)).stderr, denied);
+    settings["default_language"] = "ru".into();
+    assert_eq!(run(&settings, &prompt).stderr, denied);
+    assert!(listener.accept().is_err());
+    let tokens = || {
+        db.query_row(
+            "SELECT coalesce(sum(tokens),0) FROM inference_budget",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(tokens(), 0);
+    settings.as_object_mut().unwrap().remove("default_language");
+    let server = std::thread::spawn(move || {
+        let (mut socket, body) = receive(&listener, 0);
+        assert_eq!(body["options"]["num_ctx"], 256);
+        assert_eq!(body["options"]["num_predict"], 64);
+        assert_eq!(body["prompt"], "a".repeat(160));
+        let reply = r#"{"response":"unsafe","done":true,"done_reason":"stop","prompt_eval_count":193,"eval_count":1}"#;
+        writeln!(
+            socket,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{reply}"
+        )
+        .unwrap();
+    });
+    let over = run(&settings, &prompt);
+    assert!(over
+        .stderr
+        .starts_with(b"{\"input_tokens\":193,\"output_tokens\":1}"));
+    assert!(!over.status.success());
+    assert!(over.stderr.ends_with(denied));
+    assert!(over.stdout.is_empty());
+    server.join().unwrap();
+    assert_eq!(tokens(), 194);
+    let inspect = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["context", "inspect"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    let report: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    let sample = &report["samples"][0];
+    assert_eq!(sample["prompt_bytes"], 160);
+    assert_eq!(sample["output_reserve"], 64);
+    assert_eq!(sample["template_tokens"], 32);
+    assert_eq!(sample["usage"]["input"], 193);
+    assert_eq!(sample["usage"]["output"], 1);
+    assert_eq!(sample["outcome"], "incomplete");
+    assert!(!report.to_string().contains(&prompt));
+    drop(db);
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

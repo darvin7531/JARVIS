@@ -12,6 +12,8 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Check R09 integration and report workflow measurements
+        run: cargo test --locked --no-fail-fast --test r09_context --test r09_native --test r09_model --test r09_plugin --test r09_privacy --test r09_workflow -- --nocapture
       - run: cargo test --locked --bin jarvis agent::tests::queued_worker_persists_completed_public_checkpoint -- --exact --nocapture
       - run: cargo test --locked --lib storage::pending_resume_tests -- --nocapture
       - run: python3 scripts/check_resume_fence_mutations.py

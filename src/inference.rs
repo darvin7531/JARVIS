@@ -7,6 +7,23 @@ pub enum Capability {
     Tools,
 }
 
+/// A routing constraint, never a tool grant or a substitute for the data class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Conversation,
+    Planner,
+    Executor,
+    Reviewer,
+    Auditor,
+    Developer,
+    Memory,
+    Privacy,
+    Router,
+    Summary,
+    Vision,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DataClass {

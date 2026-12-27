@@ -446,7 +446,8 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
             if !matches!(state.as_str(), "draft" | "quarantined") {
                 return Err(DENIED);
             }
-            formula::verify(db, hash, &bundle, tests)
+            let cases: Vec<(i64, i64)> = input(Path::new(tests))?;
+            formula::verify(db, hash, &bundle, &cases)
         }
         ("dream", []) => dream(db, host),
         ("learn", []) => learn(db, host, None),
@@ -534,8 +535,9 @@ pub(super) fn manage(db: &Connection, action: &str, host: &str, args: &[&str]) -
                 }
                 ("activate", "approved") => {
                     bundle.test(db, host)?;
-                    if bundle.manifest.is_some() {
+                    if let Some(manifest) = &bundle.manifest {
                         manifest::authorize(db, hash)?;
+                        manifest.check_publication(db, hash)?;
                         // The worker sandbox may no longer be available after an upgrade.
                         formula::run(bundle.source()?, 0)?;
                     }
