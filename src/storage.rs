@@ -1,3 +1,5 @@
+pub mod context;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fmt, path::Path};
 
@@ -2041,11 +2043,34 @@ impl SqliteStore {
         task: Option<(&str, i64)>,
         claim: Option<&WorkerClaim>,
     ) -> Result<Option<i64>, StorageError> {
+        self.reserve_inference(limit, amount, task, claim, false)
+    }
+
+    pub fn reserve_side_tokens(
+        &mut self,
+        limit: u64,
+        amount: u64,
+        session: (&str, i64),
+    ) -> Result<Option<i64>, StorageError> {
+        self.reserve_inference(limit, amount, Some(session), None, true)
+    }
+
+    fn reserve_inference(
+        &mut self,
+        limit: u64,
+        amount: u64,
+        task: Option<(&str, i64)>,
+        claim: Option<&WorkerClaim>,
+        side: bool,
+    ) -> Result<Option<i64>, StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
         let amount = i64::try_from(amount).map_err(|_| StorageError::OperationFailed)?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if side && context::side_busy(&tx)? {
+            return Ok(None);
+        }
         if let Some((task, revision)) = task {
             if !claim_authorized(&tx, task, revision, claim)? {
                 return Err(StorageError::OperationFailed);
@@ -2272,6 +2297,7 @@ impl SqliteStore {
             "UPDATE agent_admission_guard SET closed = 1 WHERE task_id = ?1 AND revision = ?2",
             params![task, revision],
         )?;
+        context::discard(&tx, task, revision)?;
         let event = serde_json::json!({"type": "agent_runtime_reconciliation", "outcome": outcome, "evidence": evidence}).to_string();
         tx.execute(
             "INSERT INTO events (task_id, event, revision, occurred_at) VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",

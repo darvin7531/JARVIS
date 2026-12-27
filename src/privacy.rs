@@ -1,4 +1,6 @@
 //! Owner-side gateway for typed diagnostic data. No arbitrary prompt, attachment or tool path.
+mod egress;
+
 use jarvis::{inference::DataClass, storage::SqliteStore};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -23,6 +25,8 @@ struct Request {
     child: String,
     #[serde(default)]
     observations: Vec<Observation>,
+    formula: Option<Formula>,
+    audit: Option<Action>,
     request: Option<String>,
     host: Option<String>,
     action: Option<Action>,
@@ -85,7 +89,32 @@ struct Row {
 #[serde(deny_unknown_fields)]
 struct Envelope {
     request: String,
+    #[serde(skip_serializing_if="Option::is_none")]
+    formula: Option<Formula>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    audit: Option<Action>,
     observations: Vec<Row>,
+}
+
+#[derive(Serialize,Deserialize,PartialEq,Clone,Copy)]
+#[serde(deny_unknown_fields)]
+struct Formula {
+    operation: Operation,
+    amount: u32,
+}
+
+#[derive(Serialize,Deserialize,PartialEq,Clone,Copy)]
+#[serde(rename_all="kebab-case")]
+enum Operation { RemoveBias, AddOffset, Scale }
+
+impl Request {
+    fn admissible(&self) -> bool {
+        self.request.is_none() && self.host.is_none() && self.action.is_none() &&
+        match self.formula {
+            Some(_) => self.observations.is_empty() && self.audit.is_none(),
+            None => (1..=16).contains(&self.observations.len()),
+        }
+    }
 }
 
 fn id(text: &str) -> bool {
@@ -101,7 +130,7 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
         .take(65537)
         .read_to_end(&mut buf)
         .map_err(|_| BLOCK)?;
-    if buf.len() > 65536 {
+    if buf.len() > 65536 || buf.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
         return Err(BLOCK);
     }
     serde_json::from_slice(&buf).map_err(|_| BLOCK)
@@ -141,8 +170,11 @@ fn database(root: &Path) -> Result<Connection> {
              expires INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
          CREATE TABLE IF NOT EXISTS mapping(scope TEXT, request TEXT, alias TEXT, evidence TEXT,
              class TEXT, fault TEXT, created INTEGER, reason TEXT, PRIMARY KEY(request,evidence));
+         CREATE TABLE IF NOT EXISTS projection(request TEXT PRIMARY KEY,scope TEXT NOT NULL,binding BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS dispatch(request TEXT PRIMARY KEY, scope TEXT NOT NULL,
              state TEXT, charged INTEGER NOT NULL, tokens INTEGER, created INTEGER NOT NULL);
+         DELETE FROM projection WHERE scope IN
+             (SELECT scope FROM namespace WHERE expires<=unixepoch() OR revoked=1);
          DELETE FROM mapping WHERE scope IN
              (SELECT scope FROM namespace WHERE expires<=unixepoch() OR revoked=1);",
     )
@@ -170,11 +202,7 @@ fn alias(salt: &str, host: &str) -> Result<String> {
 }
 
 fn project(db: &mut Connection, r: &Request) -> Result<Envelope> {
-    if !(1..=16).contains(&r.observations.len())
-        || r.request.is_some()
-        || r.host.is_some()
-        || r.action.is_some()
-    {
+    if !r.admissible() {
         return Err(BLOCK);
     }
     let tx = db.transaction().map_err(|_| BLOCK)?;
@@ -217,15 +245,20 @@ fn project(db: &mut Connection, r: &Request) -> Result<Envelope> {
             error: obs.error,
         });
     }
+    let envelope = Envelope { request, observations,formula:r.formula,audit:r.audit };
+    tx.execute("INSERT INTO projection VALUES(?1,?2,?3)", params![envelope.request,scope,binding(r, &envelope)?]).map_err(|_| BLOCK)?;
     tx.commit().map_err(|_| BLOCK)?;
-    Ok(Envelope {
-        request,
-        observations,
-    })
+    Ok(envelope)
+}
+
+fn binding(r: &Request, envelope: &Envelope) -> Result<Vec<u8>> {
+    let evidence: Vec<_> = r.observations.iter().map(|o| (&o.evidence,o.class)).collect();
+    let data = serde_json::to_vec(&(envelope,evidence)).map_err(|_| BLOCK)?;
+    Ok(Sha256::digest(data).to_vec())
 }
 
 fn resolve(db: &Connection, r: &Request) -> Result<Value> {
-    if !r.observations.is_empty() {
+    if !r.observations.is_empty() || r.formula.is_some() || r.audit.is_some() {
         return Err(BLOCK);
     }
     let mut stmt = db
@@ -267,6 +300,7 @@ fn revoke(db: &mut Connection, r: &Request) -> Result<Value> {
     {
         return Err(BLOCK);
     }
+    tx.execute("DELETE FROM projection WHERE scope=?1", [&scope]).map_err(|_| BLOCK)?;
     tx.execute("DELETE FROM mapping WHERE scope=?1", [&scope])
         .map_err(|_| BLOCK)?;
     tx.commit().map_err(|_| BLOCK)?;
@@ -279,13 +313,17 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
     };
     let root = Path::new(root);
     let r: Request = read(Path::new(path))?;
-    let store = SqliteStore::open(root).map_err(|_| BLOCK)?;
-    authorized(&store, &r)?;
+    let mut store = SqliteStore::open(root).map_err(|_| BLOCK)?;
+    if op != "revoke" {
+        authorized(&store, &r)?;
+    }
     let mut db = database(root)?;
     let result = match op.to_str() {
         Some("preview") => json!(project(&mut db, &r)?),
         Some("resolve") => resolve(&db, &r)?,
         Some("revoke") => revoke(&mut db, &r)?,
+        Some("send") if r.formula.is_none() => egress::send(root, &mut store, &mut db, r)?,
+        Some("stage") if r.formula.is_some() => egress::send(root, &mut store, &mut db, r)?,
         _ => return Err(BLOCK),
     };
     writeln!(std::io::stdout(), "{result}").map_err(|_| "output_failed")

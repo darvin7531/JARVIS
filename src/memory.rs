@@ -20,6 +20,8 @@ mod records;
 mod recovery;
 mod skills;
 
+pub(crate) use formula::delegated::stage_delegated;
+
 type Result<T> = std::result::Result<T, Error>;
 const DENIED: Error = Error::Chat("memory_denied");
 
@@ -349,6 +351,12 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         }
         open(root, true)?;
         return Ok(());
+    }
+    if let ("stage", [host, proposal, owner]) = (action, args) {
+        let proposal = formula::delegated::read(Path::new(proposal))?;
+        let spec = Path::new(owner);
+        let staged = stage_delegated(root, host, &proposal, spec).map_err(Error::Chat)?;
+        return output(&staged);
     }
     let mut db = open(root, false)?;
     if let ("delegate", [host, rest @ ..]) = (action, args) {

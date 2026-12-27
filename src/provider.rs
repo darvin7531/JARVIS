@@ -164,6 +164,7 @@ impl Local {
             return Err(Error::InvalidRequest);
         }
         let payload = self.protocol.payload(r, bounds.as_ref(), format, system);
+        let mut decoder = Decoder::new(&payload, r.max_output_bytes);
         let max_input_tokens = bounds.map(|bound| bound.input);
         let payload = serde_json::to_vec(&payload).map_err(|_| Error::InvalidRequest)?;
         check_deadline(r, cancelled)?;
@@ -241,7 +242,6 @@ impl Local {
                 }
             }
         });
-        let mut decoder = Decoder::default();
         let mut output_bytes = 0usize;
         let mut usage = None;
         let mut incomplete = false;

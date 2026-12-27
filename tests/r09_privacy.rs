@@ -84,12 +84,18 @@ fn private_diagnostic_keeps_links_not_identifiers_across_restart() {
 
 #[test]
 fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
+    delegated("diagnose");
+    delegated("audit");
+    delegated("stage");
+}
+
+fn delegated(mode: &'static str) {
     use std::{
         io::{Read, Write},
         net::TcpListener,
         os::unix::fs::PermissionsExt,
     };
-    let root = std::env::temp_dir().join(format!("jarvis-egress-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("jarvis-egress-{mode}-{}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
     let task = Task {
         id: "ticket".into(),
@@ -108,9 +114,22 @@ fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
             .output()
             .unwrap()
     };
-    let body = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
+    let mut body = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
         "observations":[{"host":"sensitive.internal","evidence":"ref-7","port":5432,
         "error":"refused","class":"internal","authorization":"CANARY_NOT_FOR_MODELS"}]});
+    let op = if mode == "stage" {
+        for (command,args) in [("init",vec![]),("alias",vec!["alpha","lab"])] {
+            let out=Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["memory",command]).arg(&root).args(args).output().unwrap();
+            assert!(out.status.success());
+        }
+        body.as_object_mut().unwrap().remove("observations");
+        body["formula"]=json!({"operation":"remove-bias","amount":13});
+        fs::write(root.join("formula-owner.json"),json!({"host":"alpha","name":"offset","version":1,"base":null,"operation":"remove-bias","amount":13,"checks":[[0,-13],[20,7]]}).to_string()).unwrap();
+        "stage"
+    } else {
+        if mode=="audit" { body["audit"]=json!("check_route"); }
+        "send"
+    };
     fs::write(&input, body.to_string()).unwrap();
     let preview: Value = serde_json::from_slice(&run("preview").stdout).unwrap();
     let mut permit = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
@@ -121,10 +140,18 @@ fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
     fs::write(&grant, permit.to_string()).unwrap();
     fs::set_permissions(&grant, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(root.join("privacy-model.json"),json!({"models":[{"name":"gate","port":local.local_addr().unwrap().port(),"trusted_local":true,"trusted_no_truncation":true,"allowed_data":["internal"],"capabilities":["text"],"tier":"t1"}],"budget":{"workspace":root,"limit_tokens":20000,"max_input_tokens":2048},"limits":{"timeout_seconds":4}}).to_string()).unwrap();
+    fs::write(root.join("local-only"), "").unwrap();
+    assert!(!run(op).status.success());
+    fs::remove_file(root.join("local-only")).unwrap();
+    permit["max_microusd"] = json!(12287);
+    fs::write(&grant, permit.to_string()).unwrap();
+    assert!(!run(op).status.success());
+    permit["max_microusd"] = json!(12288);
+    fs::write(&grant, permit.to_string()).unwrap();
     let mut substituted = body.clone();
-    substituted["observations"][0]["port"] = json!(80);
+    if mode=="stage" {substituted["formula"]["amount"]=json!(14);} else {substituted["observations"][0]["port"] = json!(80);}
     fs::write(&input, substituted.to_string()).unwrap();
-    assert!(!run("send").status.success());
+    assert!(!run(op).status.success());
     fs::write(&input, body.to_string()).unwrap();
     let server = std::thread::spawn(move || {
         for (index, listener) in [local, peer].into_iter().enumerate() {
@@ -164,17 +191,25 @@ fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
             ] {
                 assert!(!text.contains(private));
             }
-            assert!(text.contains("5432") && text.contains("refused"));
+            if mode=="stage" {
+                assert!(text.contains("remove-bias") && !text.contains("checks") && !text.contains("alpha"));
+            } else {
+                assert!(text.contains("5432") && text.contains("refused"));
+            }
             let response = if index == 0 {
                 json!({"response":json!({"kind":"claim","value":"allow"}).to_string(),"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":8})
             } else {
-                let content = json!({"request":preview["request"],"host":preview["observations"][0]["host"],"action":"check_listener"});
+                let content = match mode {
+                    "stage" => json!({"code":"x 13 sub"}),
+                    "audit" => json!({"request":preview["request"],"host":preview["observations"][0]["host"],"verdict":"rework"}),
+                    _ => json!({"request":preview["request"],"host":preview["observations"][0]["host"],"action":"check_listener"}),
+                };
                 json!({"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content.to_string()}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}})
             };
-            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}\n").unwrap();
+            writeln!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}").unwrap();
         }
     });
-    let sent = run("send");
+    let sent = run(op);
     assert!(
         sent.status.success(),
         "{}",
@@ -182,12 +217,16 @@ fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
     );
     server.join().unwrap();
     let result: Value = serde_json::from_slice(&sent.stdout).unwrap();
-    assert_eq!(result["proposal"]["evidence"], "ref-7");
+    match mode {
+        "stage" => assert_eq!(result["stage"]["state"], "tested"),
+        "audit" => assert_eq!(result["audit"]["consistent_with_rule"], true),
+        _ => assert_eq!(result["proposal"]["evidence"], "ref-7"),
+    }
     assert_eq!(result["microusd"], 360);
-    assert!(!run("send").status.success());
+    assert!(!run(op).status.success());
     permit["max_calls"] = json!(100);
     fs::write(&grant, permit.to_string()).unwrap();
-    assert!(!run("send").status.success());
+    assert!(!run(op).status.success());
     let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
     let total: i64 = db
         .query_row(

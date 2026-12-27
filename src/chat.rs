@@ -1,8 +1,11 @@
-mod context;
+pub(crate) mod bench;
+pub(crate) mod context;
 pub(crate) mod inventory;
+mod profile;
+mod statistics;
 
 use crate::provider::{ContextBounds, Local, Protocol, Request};
-use jarvis::inference::{route, Capability, DataClass, ModelProfile, RouteError, Tier};
+use jarvis::inference::{route, Capability, DataClass, ModelProfile, Role, RouteError, Tier};
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::signal::{SIGINT, SIGTERM};
 use std::{
@@ -36,6 +39,18 @@ impl Config {
         !self.models.is_empty() && self.models.iter().all(|model| model.trusted_local)
     }
 
+    pub(crate) fn privacy_review(&self) -> bool {
+        self.local_only()
+            && self.default_language.is_none()
+            && self.models.iter().any(|m| {
+                m.tier == "t1"
+                    && m.permits(Role::Privacy)
+                    && m.allowed_data.contains(&DataClass::Internal)
+                    && m.capabilities.iter().any(|c| c == "text")
+                    && m.supported()
+            })
+    }
+
     pub(crate) fn budget_is_in(&self, store: &std::path::Path) -> bool {
         let Some(budget) = self.budget.as_ref() else {
             return false;
@@ -64,6 +79,15 @@ struct Limits {
     max_output_bytes: usize,
     timeout_seconds: u64,
 }
+impl Limits {
+    fn for_choice(&self) -> Self {
+        Self {
+            max_tokens: self.max_tokens.min(48),
+            timeout_seconds: self.timeout_seconds.min(10),
+            max_output_bytes: self.max_output_bytes.min(256),
+        }
+    }
+}
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -89,13 +113,23 @@ struct Model {
     trusted_no_truncation: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<context::Profile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    roles: Option<Vec<Role>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    calibration: Option<profile::Calibration>,
 }
 impl Model {
+    fn permits(&self, role: Role) -> bool {
+        self.roles.as_ref().is_none_or(|roles| roles.contains(&role))
+    }
+
     fn supported(&self) -> bool {
         self.trusted_no_truncation
             && match self.provider {
                 Protocol::Ollama => true,
-                Protocol::ChatCompletions => self.trusted_local && self.context.is_some(),
+                Protocol::ChatCompletions | Protocol::ChatTools => {
+                    self.trusted_local && self.context.is_some()
+                }
             }
     }
 }
@@ -144,6 +178,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     let mut selected_tier = None;
     let mut manual = None;
     let mut required = Capability::Text;
+    let mut role = Role::Conversation;
     let mut class = DataClass::Public;
     let mut seen = Vec::new();
     let mut stdin_prompt = false;
@@ -180,6 +215,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
                 })
             }
             "--model" => manual = Some(value),
+            "--role" => {
+                role = serde_json::from_value(value.into()).map_err(|_| "invalid_arguments")?
+            }
             "--persona" => persona = Some(value),
             "--language" if matches!(value.as_str(), "en" | "ru") => language = Some(value),
             "--require" => required = capability(&value).ok_or("invalid_arguments")?,
@@ -276,7 +314,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
         prompt
     };
     // This transport accepts text prompts only; profile labels cannot add modalities.
-    if required != Capability::Text {
+    if required != Capability::Text || role == Role::Vision {
         return Err("capability_unavailable");
     }
     let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -306,7 +344,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
         persona.as_deref().map(|host| (host, language.as_deref())),
         selected_tier,
         manual.as_deref(),
-        required,
+        role,
+        None,
         class,
         &cancelled,
         started,
@@ -352,17 +391,39 @@ pub(crate) fn reflect(config: Config, signals: &str) -> Result<String, &'static 
 }
 
 pub(crate) fn local_choice(
-    mut config: Config,
+    config: Config,
     prompt: &str,
     choices: Vec<String>,
     background: bool,
 ) -> Result<String, &'static str> {
+    let role = if background {
+        Role::Memory
+    } else {
+        Role::Developer
+    };
+    choice(config, prompt, choices, role)
+}
+
+pub(crate) fn privacy_choice(
+    config: Config,
+    prompt: &str,
+    choices: Vec<String>,
+) -> Result<String, &'static str> {
+    if !config.privacy_review() {
+        return Err("invalid_config");
+    }
+    choice(config, prompt, choices, Role::Privacy)
+}
+
+fn choice(
+    config: Config,
+    prompt: &str,
+    choices: Vec<String>,
+    role: Role,
+) -> Result<String, &'static str> {
     if !config.local_only() {
         return Err("invalid_config");
     }
-    config.limits.max_tokens = config.limits.max_tokens.min(48);
-    config.limits.timeout_seconds = config.limits.timeout_seconds.min(10);
-    config.limits.max_output_bytes = config.limits.max_output_bytes.min(256);
     let mut output = String::new();
     configured_inference(
         &config,
@@ -370,7 +431,8 @@ pub(crate) fn local_choice(
         None,
         Some(Tier::T1),
         None,
-        Capability::Text,
+        role,
+        None,
         DataClass::Internal,
         &Arc::new(AtomicBool::new(false)),
         Instant::now(),
@@ -378,7 +440,7 @@ pub(crate) fn local_choice(
         None,
         None,
         &mut false,
-        Some(if background {
+        Some(if role == Role::Memory {
             Reply::Reflection(choices.clone())
         } else {
             Reply::Choice(choices.clone())
@@ -394,6 +456,9 @@ pub(crate) fn local_choice(
         kind: String,
         value: String,
     }
+    if role == Role::Privacy && !output.trim_start().starts_with('{') {
+        return Err("invalid_review");
+    }
     let review: Review = serde_json::from_str(&output).map_err(|_| "invalid_review")?;
     if review.kind != "claim" || !choices.contains(&review.value) {
         return Err("invalid_review");
@@ -403,6 +468,7 @@ pub(crate) fn local_choice(
 
 pub enum Reply {
     Decision,
+    Side,
     Observation { final_step: bool, compact: String },
     Claim,
     Choice(Vec<String>),
@@ -446,13 +512,21 @@ pub fn agent_inference(
     };
     let mut output = String::new();
     let mut dispatched = false;
+    let role = match reply {
+        Reply::Choice(_) => Role::Router,
+        Reply::Reflection(_) => Role::Memory,
+        Reply::Claim => Role::Reviewer,
+        Reply::Side => Role::Conversation,
+        Reply::Decision | Reply::Observation { .. } => Role::Executor,
+    };
     configured_inference(
         config,
         prompt,
         None,
         Some(tier),
         None,
-        Capability::Text,
+        role,
+        None,
         class,
         cancelled,
         Instant::now(),
@@ -477,7 +551,8 @@ fn configured_inference(
     persona: Option<(&str, Option<&str>)>,
     selected_tier: Option<Tier>,
     manual: Option<&str>,
-    required: Capability,
+    role: Role,
+    probe: Option<&mut Option<(u64, u64)>>,
     class: DataClass,
     cancelled: &Arc<AtomicBool>,
     started: Instant,
@@ -488,7 +563,16 @@ fn configured_inference(
     reply: Option<Reply>,
     emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
-    let timeout = Duration::from_secs(config.limits.timeout_seconds);
+    let benchmark = probe.is_some();
+    let required = Capability::Text;
+    let short;
+    let limits = if task.is_none() && matches!(reply, Some(Reply::Choice(_) | Reply::Reflection(_))) {
+        short = config.limits.for_choice();
+        &short
+    } else {
+        &config.limits
+    };
+    let timeout = Duration::from_secs(limits.timeout_seconds);
     let deadline = started.checked_add(timeout).ok_or("invalid_config")?;
     let selected_tier = selected_tier.unwrap_or_else(|| jarvis::inference::classify(prompt));
     if selected_tier == Tier::T0 {
@@ -500,7 +584,9 @@ fn configured_inference(
         }
         return emit("pong\n");
     }
-    let style = if persona.is_some() || (reply.is_none() && config.default_language.is_some()) {
+    let style = if !benchmark
+        && (persona.is_some() || (reply.is_none() && config.default_language.is_some()))
+    {
         if !config.local_only() {
             return Err("data_not_allowed");
         }
@@ -548,32 +634,51 @@ fn configured_inference(
         })
         .collect();
     // Validate the original selection first, including duplicate manual names and policy.
-    let first = route(&profiles, selected_tier, manual, required, class).map_err(|e| match e {
+    route(&profiles, selected_tier, manual, required, class).map_err(|e| match e {
         RouteError::ModelUnavailable => "model_unavailable",
         RouteError::CapabilityUnavailable => "capability_unavailable",
         RouteError::DataNotAllowed => "data_not_allowed",
     })?;
-    let first = profiles
+    let mut blocked = "role_unavailable";
+    let measured = manual.is_none()
+        && config.models.iter().any(|m| {
+            m.calibration.is_some() && m.permits(role) && tier(&m.tier) == Some(selected_tier)
+        });
+    let (model, calibrated_cap) = config
+        .models
         .iter()
-        .position(|p| std::ptr::eq(p, first))
-        .ok_or("invalid_config")?;
-    let index = if config.models[first].supported() {
-        first
-    } else if manual.is_some() {
-        return Err("unsupported_runtime");
-    } else {
-        profiles
-            .iter()
-            .enumerate()
-            .find(|(i, p)| {
-                config.models[*i].supported()
-                    && p.tier == selected_tier
-                    && p.capabilities.contains(&required)
-                    && p.allowed_data.contains(&class)
-            })
-            .map(|(i, _)| i)
-            .ok_or("unsupported_runtime")?
-    };
+        .zip(&profiles)
+        .filter(|(m, p)| {
+            manual.map_or(p.tier == selected_tier, |name| p.name == name)
+                && p.capabilities.contains(&required)
+                && p.allowed_data.contains(&class)
+                && (!measured || m.calibration.is_some())
+                && (benchmark || m.permits(role))
+        })
+        .find_map(|(model, _)| {
+            if model.provider == Protocol::ChatTools
+                && role == Role::Executor
+                && !model.capabilities.iter().any(|c| c == "tools")
+            {
+                blocked = "capability_unavailable";
+                return None;
+            }
+            if !model.supported() {
+                blocked = "unsupported_runtime";
+                return None;
+            }
+            if benchmark {
+                return Some((model, u32::MAX));
+            }
+            match profile::admit(config, model, role) {
+                Ok(cap) => Some((model, cap)),
+                Err(code) => {
+                    blocked = code;
+                    None
+                }
+            }
+        })
+        .ok_or(blocked)?;
     let budget = config.budget.as_ref().ok_or("invalid_config")?;
     let mut claim_schema = serde_json::json!({"type":"object", "properties":{"kind":{"const":"claim"}, "value":{"type":"string"}}, "required":["kind","value"], "additionalProperties":false});
     if let Some(Reply::Choice(options) | Reply::Reflection(options)) = &reply {
@@ -591,15 +696,20 @@ fn configured_inference(
         } => &proposal_schema,
         _ => &claim_schema,
     });
+    let harness = profile::Harness::new(model, reply.as_ref(), prompt, style)?;
+    let style = harness.system.as_deref();
+    let format = harness.format(format);
+    let tools = format.and_then(|s| model.provider.native_tools(s));
+    let wire_schema = tools.as_ref().or(format);
     let mut selected_prompt = prompt;
-    let bounds = if let Some(profile) = &config.models[index].context {
+    let bounds = if let Some(profile) = &model.context {
         let admit = |text: &str| {
             profile.admit(
-                budget.max_input_tokens,
-                config.limits.max_tokens,
+                budget.max_input_tokens.min(calibrated_cap),
+                limits.max_tokens,
                 text,
-                style.as_deref(),
-                format,
+                style,
+                wire_schema,
             )
         };
         match (admit(prompt), &reply) {
@@ -619,8 +729,20 @@ fn configured_inference(
             window: budget.max_input_tokens,
         }
     };
+    let sample = model.context.as_ref().map(|profile| {
+        context::sample(
+            profile,
+            &bounds,
+            selected_prompt,
+            prompt.len(),
+            style,
+            wire_schema,
+            reply.is_some(),
+            limits.max_tokens,
+        )
+    });
     let mut reservation = {
-        let amount = u64::from(bounds.input) + u64::from(config.limits.max_tokens);
+        let amount = u64::from(bounds.input) + u64::from(limits.max_tokens);
         if amount > budget.limit_tokens {
             return Err("budget_exceeded");
         }
@@ -629,10 +751,13 @@ fn configured_inference(
         }
         let mut store = jarvis::storage::SqliteStore::open(&budget.workspace)
             .map_err(|_| "budget_storage_failed")?;
-        let id = store
-            .reserve_tokens_with_claim(budget.limit_tokens, amount, task, claim)
-            .map_err(|_| "budget_storage_failed")?
-            .ok_or("budget_exceeded")?;
+        let id = if matches!(reply, Some(Reply::Side)) {
+            store.reserve_side_tokens(budget.limit_tokens, amount, task.ok_or("invalid_config")?)
+        } else {
+            store.reserve_tokens_with_claim(budget.limit_tokens, amount, task, claim)
+        }
+        .map_err(|_| "budget_storage_failed")?
+        .ok_or("budget_exceeded")?;
         (store, id)
     };
     #[cfg(test)]
@@ -642,12 +767,12 @@ fn configured_inference(
             barrier.wait();
         }
     });
-    if matches!(reply, Some(Reply::Reflection(_)))
-        && reservation
-            .0
-            .foreground_pending()
-            .map_err(|_| "budget_storage_failed")?
-    {
+    let busy = match reply {
+        Some(Reply::Reflection(_)) => reservation.0.foreground_pending(),
+        Some(Reply::Side) => reservation.0.side_busy(),
+        _ => Ok(false),
+    };
+    if busy.map_err(|_| "budget_storage_failed")? {
         reservation
             .0
             .settle_tokens(reservation.1, 0)
@@ -673,10 +798,10 @@ fn configured_inference(
         });
     }
     let req = Request {
-        model: &config.models[index].name,
+        model: &model.name,
         prompt: selected_prompt,
-        max_tokens: config.limits.max_tokens,
-        max_output_bytes: config.limits.max_output_bytes,
+        max_tokens: limits.max_tokens,
+        max_output_bytes: limits.max_output_bytes,
         deadline,
     };
     let mut failure = None;
@@ -695,24 +820,38 @@ fn configured_inference(
     }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
+    let mut buffered = String::new();
+    let mut first = None;
     let result = Local {
-        protocol: config.models[index].provider,
-        port: config.models[index].port,
-        trusted_no_truncation: config.models[index].trusted_no_truncation,
+        protocol: model.provider,
+        port: model.port,
+        trusted_no_truncation: model.trusted_no_truncation,
     }
     .generate(
         &req,
         cancelled,
         &mut |text| {
-            if let Err(code) = emit(text) {
+            if first.is_none() && !text.is_empty() {
+                first = Some(started.elapsed().as_millis() as u64);
+            }
+            if harness.buffered() {
+                buffered.push_str(text);
+            } else if let Err(code) = emit(text) {
                 failure = Some(code);
                 cancelled.store(true, Ordering::Relaxed);
             }
         },
         Some(bounds),
         format,
-        style.as_deref(),
+        style,
     );
+    let normalized = harness.buffered().then(|| {
+        let proposal = harness.normalize(&buffered)?;
+        if proposal.len() > limits.max_output_bytes {
+            return Err("budget_exceeded");
+        }
+        Ok(proposal)
+    });
     {
         let (store, id) = &mut reservation;
         let known = match &result {
@@ -727,6 +866,25 @@ fn configured_inference(
             store
                 .settle_tokens(*id, tokens)
                 .map_err(|_| "budget_storage_failed")?;
+        }
+        if let Some(sample) = sample {
+            context::record(config, *id, sample, started, first, &result)?;
+        }
+        if let Some(probe) = probe {
+            *probe = known.map(|u| (u.input_tokens, u.output_tokens));
+        } else if model.calibration.is_some() {
+            statistics::record(
+                config,
+                model,
+                role,
+                *id,
+                started,
+                known,
+                result.is_ok()
+                    && failure.is_none()
+                    && !cancelled.load(Ordering::Relaxed)
+                    && !matches!(normalized, Some(Err(_))),
+            )?;
         }
     }
     let usage = result.map_err(|error| {
@@ -761,6 +919,9 @@ fn configured_inference(
         "{{\"input_tokens\":{},\"output_tokens\":{}}}",
         usage.input_tokens, usage.output_tokens
     );
+    if let Some(normalized) = normalized {
+        emit(&normalized?)?;
+    }
     Ok(())
 }
 
@@ -805,6 +966,23 @@ mod claim_inference_regression {
     use super::*;
     use jarvis::storage::{SqliteStore, Task};
     use std::sync::Barrier;
+
+    #[test]
+    fn local_review_limits_only_tighten_the_configured_budget() {
+        let limits = Limits::default().for_choice();
+        assert_eq!(limits.max_tokens, 48);
+        assert_eq!(limits.timeout_seconds, 10);
+        assert_eq!(limits.max_output_bytes, 256);
+        let small = Limits {
+            max_tokens: 8,
+            timeout_seconds: 4,
+            max_output_bytes: 32,
+        }
+        .for_choice();
+        assert_eq!(small.max_tokens, 8);
+        assert_eq!(small.timeout_seconds, 4);
+        assert_eq!(small.max_output_bytes, 32);
+    }
 
     #[test]
     fn cancelled_claim_must_not_dispatch_inference() {

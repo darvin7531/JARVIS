@@ -1,5 +1,7 @@
 mod composer;
+pub(crate) mod side;
 
+use jarvis::storage::context::History;
 use jarvis::storage::{AgentResult, SqliteStore};
 use jarvis::tool_policy::{
     Broker, BrokerError, DataClass, ExecutionOutcome, Scope, TaskContract, ToolRequest,
@@ -10,7 +12,7 @@ use crate::provider::{MockProvider, Provider, Request};
 
 // Classification comes from the trusted owner contract, never from output text.
 // This is not secret detection: unrecognized secrets in public data remain public.
-fn untrusted_view(value: &str, class: DataClass) -> serde_json::Value {
+fn untrusted_view(value: &str, class: impl Into<jarvis::inference::DataClass>) -> serde_json::Value {
     const LIMIT: usize = 2048;
     let mut text = String::new();
     let mut truncated = false;
@@ -28,6 +30,7 @@ fn untrusted_view(value: &str, class: DataClass) -> serde_json::Value {
         }
         text.push_str(&escaped);
     }
+    let class: jarvis::inference::DataClass = class.into();
     serde_json::json!({"text":text,"classification":class,"untrusted":true,"truncated":truncated})
 }
 
@@ -325,10 +328,10 @@ fn owner_decision(
 ) -> Result<bool, &'static str> {
     use std::os::fd::AsRawFd;
     let serialized = serde_json::to_string(details).map_err(|_| "agent_input")?;
-    // Escape non-ASCII too, so bidi and other terminal controls cannot mislead.
+    // Escape non-ASCII and DEL too, so terminal controls cannot mislead.
     let mut safe = String::new();
     for c in serialized.chars() {
-        if c.is_ascii() {
+        if c.is_ascii() && c != '\u{7f}' {
             safe.push(c);
         } else {
             safe.extend(c.escape_unicode());
@@ -457,6 +460,8 @@ struct Owner {
     approval: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     additional_approvals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    checkpoint_after_reads: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     diagnostic_grant: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -726,7 +731,10 @@ pub(crate) fn worker_owner(
     store: &std::path::Path,
 ) -> Result<WorkerSnapshot, &'static str> {
     let owner: Owner = serde_json::from_str(&bounded_file(path)?).map_err(|_| "agent_input")?;
-    if !(1..=32).contains(&owner.max_steps) || !(1..=32).contains(&owner.max_failures) {
+    if !owner.checkpoint_after_reads.is_empty()
+        || !(1..=32).contains(&owner.max_steps)
+        || !(1..=32).contains(&owner.max_failures)
+    {
         return Err("agent_input");
     }
     if owner.mode == Mode::ModelObserve
@@ -789,6 +797,9 @@ fn run_owner_inner(
         ),
     };
     if owner.calibration.is_some() && (!mock_observe_only || claim.is_some()) {
+        return Err("agent_input");
+    }
+    if !owner.checkpoint_after_reads.is_empty() && owner.mode != Mode::ModelObserve {
         return Err("agent_input");
     }
     if mock_observe_only
@@ -1432,6 +1443,16 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
         if !config.budget_is_in(&owner.store) {
             return Err("agent_input");
         }
+        if side::extended(&owner, &config) {
+            let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+            // Legacy first-read checkpoints keep their existing authorization path.
+            let key = model_checkpoint_binding(&owner, &config)?;
+            if store.inspect_mock_resume(&owner.task, owner.revision, &key, true)
+                .map_err(|_| "agent_storage")?.is_none()
+            {
+                return side::authorize(&owner, &config, None);
+            }
+        }
         (
             model_checkpoint_binding(&owner, &config)?,
             serde_json::to_value(config).map_err(|_| "agent_input")?,
@@ -1595,6 +1616,16 @@ fn observe_inner(
     let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
     // Queued checkpoint persistence is claim-fenced; recovery requires offline reconciliation.
     let model = owner.mode == Mode::ModelObserve;
+    let extended = claim.is_none() && config.is_some_and(|c| side::extended(owner, c));
+    if !owner.checkpoint_after_reads.is_empty()
+        && (!extended
+            || owner.checkpoint_after_reads.windows(2).any(|w| w[0] >= w[1])
+            || owner.checkpoint_after_reads.iter().any(|&step| {
+                step == 0 || step >= owner.max_steps || step as usize > owner.additional_approvals.len() + 1
+            }))
+    {
+        return Err("agent_input");
+    }
     let binding = if (script.is_some() && owner.mode == Mode::Observe
         || model && config.is_some_and(|config| config.budget_is_in(&owner.store)))
         && owner.data_class == DataClass::Public
@@ -1635,7 +1666,17 @@ fn observe_inner(
             "agent_storage"
         }
     })?;
-    let resumed_value = if !admitted {
+    let mut reads = binding.as_ref().filter(|_| extended).map(|key| {
+        side::reads(owner, key, expires, cancelled)
+    });
+    let resumed_history = if let Some(reads) = reads.as_ref().filter(|_| !admitted) {
+        reads.take(&mut store, None).map_err(|_| "agent_storage")?
+    } else {
+        None
+    };
+    let resumed_value = if let Some(history) = &resumed_history {
+        history.values.last().cloned()
+    } else if !admitted {
         match binding.as_ref() {
             Some(binding) => store
                 .take_mock_checkpoint_with_claim(
@@ -1654,8 +1695,12 @@ fn observe_inner(
     } else {
         None
     };
-    if !admitted && resumed_value.is_none() {
-        return Err("agent_steps");
+    if !admitted && resumed_history.is_none() {
+        if resumed_value.is_none() {
+            return Err("agent_steps");
+        }
+        // Continue a legacy checkpoint under the original one-shot protocol.
+        reads = None;
     }
     drop(store);
     let mock_decision = |index: usize, prompt: &str| -> Result<String, &'static str> {
@@ -1712,8 +1757,11 @@ fn observe_inner(
         })
     };
     use crate::chat::Reply;
-    let selected = std::cell::OnceCell::new();
-    let model_decision = |completed: &[composer::Completed]| -> Result<MockResult, &'static str> {
+    let selected = std::cell::OnceCell::<serde_json::Value>::new();
+    let mut history = resumed_history.unwrap_or_default();
+    let model_decision = |completed: &[composer::Completed],
+                          history: &History|
+     -> Result<MockResult, &'static str> {
         let contract = TaskContract {
             scopes: vec![Scope::Read],
             tool: "read".into(),
@@ -1752,6 +1800,16 @@ fn observe_inner(
         let discovery = if let Some(query) = &owner.tool_query {
             let guides = crate::memory::catalog::guides(&owner.store, host, &owner.skill_versions)
                 .map_err(|_| "agent_memory")?;
+            if let Some(hash) = history.guide.as_deref().filter(|_| selected.get().is_none()) {
+                let card = guides.iter().find(|c| c["version"] == hash).ok_or("agent_memory")?;
+                selected.set(card.clone()).map_err(|_| "agent_memory")?;
+            }
+            // A completed read pins the tool; validate it against today's scoped catalog.
+            let query: &str = if !history.values.is_empty() && history.guide.is_none() {
+                "core.read"
+            } else {
+                query
+            };
             crate::memory::catalog::select(
                 &mut discovered,
                 guides,
@@ -1780,8 +1838,11 @@ fn observe_inner(
             .collect();
         let final_step = completed.len() + 1 == owner.max_steps as usize;
         let mut prompt = composer::compose(owner, completed, &tools, final_step);
+        if reads.is_some() {
+            composer::attach(owner, &mut prompt, history)?;
+        }
         if !final_step {
-            if let Some(page) = discovery {
+            if let Some(page) = discovery.filter(|_| history.values.is_empty()) {
                 prompt["discovery"] = page;
             }
             if let Some(query) = &owner.memory_query {
@@ -1810,7 +1871,7 @@ fn observe_inner(
         let mode = if profiled && !completed.is_empty() {
             Reply::Observation {
                 final_step,
-                compact: composer::compact(owner, prompt, final_step),
+                compact: composer::compact(owner, prompt, final_step, history),
             }
         } else if final_step {
             Reply::Claim
@@ -1910,7 +1971,7 @@ fn observe_inner(
             arguments: serde_json::json!({"text":""}),
         }
     } else if owner.mode == Mode::ModelObserve {
-        match model_decision(&[])? {
+        match model_decision(&[], &history)? {
             MockResult::Tool { request } => request,
             MockResult::Claim { .. } => return Err("agent_inference"),
         }
@@ -1951,7 +2012,7 @@ fn observe_inner(
     if value.len() > 16 * 1024 {
         return Err("agent_input");
     }
-    if admitted {
+    if admitted && reads.is_none() {
         if let Some(binding) = binding.as_ref().filter(|_| !model || proposed == request) {
             let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
             if let Some(token) = store
@@ -2028,12 +2089,46 @@ fn observe_inner(
     };
     let mut claim_step = 0;
     let output = if owner.mode == Mode::ModelObserve {
-        let mut completed = vec![composer::Completed::new(&proposed, &value)];
-        let mut read_index = usize::from(proposed.tool == "read");
+        let mut completed = if history.values.is_empty() {
+            vec![composer::Completed::new(&proposed, &value)]
+        } else {
+            history.values.iter().map(|v| composer::Completed::new(&request, v)).collect()
+        };
+        let mut read_index = if proposed.tool == "read" { completed.len() } else { 0 };
         let mut result = None;
-        for index in 1..owner.max_steps {
+        for index in completed.len() as u32..owner.max_steps {
+            if let Some(reads) = reads.as_ref().filter(|_| history.values.len() < completed.len()) {
+                if index == 1 {
+                    history.tool_version = composer::read_version()?;
+                    history.guide = selected
+                        .get()
+                        .filter(|card| card["category"] == "skills")
+                        .and_then(|card| card["version"].as_str())
+                        .map(String::from);
+                }
+                let mut store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
+                let nonce = reads
+                    .save(&mut store, &mut history, &value)
+                    .map_err(|_| "agent_storage")?;
+                #[cfg(test)]
+                if index == 1 {
+                    OBSERVE_AFTER_FIRST_READ.with(|hook| {
+                        if let Some(hook) = hook.borrow_mut().take() {
+                            hook(cancelled);
+                        }
+                    });
+                }
+                if owner.checkpoint_after_reads.contains(&index) {
+                    use std::io::Write;
+                    let pause = serde_json::json!({"status":"awaiting_resume","reads":index,
+                        "revision":owner.revision,"outcomes":history.outcomes});
+                    return writeln!(std::io::stdout(), "{pause}").map_err(|_| "agent_output");
+                }
+                history = reads.take(&mut store, Some(nonce))
+                    .map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
+            }
             reserve_decision(index)?;
-            match model_decision(&completed)? {
+            match model_decision(&completed, &history)? {
                 MockResult::Tool { .. } if index + 1 == owner.max_steps => {
                     return Err("agent_steps")
                 }
@@ -2061,6 +2156,11 @@ fn observe_inner(
                     completed.push(composer::Completed::new(&request, &value));
                 }
                 MockResult::Claim { value } => {
+                    if reads.is_some() {
+                        SqliteStore::open(&owner.store)
+                            .and_then(|store| store.release_read_history(&owner.task, owner.revision))
+                            .map_err(|_| "agent_storage")?;
+                    }
                     claim_step = index + 1;
                     result = Some(serde_json::json!({"kind":"claim","value":value}).to_string());
                     break;

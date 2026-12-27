@@ -20,6 +20,10 @@ jobs:
           docker exec ollama sh -c 'printf "FROM llama3.2:1b-instruct-q4_K_M\nPARAMETER temperature 0\nPARAMETER seed 42\n" > /tmp/Modelfile && ollama create jarvis-smoke -f /tmp/Modelfile'
       - name: Run real provider smoke test
         run: cargo test --locked --test provider_ollama actual_ollama_smoke_when_enabled -- --ignored --exact
+      - name: Measure role and context retention with the pinned local model
+        run: |
+          cargo test --locked --test r09_model pinned_model_role_bench -- --ignored --exact --nocapture
+          docker exec ollama sh -c 'if test -r /sys/fs/cgroup/memory.peak; then printf "Ollama container peak bytes (since startup): "; cat /sys/fs/cgroup/memory.peak; fi'
       - name: Run real inference through CLI
         run: |
           cargo build --locked

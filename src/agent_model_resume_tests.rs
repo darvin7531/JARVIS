@@ -49,7 +49,7 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
             let _ = self.0.wait();
         }
     }
-    for case in ["crash", "cancel", "verification_failure", "queued"] {
+    for case in ["crash", "cancel", "verification_failure", "queued", "profiled_crash"] {
     let root = std::env::temp_dir().join(format!("model-resume-{}-{case}", std::process::id()));
     let mut store = SqliteStore::create(&root).unwrap();
     store.create_task(&Task { id: "task".into(), version: 1, title: "test".into() }, "created", &[]).unwrap();
@@ -114,6 +114,12 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     });
     let owner = json!({"store":root,"task":"task","revision":1,"approval":"first","read_approval":"verify","resource":"mock/item","data_class":"public","permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),"mode":"model_observe","context":"Observe the item.","max_steps":2});
     let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+    let (mut owner, mut config) = (owner, config);
+    if case == "profiled_crash" {
+        owner["checkpoint_after_reads"] = json!([1]);
+        config["models"][0]["trusted_local"] = json!(true);
+        config["models"][0]["context"] = json!({"window_tokens":8192,"template_tokens":128});
+    }
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
     std::fs::write(root.join("worker.json"), json!({"store":root,"owners":[{"owner":root.join("owner.json"),"config":root.join("config.json")}]}).to_string()).unwrap();

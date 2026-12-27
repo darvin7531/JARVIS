@@ -1,6 +1,7 @@
 //! Stateless integer programs. No host calls, branches, dynamic allocation or ambient input.
 use super::*;
 
+pub(super) mod delegated;
 mod isolation;
 pub(super) mod manifest;
 pub(super) use isolation::run_cancellable;
@@ -104,20 +105,24 @@ pub(super) fn verify(
     db: &Connection,
     hash: &str,
     bundle: &skills::Bundle,
-    tests: &str,
+    cases: &[(i64, i64)],
 ) -> Result<Value> {
     let source = bundle.source()?;
-    let cases: Vec<(i64, i64)> = input(Path::new(tests))?;
     if !(2..=64).contains(&cases.len()) || cases.iter().all(|c| c.0 == cases[0].0) {
         return Err(DENIED);
     }
-    for &(x, expected) in &cases {
+    for &(x, expected) in cases {
         if run(source, x)? != expected {
             return Err(DENIED);
         }
     }
-    let vectors = serde_json::to_string(&cases).map_err(|_| DENIED)?;
+    let vectors = serde_json::to_string(cases).map_err(|_| DENIED)?;
     let evidence = digest(&vectors);
+    if let Some(binding) = bundle.manifest.as_ref().and_then(|m| m.delegated.as_ref()) {
+        if binding.checks_sha256 != evidence {
+            return Err(DENIED);
+        }
+    }
     // A legacy draft may predate the checks table.
     manifest::init(db)?;
     if bundle.manifest.is_some() {

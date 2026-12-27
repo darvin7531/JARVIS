@@ -8,6 +8,7 @@ mod privacy;
 mod provider;
 mod verification;
 mod worker;
+mod workflow;
 
 use jarvis::{Event, Lifecycle};
 use serde::Deserialize;
@@ -457,6 +458,18 @@ fn run() -> Result<(), Error> {
             .map_err(Error::Chat);
         }
         return Err(Error::InvalidArguments);
+    }
+    if args.peek().is_some_and(|arg| arg == "bench") {
+        return chat::bench::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "side") {
+        return agent::side::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "workflow") {
+        return workflow::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "context") {
+        return chat::context::inspect(args.skip(1).collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "privacy") {
         return privacy::run(args.skip(1).collect()).map_err(Error::Chat);

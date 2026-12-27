@@ -19,6 +19,8 @@ pub(in crate::memory) struct Manifest {
     limits: Limits,
     state: String,
     tests: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) delegated: Option<delegated::Binding>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -39,7 +41,14 @@ pub(in crate::memory) fn present<'de, D: serde::Deserializer<'de>>(
 
 impl Manifest {
     pub(in crate::memory) fn generated(&self) -> bool {
-        self.provenance == "local-model-v1"
+        self.provenance != "owner-local" || self.delegated.is_some()
+    }
+
+    pub(in crate::memory) fn check_publication(&self, db: &Connection, hash: &str) -> Result<()> {
+        if let Some(binding) = &self.delegated {
+            binding.check_publication(db, &self.host, &self.id, hash)?;
+        }
+        Ok(())
     }
 
     pub(in crate::memory) fn validate(&self, host: &str, name: &str, code: &str) -> Result<()> {
@@ -49,7 +58,10 @@ impl Manifest {
             || self.abi != "formula-v1"
             || self.artifact_sha256 != digest(code)
             || self.source != "SKILL.md"
-            || !matches!(self.provenance.as_str(), "owner-local" | "local-model-v1")
+            || !matches!(
+                (self.provenance.as_str(), self.delegated.is_some()),
+                ("owner-local" | "local-model-v1", false) | ("delegated-v1", true)
+            )
             || !self.dependencies.is_empty()
             || self.tool_id != format!("skill.{name}")
             || self.entrypoint != "eval(i64)->i64"
@@ -70,6 +82,51 @@ impl Manifest {
     }
 }
 
+pub(super) fn operation(name: &str) -> Result<(&'static str, &'static str)> {
+    match name {
+        "remove-bias" => Ok(("Subtract", "sub")),
+        "add-offset" => Ok(("Add", "add")),
+        "scale" => Ok(("Multiply by", "mul")),
+        _ => Err(DENIED),
+    }
+}
+
+pub(super) fn next_version(db: &Connection, host: &str, name: &str) -> Result<u32> {
+    let last: u32 = db.query_row(
+        "SELECT coalesce(max(json_extract(content,'$.manifest.version')),0)
+         FROM bundles WHERE host=? AND name=?",
+        [host, name],
+        |r| r.get(0),
+    )?;
+    last.checked_add(1).ok_or(DENIED)
+}
+
+pub(super) fn generated_bundle(
+    host: &str,
+    name: &str,
+    version: u32,
+    purpose: &str,
+    code: &str,
+    binding: Option<delegated::Binding>,
+) -> Result<skills::Bundle> {
+    let document = format!(
+        "---\nname: {name}\ndescription: {purpose} (public sensor calibration).\n---\n{code}"
+    );
+    let provenance = if binding.is_some() {
+        "delegated-v1"
+    } else {
+        "local-model-v1"
+    };
+    serde_json::from_value(json!({"plugin":"formula-v1","SKILL.md":document,
+        "manifest":{"id":name,"version":version,"host":host,"abi":"formula-v1",
+        "artifact_sha256":digest(code),"source":"SKILL.md","provenance":provenance,
+        "dependencies":[],"tool_id":format!("skill.{name}"),"entrypoint":"eval(i64)->i64",
+        "requested":["run-public"],"data_class":"public","limits":{"bytes":MAX_BYTES,
+        "instructions":MAX_INSTRUCTIONS,"stack":STACK,"timeout_ms":2000},
+        "state":"stateless","tests":"owner-v1","delegated":binding}}))
+    .map_err(|_| DENIED)
+}
+
 // Only a typed public transformation reaches inference, never the live value or owner tests.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::memory) fn factory(
@@ -77,7 +134,7 @@ pub(in crate::memory) fn factory(
     root: &Path,
     alias: &str,
     name: &str,
-    operation: &str,
+    requested: &str,
     amount: &str,
     model: &str,
     prior: &[&str],
@@ -90,12 +147,7 @@ pub(in crate::memory) fn factory(
         return Err(DENIED);
     }
     let n: u32 = amount.parse().map_err(|_| DENIED)?;
-    let (purpose, opcode) = match operation {
-        "remove-bias" => ("Subtract", "sub"),
-        "add-offset" => ("Add", "add"),
-        "scale" => ("Multiply by", "mul"),
-        _ => return Err(DENIED),
-    };
+    let (purpose, opcode) = operation(requested)?;
     let host = canonical(db, alias)?;
     let version = |db: &Connection| -> Result<u32> {
         let hits = catalog::browse(db, &host, &["search", name])?;
@@ -111,13 +163,7 @@ pub(in crate::memory) fn factory(
         } else if current["name"] == name {
             return Err(DENIED);
         }
-        let last: u32 = db.query_row(
-            "SELECT coalesce(max(json_extract(content,'$.manifest.version')),0)
-             FROM bundles WHERE host=? AND name=?",
-            [&host, name],
-            |r| r.get(0),
-        )?;
-        last.checked_add(1).ok_or(DENIED)
+        next_version(db, &host, name)
     };
     let next = version(db)?;
     let config = crate::chat::agent_config(model.as_ref()).map_err(Error::Chat)?;
@@ -144,17 +190,8 @@ pub(in crate::memory) fn factory(
     if canonical(&tx, alias)? != host || version(&tx)? != next {
         return Err(Error::Chat("factory_stale"));
     }
-    let document = format!(
-        "---\nname: {name}\ndescription: {purpose} {n} (public sensor calibration).\n---\n{code}"
-    );
-    let bundle = serde_json::from_value(json!({"plugin":"formula-v1","SKILL.md":document,
-        "manifest":{"id":name,"version":next,"host":host,"abi":"formula-v1",
-        "artifact_sha256":digest(&code),"source":"SKILL.md","provenance":"local-model-v1",
-        "dependencies":[],"tool_id":format!("skill.{name}"),"entrypoint":"eval(i64)->i64",
-        "requested":["run-public"],"data_class":"public","limits":{"bytes":MAX_BYTES,
-        "instructions":MAX_INSTRUCTIONS,"stack":STACK,"timeout_ms":2000},
-        "state":"stateless","tests":"owner-v1"}}))
-    .map_err(|_| DENIED)?;
+    let description = format!("{purpose} {n}");
+    let bundle = generated_bundle(&host, name, next, &description, &code, None)?;
     let draft = skills::stage(&tx, &host, bundle, None)?;
     tx.commit()?;
     Ok(draft)
@@ -240,7 +277,9 @@ fn review(db: &Connection, hash: &str) -> Result<Review> {
     let review = db
         .query_row(
             "SELECT vectors,evidence,approved,granted FROM formula_review
-             JOIN formula_checks USING(digest) WHERE digest=?",
+             JOIN formula_checks USING(digest) JOIN bundles USING(digest) WHERE digest=?
+             AND (json_extract(content,'$.manifest.delegated') IS NULL OR
+                  json_extract(content,'$.manifest.delegated.checks_sha256')=evidence)",
             [hash],
             |r| {
                 Ok(Review {
