@@ -4,6 +4,10 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
+### Perception (R10)
+
+`jarvis world show ROOT` reports the latest observations without probing. Use `world sample` for local checks or `world ingest` for an existing monitor. [Inventory, freshness and incident correlation](docs/R10.md).
+
 ### Memory & skills (R08)
 
 See [the workspace and skill commands](docs/R08.md) for persistence, aliases, verified summaries, skill bundles and removal. The original owner-file search remains available:
