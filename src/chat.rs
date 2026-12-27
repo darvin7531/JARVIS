@@ -51,6 +51,17 @@ impl Config {
             })
     }
 
+    pub(crate) fn measured_privacy_review(&self) -> bool {
+        self.privacy_review()
+            && self.models.iter().any(|m| {
+                m.tier == "t1"
+                    && m.permits(Role::Privacy)
+                    && m.calibration.is_some()
+                    && m.allowed_data.contains(&DataClass::Internal)
+                    && profile::admit(self, m, Role::Privacy).is_ok()
+            })
+    }
+
     pub(crate) fn budget_is_in(&self, store: &std::path::Path) -> bool {
         let Some(budget) = self.budget.as_ref() else {
             return false;

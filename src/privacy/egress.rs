@@ -1,6 +1,7 @@
 //! A single reviewed request, no redirect, retry, fallback or executable response.
 use super::*;
 use jarvis::secret_store::{CredentialRef, SecretStore};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 
@@ -32,17 +33,24 @@ enum Transport {
 }
 
 fn permit(root: &Path) -> Result<Grant> {
-    let path = root.join("egress.json");
-    let meta = std::fs::symlink_metadata(&path).map_err(|_| BLOCK)?;
+    match root.join("local-only").symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return Err(BLOCK),
+    }
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+        .open(root.join("egress.json"))
+        .map_err(|_| BLOCK)?;
+    let meta = file.metadata().map_err(|_| BLOCK)?;
     if !meta.is_file()
         || meta.nlink() != 1
         || meta.uid() != unsafe { libc::geteuid() }
         || meta.mode() & 0o077 != 0
-        || root.join("local-only").try_exists().map_err(|_| BLOCK)?
     {
         return Err(BLOCK);
     }
-    let grant: Grant = read(&path)?;
+    let grant: Grant = read(file)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| BLOCK)?
@@ -80,12 +88,7 @@ fn live(db: &Connection, r: &Request, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
-fn approved(
-    db: &Connection,
-    r: &Request,
-    grant: &Grant,
-    intent: Option<&str>,
-) -> Result<Envelope> {
+fn approved(db: &Connection, r: &Request, grant: &Grant, intent: Option<&str>) -> Result<Envelope> {
     if grant.task != r.task
         || grant.revision != r.revision
         || grant.session != r.session
@@ -272,7 +275,9 @@ pub(super) fn send(
     let intent = r.formula.map(|f| owner_spec(root, f)).transpose()?;
     let envelope = approved(db, &r, &grant, intent.as_deref())?;
     let local = crate::chat::agent_config(root.join("privacy-model.json").as_os_str())?;
-    if !local.budget_is_in(root) {
+    if !local.budget_is_in(root)
+        || (matches!(grant.transport, Transport::Openai(_)) && !local.measured_privacy_review())
+    {
         return Err(BLOCK);
     }
     let review=format!("Review anonymized diagnostic facts. Return allow only if the technical facts suffice and no identifying or secret content remains, otherwise block. Data: {}",json!(envelope));

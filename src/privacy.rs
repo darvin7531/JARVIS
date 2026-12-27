@@ -129,11 +129,9 @@ fn id(text: &str) -> bool {
         && text.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
 }
 
-fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
+fn read<T: serde::de::DeserializeOwned>(file: std::fs::File) -> Result<T> {
     let mut buf = Vec::new();
-    crate::open_config(path)
-        .map_err(|_| BLOCK)?
-        .take(65537)
+    file.take(65537)
         .read_to_end(&mut buf)
         .map_err(|_| BLOCK)?;
     if buf.len() > 65536 || buf.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
@@ -169,7 +167,8 @@ fn database(root: &Path) -> Result<Connection> {
             return Err(BLOCK);
         }
     }
-    let db = Connection::open(path).map_err(|_| BLOCK)?;
+    let flags = rusqlite::OpenFlags::default() | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = Connection::open_with_flags(path, flags).map_err(|_| BLOCK)?;
     db.execute_batch(
         "PRAGMA secure_delete=ON;
          CREATE TABLE IF NOT EXISTS namespace(scope TEXT PRIMARY KEY, salt TEXT NOT NULL,
@@ -179,6 +178,7 @@ fn database(root: &Path) -> Result<Connection> {
          CREATE TABLE IF NOT EXISTS projection(request TEXT PRIMARY KEY,scope TEXT NOT NULL,binding BLOB NOT NULL);
          CREATE TABLE IF NOT EXISTS dispatch(request TEXT PRIMARY KEY, scope TEXT NOT NULL,
              state TEXT, charged INTEGER NOT NULL, tokens INTEGER, created INTEGER NOT NULL);
+         UPDATE namespace SET salt='', revoked=1 WHERE expires<=unixepoch() AND revoked=0;
          DELETE FROM projection WHERE scope IN
              (SELECT scope FROM namespace WHERE expires<=unixepoch() OR revoked=1);
          DELETE FROM mapping WHERE scope IN
@@ -351,7 +351,7 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
         return Err("invalid_arguments");
     };
     let root = Path::new(root);
-    let r: Request = read(Path::new(path))?;
+    let r: Request = read(crate::open_config(path).map_err(|_| BLOCK)?)?;
     let mut store = SqliteStore::open(root).map_err(|_| BLOCK)?;
     if op != "revoke" {
         authorized(&store, &r)?;

@@ -13,7 +13,7 @@ Single-owner Linux Core. Rust modules share one authority boundary. A model, ski
 
 ## Observation context
 
-`model_observe` keeps each escaped, classified observation paired with its completed request. When a profiled model cannot fit the normal prompt, Core retries **admission** with zero-based `observation_index` references instead of repeated copies of the same view. Each completed action still has its own view, even when two reads returned identical text. A rejected compact prompt causes no model dispatch or token reservation. The original observation remains the input to independent verification.
+`model_observe` keeps each escaped, classified observation paired with its completed request. When a profiled model cannot fit the normal prompt, Core retries **admission** with zero-based `observation_index` references instead of repeated copies of the same view. For a repeated public read with a pinned tool version, the compact view keeps the request, count, latest observation and ordered event IDs. Core retains the originals behind a [scoped checkpoint](docs/R09-context.md) until completion or reconciliation. A rejected compact prompt causes no model dispatch or token reservation. The original observation remains the input to independent verification.
 
 The `mock_decision` checkpoint records the revision and up to 32 successful outcome event IDs in the decision transaction. These are audit references, not saved output or authorization to resume. The existing one-shot recovery checks still apply.
 

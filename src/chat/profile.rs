@@ -382,6 +382,7 @@ mod tests {
         }]}))
         .unwrap();
         assert!(config.privacy_review());
+        assert!(!config.measured_privacy_review());
         config.default_language = Some("en".into());
         assert!(!config.privacy_review());
         config.default_language = None;
