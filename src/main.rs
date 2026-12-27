@@ -4,6 +4,7 @@ mod daemon;
 mod diagnostics;
 mod memory;
 mod privacy;
+mod proactive;
 #[allow(dead_code)]
 mod provider;
 mod verification;
@@ -465,6 +466,9 @@ fn run() -> Result<(), Error> {
     }
     if args.peek().is_some_and(|arg| arg == "side") {
         return agent::side::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "proactive") {
+        return proactive::run(args.skip(1).collect());
     }
     if args.peek().is_some_and(|arg| arg == "world") {
         return world::run(args.skip(1).collect());

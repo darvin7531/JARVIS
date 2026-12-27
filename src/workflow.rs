@@ -8,9 +8,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
+use std::fs::File;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -79,11 +81,9 @@ struct Workflow {
     cancelled: Arc<AtomicBool>,
 }
 
-fn input<T: serde::de::DeserializeOwned>(path: &OsStr) -> Result<T> {
+fn input<T: serde::de::DeserializeOwned>(file: File) -> Result<T> {
     let mut text = String::new();
-    crate::open_config(path)
-        .map_err(|_| INVALID)?
-        .take(crate::MAX_CONFIG_BYTES + 1)
+    file.take(crate::MAX_CONFIG_BYTES + 1)
         .read_to_string(&mut text)
         .map_err(|_| INVALID)?;
     if text.len() as u64 > crate::MAX_CONFIG_BYTES || !text.trim_start().starts_with('{') {
@@ -291,6 +291,15 @@ impl Workflow {
             || self.parent_state(store)?.version != 1)
     }
 
+    fn open(&self, action: &str) -> Result<(SqliteStore, File)> {
+        let store = SqliteStore::open(&self.owner.store).map_err(|_| STORAGE)?;
+        let lock = File::open(&self.owner.store).map_err(|_| STORAGE)?;
+        if action != "cancel" {
+            lock.try_lock().map_err(|_| "workflow_busy")?;
+        }
+        Ok((store, lock))
+    }
+
     fn execute(
         &self,
         store: &mut SqliteStore,
@@ -309,17 +318,20 @@ impl Workflow {
             return Ok("prepared");
         }
         let mut parent = self.parent_state(store)?;
+        let cancelled = |store: &mut SqliteStore, nodes: &mut schedule::Results| {
+            if action != "runbook" {
+                self.cancel(store)?;
+                self.completed(store, nodes)?;
+            }
+            Ok("cancelled")
+        };
         if action == "cancel" || parent.title != self.title() {
-            self.cancel(store)?;
-            self.completed(store, nodes)?;
-            return Ok("cancelled");
+            return cancelled(store, nodes);
         }
         let finished = parent.version == 2;
-        let result = self.schedule(store, nodes, action == "step", finished);
+        let result = self.schedule(store, nodes, action, finished);
         if !finished && self.stopped(store)? {
-            self.cancel(store)?;
-            self.completed(store, nodes)?;
-            return Ok("cancelled");
+            return cancelled(store, nodes);
         }
         let status = match result {
             Err(error @ (UNKNOWN | "blocked")) => {
@@ -340,6 +352,30 @@ impl Workflow {
     }
 }
 
+pub(crate) fn runbook(root: &Path, id: &str, max_calls: usize) -> Result<&'static str> {
+    if !valid_id(id) || !(1..=64).contains(&max_calls) {
+        return Err(INVALID);
+    }
+    let open = |kind: &str| {
+        let path = root.join(format!("{id}.{kind}.json"));
+        let file = crate::world::owner_file(&path).map_err(|_| INVALID)?;
+        if file.metadata().map_err(|_| INVALID)?.mode() & 0o7777 != 0o600 {
+            return Err(INVALID);
+        }
+        Ok(file)
+    };
+    let flow = Workflow::compile(input(open("owner")?)?, input(open("plan")?)?)?;
+    if flow.owner.id != id
+        || flow.owner.store.as_os_str() != root.as_os_str()
+        || flow.owner.max_calls > max_calls
+        || flow.plan.waves.iter().any(|wave| wave.len() != 1)
+    {
+        return Err(INVALID);
+    }
+    let (mut store, _lock) = flow.open("runbook")?;
+    flow.execute(&mut store, "runbook", &mut BTreeMap::new())
+}
+
 pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
     let [action, owner_flag, owner, plan_flag, plan] = args.as_slice() else {
         return Err(INVALID);
@@ -351,12 +387,10 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
     {
         return Err(INVALID);
     }
-    let flow = Workflow::compile(input(owner)?, input(plan)?)?;
-    let mut store = SqliteStore::open(&flow.owner.store).map_err(|_| STORAGE)?;
-    let lock = std::fs::File::open(&flow.owner.store).map_err(|_| STORAGE)?;
-    if action != "cancel" {
-        lock.try_lock().map_err(|_| "workflow_busy")?;
-    }
+    let owner = input(crate::open_config(owner).map_err(|_| INVALID)?)?;
+    let plan = input(crate::open_config(plan).map_err(|_| INVALID)?)?;
+    let flow = Workflow::compile(owner, plan)?;
+    let (mut store, lock) = flow.open(action)?;
     for signal in [libc::SIGINT, libc::SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&flow.cancelled))
             .map_err(|_| "workflow_signal")?;

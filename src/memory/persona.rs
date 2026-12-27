@@ -121,6 +121,28 @@ fn current(db: &Connection, host: &str, report: &Value) -> Result<bool> {
     Ok(true)
 }
 
+pub(crate) fn dream(
+    root: &Path,
+    host: &str,
+    store: &mut jarvis::storage::SqliteStore,
+) -> Result<&'static str> {
+    if store.foreground_pending().map_err(|_| DENIED)? {
+        return Ok("deferred");
+    }
+    idle(root, &[host.to_owned()], store, None)?;
+    // Idle also succeeds when the queue declined admission or consent was withdrawn.
+    let mut db = open(root, false)?;
+    let tx = db.transaction()?;
+    let host = canonical(&tx, host)?;
+    if current(&tx, &host, &saved(&tx, &host)?)? {
+        Ok("consolidated")
+    } else if load(&tx, &host)?.1.is_none() {
+        Ok("no_data")
+    } else {
+        Ok("deferred")
+    }
+}
+
 pub(crate) fn idle(
     root: &Path,
     hosts: &[String],

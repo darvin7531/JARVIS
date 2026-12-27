@@ -4,6 +4,8 @@ pub(crate) mod inventory;
 mod profile;
 mod statistics;
 
+pub(crate) use statistics::scheduled_stats;
+
 use crate::provider::{ContextBounds, Local, Protocol, Request};
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, Role, RouteError, Tier};
 use serde::{Deserialize, Serialize};
@@ -165,13 +167,15 @@ fn capability(s: &str) -> Option<Capability> {
 }
 
 fn load_config(path: impl AsRef<std::path::Path>) -> Result<Config, &'static str> {
+    read_config(crate::open_config(path).map_err(|_| "invalid_config")?)
+}
+
+fn read_config(file: std::fs::File) -> Result<Config, &'static str> {
     let mut bytes = Vec::new();
-    crate::open_config(path)
-        .map_err(|_| "invalid_config")?
-        .take(65537)
+    file.take(crate::MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "invalid_config")?;
-    if bytes.len() > 65536 {
+    if bytes.len() as u64 > crate::MAX_CONFIG_BYTES {
         return Err("invalid_config");
     }
     let config: Config = serde_json::from_slice(&bytes).map_err(|_| "invalid_config")?;

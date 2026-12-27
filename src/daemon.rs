@@ -299,6 +299,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
             Option<jarvis::storage::WorkerClaim>,
         )> = Vec::new();
         let mut next = Instant::now();
+        let mut next_idle = next;
         let mut retry_after = Instant::now();
         let mut previous_queued = 0;
         let loop_result = (|| {
@@ -359,7 +360,14 @@ pub fn run(args: Vec<OsString>) -> Result<(), &'static str> {
                     }
                     previous_queued = queued;
                     // ponytail: at most 16 starts per poll; raise if measured ramp-up is too slow.
-                    let target = if Instant::now() >= retry_after {
+                    let target = if config.proactive
+                        && children.is_empty()
+                        && queued == 0
+                        && Instant::now() >= next_idle
+                    {
+                        next_idle = Instant::now() + Duration::from_secs(15);
+                        capacity.min(1)
+                    } else if Instant::now() >= retry_after {
                         capacity.min(children.len() + queued.min(16))
                     } else {
                         children.len()
