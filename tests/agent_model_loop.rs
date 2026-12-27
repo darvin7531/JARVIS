@@ -648,7 +648,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             ).unwrap();
             assert_eq!(event["context"]["outcomes"].to_string(), outcomes);
             assert!(!raw.contains("approval") && !raw.contains("repeat-"));
-            let used: i64 = db.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+            let used: i64 = db
+                .query_row("SELECT used FROM tool_budget", [], |r| r.get(0))
+                .unwrap();
             assert_eq!(used, 3);
             std::fs::remove_dir_all(root).unwrap();
             continue;

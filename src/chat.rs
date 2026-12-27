@@ -28,6 +28,10 @@ pub struct Config {
     default_language: Option<String>,
 }
 impl Config {
+    pub(crate) fn has_context_profile(&self) -> bool {
+        self.models.iter().any(|model| model.context.is_some())
+    }
+
     pub(crate) fn local_only(&self) -> bool {
         !self.models.is_empty() && self.models.iter().all(|model| model.trusted_local)
     }
@@ -399,6 +403,7 @@ pub(crate) fn local_choice(
 
 pub enum Reply {
     Decision,
+    Observation { final_step: bool, compact: String },
     Claim,
     Choice(Vec<String>),
     Reflection(Vec<String>),
@@ -580,17 +585,30 @@ fn configured_inference(
         claim_schema
     ]});
     let format = reply.as_ref().map(|mode| match mode {
-        Reply::Decision => &proposal_schema,
+        Reply::Decision
+        | Reply::Observation {
+            final_step: false, ..
+        } => &proposal_schema,
         _ => &claim_schema,
     });
+    let mut selected_prompt = prompt;
     let bounds = if let Some(profile) = &config.models[index].context {
-        profile.admit(
-            budget.max_input_tokens,
-            config.limits.max_tokens,
-            prompt,
-            style.as_deref(),
-            format,
-        )?
+        let admit = |text: &str| {
+            profile.admit(
+                budget.max_input_tokens,
+                config.limits.max_tokens,
+                text,
+                style.as_deref(),
+                format,
+            )
+        };
+        match (admit(prompt), &reply) {
+            (Err("budget_exceeded"), Some(Reply::Observation { compact, .. })) => {
+                selected_prompt = compact;
+                admit(compact)?
+            }
+            (result, _) => result?,
+        }
     } else {
         // Existing profiles use the input cap as num_ctx, including the agent byte guard.
         if expires.is_some() && prompt.len() > budget.max_input_tokens as usize {
@@ -656,7 +674,7 @@ fn configured_inference(
     }
     let req = Request {
         model: &config.models[index].name,
-        prompt,
+        prompt: selected_prompt,
         max_tokens: config.limits.max_tokens,
         max_output_bytes: config.limits.max_output_bytes,
         deadline,

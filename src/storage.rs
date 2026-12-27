@@ -2714,7 +2714,30 @@ impl SqliteStore {
         if changed != 1 {
             return Ok(false);
         }
-        let event = serde_json::json!({"type":"checkpoint","status":"mock_decision","step":previous_step + 1}).to_string();
+        // References describe recorded outcomes, not replay authority or observation bodies.
+        let outcomes = tx
+            .prepare(
+                "SELECT e.id FROM events e
+                 JOIN tool_approvals a ON a.id=json_extract(
+                     CASE WHEN json_valid(e.event) THEN e.event END,'$.approval_id')
+                 JOIN tool_executions x ON x.approval_id=a.id
+                 WHERE e.task_id=?1 AND e.revision=?2 AND a.task_id=?1 AND a.revision=?2
+                   AND x.pending=0 AND a.consumed=1
+                   AND CASE WHEN json_valid(e.event) THEN
+                     json_extract(e.event,'$.type')='tool_execution_outcome'
+                     AND json_extract(e.event,'$.outcome')='succeeded' END
+                   AND e.id > (SELECT coalesce(max(id),0) FROM events WHERE task_id=?1
+                     AND revision=?2 AND CASE WHEN json_valid(event) THEN
+                     json_extract(event,'$.type')='checkpoint' AND json_extract(event,'$.status')='thinking' END)
+                 ORDER BY e.id LIMIT 32",
+            )?
+            .query_map(params![task, revision], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let event = serde_json::json!({
+            "type":"checkpoint","status":"mock_decision","step":previous_step + 1,
+            "context":{"version":1,"phase":"decision","revision":revision,"outcomes":outcomes}
+        })
+        .to_string();
         tx.execute("INSERT INTO events(task_id,event,revision,occurred_at) VALUES (?1,?3,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))", params![task, revision, event])?;
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(StorageError::Cancelled);
