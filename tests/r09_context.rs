@@ -197,6 +197,16 @@ impl Drop for Fixture {
 #[test]
 fn long_read_history_survives_compactions_owner_switch_and_restart() {
     let f = Fixture::new("switch");
+    let privacy = |op, input: &Value| {
+        fs::write(f.root.join("diagnostic"), input.to_string()).unwrap();
+        let output = f.run(&["privacy", op, ".", "diagnostic"], b"");
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let request = json!({"task":"main","revision":1,"session":"owner","child":"analysis",
+        "observations":[{"host":"private-node.internal","evidence":"obs-3","port":5432,
+        "error":"refused","class":"internal"}]});
+    let preview = privacy("preview", &request);
     let run = |config| f.run(&["agent", "--owner", "owner", "--config", config], b"");
     let switch = |input: &[u8]| {
         f.run(
@@ -369,6 +379,11 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
     assert!(approved.status.success(), "{approved:?}");
     let details = String::from_utf8_lossy(&approved.stdout);
     assert!(details.contains("local-a") && details.contains("local-b"));
+    let reply = json!({"task":"main","revision":1,"session":"owner","child":"analysis",
+        "host":preview["observations"][0]["host"],"action":"check_listener","request":preview["request"]});
+    let resolved = privacy("resolve", &reply);
+    assert_eq!(resolved["evidence"], "obs-3");
+    assert_eq!(resolved["executed"], false);
     assert!(!retrieve(&first, "0").status.success());
     f.db.execute(
         "INSERT INTO inference_budget(tokens,pending,task_id,revision) VALUES(1,1,'main',1)",

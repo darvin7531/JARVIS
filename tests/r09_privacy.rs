@@ -87,6 +87,9 @@ fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
     delegated("diagnose");
     delegated("audit");
     delegated("stage");
+    delegated("veto");
+    delegated("missing_usage");
+    delegated("retarget");
 }
 
 fn delegated(mode: &'static str) {
@@ -117,7 +120,8 @@ fn delegated(mode: &'static str) {
     let mut body = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
         "observations":[{"host":"sensitive.internal","evidence":"ref-7","port":5432,
         "error":"refused","class":"internal","authorization":"CANARY_NOT_FOR_MODELS"}]});
-    let op = if mode == "stage" {
+    let staging = matches!(mode, "stage" | "retarget");
+    let op = if staging {
         for (command, args) in [("init", vec![]), ("alias", vec!["alpha", "lab"])] {
             let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
                 .args(["memory", command])
@@ -156,7 +160,7 @@ fn delegated(mode: &'static str) {
     permit["max_microusd"] = json!(12288);
     fs::write(&grant, permit.to_string()).unwrap();
     let mut substituted = body.clone();
-    if mode == "stage" {
+    if staging {
         substituted["formula"]["amount"] = json!(14);
     } else {
         substituted["observations"][0]["port"] = json!(80);
@@ -164,6 +168,9 @@ fn delegated(mode: &'static str) {
     fs::write(&input, substituted.to_string()).unwrap();
     assert!(!run(op).status.success());
     fs::write(&input, body.to_string()).unwrap();
+    let target = root.join("formula-owner.json");
+    let outbound = peer.try_clone().unwrap();
+    outbound.set_nonblocking(true).unwrap();
     let server = std::thread::spawn(move || {
         for (index, listener) in [local, peer].into_iter().enumerate() {
             listener.set_nonblocking(true).unwrap();
@@ -202,7 +209,7 @@ fn delegated(mode: &'static str) {
             ] {
                 assert!(!text.contains(private));
             }
-            if mode == "stage" {
+            if staging {
                 assert!(
                     text.contains("remove-bias")
                         && !text.contains("checks")
@@ -212,10 +219,17 @@ fn delegated(mode: &'static str) {
                 assert!(text.contains("5432") && text.contains("refused"));
             }
             let response = if index == 0 {
-                json!({"response":json!({"kind":"claim","value":"allow"}).to_string(),"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":8})
+                let vote = if mode == "veto" { "block" } else { "allow" };
+                json!({"response":json!({"kind":"claim","value":vote}).to_string(),"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":8})
             } else {
                 let content = match mode {
-                    "stage" => json!({"code":"x 13 sub"}),
+                    "stage" | "retarget" => {
+                        if mode == "retarget" {
+                            let spec = fs::read_to_string(&target).unwrap();
+                            fs::write(&target, spec.replace("offset", "other")).unwrap();
+                        }
+                        json!({"code":"x 13 sub"})
+                    }
                     "audit" => {
                         json!({"request":preview["request"],"host":preview["observations"][0]["host"],"verdict":"rework"})
                     }
@@ -225,10 +239,40 @@ fn delegated(mode: &'static str) {
                 };
                 json!({"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content.to_string()}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}})
             };
+            let mut response = response;
+            if index == 1 && mode == "missing_usage" {
+                response.as_object_mut().unwrap().remove("usage");
+            }
             writeln!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}").unwrap();
+            if mode == "veto" {
+                break;
+            }
         }
     });
     let sent = run(op);
+    if matches!(mode, "retarget" | "veto" | "missing_usage") {
+        server.join().unwrap();
+        assert!(!sent.status.success(), "{mode}: {sent:?}");
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let charges: (i64, i64) = db
+            .query_row(
+                "SELECT sum(tokens),sum(pending) FROM inference_budget WHERE id>0",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        match mode {
+            "veto" => assert_eq!(charges, (18, 0)),
+            "missing_usage" => assert_eq!(charges, (4114, 1)),
+            _ => assert_eq!(charges, (138, 0)),
+        }
+        if mode != "veto" {
+            assert!(!run(op).status.success());
+        }
+        assert!(outbound.accept().is_err());
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
     assert!(
         sent.status.success(),
         "{}",
