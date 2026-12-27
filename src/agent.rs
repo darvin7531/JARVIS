@@ -12,7 +12,10 @@ use crate::provider::{MockProvider, Provider, Request};
 
 // Classification comes from the trusted owner contract, never from output text.
 // This is not secret detection: unrecognized secrets in public data remain public.
-fn untrusted_view(value: &str, class: impl Into<jarvis::inference::DataClass>) -> serde_json::Value {
+fn untrusted_view(
+    value: &str,
+    class: impl Into<jarvis::inference::DataClass>,
+) -> serde_json::Value {
     const LIMIT: usize = 2048;
     let mut text = String::new();
     let mut truncated = false;
@@ -1447,8 +1450,10 @@ pub fn authorize_resume(owner_file: &OsStr, response_file: &OsStr) -> Result<(),
             let store = SqliteStore::open(&owner.store).map_err(|_| "agent_storage")?;
             // Legacy first-read checkpoints keep their existing authorization path.
             let key = model_checkpoint_binding(&owner, &config)?;
-            if store.inspect_mock_resume(&owner.task, owner.revision, &key, true)
-                .map_err(|_| "agent_storage")?.is_none()
+            if store
+                .inspect_mock_resume(&owner.task, owner.revision, &key, true)
+                .map_err(|_| "agent_storage")?
+                .is_none()
             {
                 return side::authorize(&owner, &config, None);
             }
@@ -1619,9 +1624,14 @@ fn observe_inner(
     let extended = claim.is_none() && config.is_some_and(|c| side::extended(owner, c));
     if !owner.checkpoint_after_reads.is_empty()
         && (!extended
-            || owner.checkpoint_after_reads.windows(2).any(|w| w[0] >= w[1])
+            || owner
+                .checkpoint_after_reads
+                .windows(2)
+                .any(|w| w[0] >= w[1])
             || owner.checkpoint_after_reads.iter().any(|&step| {
-                step == 0 || step >= owner.max_steps || step as usize > owner.additional_approvals.len() + 1
+                step == 0
+                    || step >= owner.max_steps
+                    || step as usize > owner.additional_approvals.len() + 1
             }))
     {
         return Err("agent_input");
@@ -1666,9 +1676,10 @@ fn observe_inner(
             "agent_storage"
         }
     })?;
-    let mut reads = binding.as_ref().filter(|_| extended).map(|key| {
-        side::reads(owner, key, expires, cancelled)
-    });
+    let mut reads = binding
+        .as_ref()
+        .filter(|_| extended)
+        .map(|key| side::reads(owner, key, expires, cancelled));
     let resumed_history = if let Some(reads) = reads.as_ref().filter(|_| !admitted) {
         reads.take(&mut store, None).map_err(|_| "agent_storage")?
     } else {
@@ -1800,8 +1811,15 @@ fn observe_inner(
         let discovery = if let Some(query) = &owner.tool_query {
             let guides = crate::memory::catalog::guides(&owner.store, host, &owner.skill_versions)
                 .map_err(|_| "agent_memory")?;
-            if let Some(hash) = history.guide.as_deref().filter(|_| selected.get().is_none()) {
-                let card = guides.iter().find(|c| c["version"] == hash).ok_or("agent_memory")?;
+            if let Some(hash) = history
+                .guide
+                .as_deref()
+                .filter(|_| selected.get().is_none())
+            {
+                let card = guides
+                    .iter()
+                    .find(|c| c["version"] == hash)
+                    .ok_or("agent_memory")?;
                 selected.set(card.clone()).map_err(|_| "agent_memory")?;
             }
             // A completed read pins the tool; validate it against today's scoped catalog.
@@ -2092,12 +2110,23 @@ fn observe_inner(
         let mut completed = if history.values.is_empty() {
             vec![composer::Completed::new(&proposed, &value)]
         } else {
-            history.values.iter().map(|v| composer::Completed::new(&request, v)).collect()
+            history
+                .values
+                .iter()
+                .map(|v| composer::Completed::new(&request, v))
+                .collect()
         };
-        let mut read_index = if proposed.tool == "read" { completed.len() } else { 0 };
+        let mut read_index = if proposed.tool == "read" {
+            completed.len()
+        } else {
+            0
+        };
         let mut result = None;
         for index in completed.len() as u32..owner.max_steps {
-            if let Some(reads) = reads.as_ref().filter(|_| history.values.len() < completed.len()) {
+            if let Some(reads) = reads
+                .as_ref()
+                .filter(|_| history.values.len() < completed.len())
+            {
                 if index == 1 {
                     history.tool_version = composer::read_version()?;
                     history.guide = selected
@@ -2124,8 +2153,10 @@ fn observe_inner(
                         "revision":owner.revision,"outcomes":history.outcomes});
                     return writeln!(std::io::stdout(), "{pause}").map_err(|_| "agent_output");
                 }
-                history = reads.take(&mut store, Some(nonce))
-                    .map_err(|_| "agent_storage")?.ok_or("agent_steps")?;
+                history = reads
+                    .take(&mut store, Some(nonce))
+                    .map_err(|_| "agent_storage")?
+                    .ok_or("agent_steps")?;
             }
             reserve_decision(index)?;
             match model_decision(&completed, &history)? {
@@ -2158,7 +2189,9 @@ fn observe_inner(
                 MockResult::Claim { value } => {
                     if reads.is_some() {
                         SqliteStore::open(&owner.store)
-                            .and_then(|store| store.release_read_history(&owner.task, owner.revision))
+                            .and_then(|store| {
+                                store.release_read_history(&owner.task, owner.revision)
+                            })
                             .map_err(|_| "agent_storage")?;
                     }
                     claim_step = index + 1;

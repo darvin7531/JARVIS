@@ -38,8 +38,8 @@ pub(super) fn record(
             now.saturating_sub(elapsed).as_millis() as i64,
             elapsed.as_millis() as i64,
             ok,
-            usage.map(|u| u.0),
-            usage.map(|u| u.1),
+            usage.map(|u| u.0 as i64),
+            usage.map(|u| u.1 as i64),
             cost(c, usage),
         ],
     )
@@ -68,8 +68,10 @@ pub(super) fn summary(config: &Config, model: &Model) -> Result<Value, &'static 
         .query_row(SUMMARY, [run], |r| r.get(0))
         .map_err(|_| STORAGE)?;
     let groups: Value = serde_json::from_str(&text).map_err(|_| STORAGE)?;
-    Ok(json!({"model":model.name,"tier":model.tier,"run":run,"fingerprint":active["fingerprint"],
-        "groups":groups,"cache_tokens":null,"peak_ram_bytes":null,"peak_vram_bytes":null}))
+    Ok(
+        json!({"model":model.name,"tier":model.tier,"run":run,"fingerprint":active["fingerprint"],
+        "groups":groups,"cache_tokens":null,"peak_ram_bytes":null,"peak_vram_bytes":null}),
+    )
 }
 
 // A role participates once per revision. Include all inference for that revision in

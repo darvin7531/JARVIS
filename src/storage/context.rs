@@ -1,5 +1,7 @@
 //! Public, in-process read histories. No alternative admission path for queued claims.
-use super::{claim_authorized, effective_mock_binding, mock_resume_snapshot, SqliteStore, StorageError};
+use super::{
+    claim_authorized, effective_mock_binding, mock_resume_snapshot, SqliteStore, StorageError,
+};
 use crate::tool_policy::{DataClass, ToolRequest};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -115,7 +117,8 @@ impl Reads<'_> {
             data_class: DataClass::Public,
             arguments: json!({"text":""}),
         };
-        let canonical = serde_json::to_string(&request).map_err(|_| StorageError::OperationFailed)?;
+        let canonical =
+            serde_json::to_string(&request).map_err(|_| StorageError::OperationFailed)?;
         let mut stmt = db.prepare(
             "SELECT e.id,a.id,a.request FROM events e JOIN tool_approvals a ON a.id=
                json_extract(CASE WHEN json_valid(e.event) THEN e.event END,'$.approval_id')
@@ -161,7 +164,8 @@ impl Reads<'_> {
               (SELECT json_group_array(json_array(id,request,expires,consumed))
                FROM (SELECT * FROM tool_approvals WHERE task_id=?1 AND revision=?2 ORDER BY id)))
              FROM agent_runtime r WHERE r.task_id=?1 AND r.revision=?2",
-            params![self.task, self.revision], |r| r.get(0),
+            params![self.task, self.revision],
+            |r| r.get(0),
         )?;
         let mut hash = Sha256::new();
         hash.update(b"jarvis public read history v1\0");
@@ -177,14 +181,17 @@ impl Reads<'_> {
         history: &mut History,
         value: &str,
     ) -> ResultOf<[u8; 32]> {
-        let tx = store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if !self.current(&tx)? || value.len() > 16384 {
             return Err(StorageError::OperationFailed);
         }
         let count = history.values.len() + 1;
         // Never reconstruct a removed or replaced predecessor from the process cache.
         if count > 1 {
-            let previous = serde_json::to_string(history).map_err(|_| StorageError::OperationFailed)?;
+            let previous =
+                serde_json::to_string(history).map_err(|_| StorageError::OperationFailed)?;
             if !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM mock_observation_checkpoint WHERE task_id=?1
                  AND revision=?2 AND consumed=1 AND live_token=X'01' AND value=?3)",
@@ -217,8 +224,16 @@ impl Reads<'_> {
                value=excluded.value, live_token=?5, consumed=0, authorized=0,
                budget_used=NULL,budget_limit=NULL,budget_event=NULL
              WHERE consumed=1 AND live_token=X'01' AND ?6>1",
-            params![self.task, self.revision, &binding[..], raw, &proof[..], count as i64,
-                self.resource, value],
+            params![
+                self.task,
+                self.revision,
+                &binding[..],
+                raw,
+                &proof[..],
+                count as i64,
+                self.resource,
+                value
+            ],
         )?;
         if changed != 1 || !self.current(&tx)? {
             return Err(StorageError::OperationFailed);
@@ -237,19 +252,25 @@ impl Reads<'_> {
         if !self.current(db)? {
             return Ok(None);
         }
-        let raw: Option<String> = db.query_row(
-            "SELECT value FROM mock_observation_checkpoint WHERE task_id=?1 AND revision=?2
+        let raw: Option<String> = db
+            .query_row(
+                "SELECT value FROM mock_observation_checkpoint WHERE task_id=?1 AND revision=?2
              AND consumed=0 AND length(CAST(value AS BLOB))<=3145728",
-            params![self.task, self.revision], |r| r.get(0),
-        ).optional()?;
+                params![self.task, self.revision],
+                |r| r.get(0),
+            )
+            .optional()?;
         let Some(raw) = raw else { return Ok(None) };
         let binding = self.bound(db, self.binding, &raw)?;
         let Some(mut view) = mock_resume_snapshot(db, self.task, self.revision, &binding)? else {
             return Ok(None);
         };
-        let steps = view["steps"].as_u64().ok_or(StorageError::OperationFailed)? as usize;
+        let steps = view["steps"]
+            .as_u64()
+            .ok_or(StorageError::OperationFailed)? as usize;
         let ids = self.outcomes(db, steps)?;
-        let history: History = serde_json::from_str(&raw).map_err(|_| StorageError::OperationFailed)?;
+        let history: History =
+            serde_json::from_str(&raw).map_err(|_| StorageError::OperationFailed)?;
         if history.values.len() != steps || history.outcomes != ids {
             return Ok(None);
         }
@@ -269,11 +290,15 @@ impl Reads<'_> {
         expected: &Value,
         target: &[u8; 32],
     ) -> ResultOf<bool> {
-        let tx = store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         if self.snapshot(&tx)?.as_ref() != Some(expected) {
             return Ok(false);
         }
-        let raw = expected["value"].as_str().ok_or(StorageError::OperationFailed)?;
+        let raw = expected["value"]
+            .as_str()
+            .ok_or(StorageError::OperationFailed)?;
         let binding = self.bound(&tx, target, raw)?;
         let changed = tx.execute(
             "UPDATE mock_observation_checkpoint SET binding=?3, live_token = X'01', authorized=1,
@@ -300,9 +325,17 @@ impl Reads<'_> {
         Ok(true)
     }
 
-    pub fn take(&self, store: &mut SqliteStore, nonce: Option<[u8; 32]>) -> ResultOf<Option<History>> {
-        let tx = store.db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let Some(view) = self.snapshot(&tx)? else { return Ok(None) };
+    pub fn take(
+        &self,
+        store: &mut SqliteStore,
+        nonce: Option<[u8; 32]>,
+    ) -> ResultOf<Option<History>> {
+        let tx = store
+            .db
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let Some(view) = self.snapshot(&tx)? else {
+            return Ok(None);
+        };
         let proof = nonce.map(Self::proof);
         let changed = tx.execute(
             "UPDATE mock_observation_checkpoint SET consumed=1, authorized=0, live_token = X'01'
@@ -316,7 +349,9 @@ impl Reads<'_> {
         if changed != 1 || !self.current(&tx)? {
             return Ok(None);
         }
-        let raw = view["value"].as_str().ok_or(StorageError::OperationFailed)?;
+        let raw = view["value"]
+            .as_str()
+            .ok_or(StorageError::OperationFailed)?;
         let history = serde_json::from_str(raw).map_err(|_| StorageError::OperationFailed)?;
         tx.commit()?;
         Ok(Some(history))

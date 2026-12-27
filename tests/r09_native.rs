@@ -155,7 +155,10 @@ fn split_native_request_reaches_the_broker_then_accepts_a_json_claim() {
     let args = json!(read_request()).to_string();
     let (first, rest) = args.split_at(13);
     let mut name = call("");
-    name["function"].as_object_mut().unwrap().remove("arguments");
+    name["function"]
+        .as_object_mut()
+        .unwrap()
+        .remove("arguments");
     let start = frame(
         json!({"role":"assistant","content":null,"tool_calls":[name]}),
         None,
@@ -208,7 +211,10 @@ fn native_proposals_need_approval_for_the_exact_resource() {
     let args = json!(request).to_string();
     let proposal = frame(json!({"tool_calls":[call(&args)]}), Some("tool_calls"));
     let result = run("chat_tools", 2, vec![proposal + USAGE]);
-    assert!(result.output.stderr.ends_with(b"{\"error\":\"agent_tool\"}\n"));
+    assert!(result
+        .output
+        .stderr
+        .ends_with(b"{\"error\":\"agent_tool\"}\n"));
     assert_eq!((result.executions, result.settled), (0, 40));
 }
 
@@ -224,7 +230,7 @@ fn ambiguous_invalid_and_unadvertised_calls_never_reach_the_broker() {
         None,
     );
     let raw = json!({"kind":"tool","request":read_request()}).to_string();
-    let positional = json!([0,"id","function",["request_tool",args]]);
+    let positional = json!([0, "id", "function", ["request_tool", args]]);
     let duplicate = args.replace("\"text\":", "\"text\":\"x\",\"text\":");
     let wrong_class = args.replace("\"public\"", "{\"public\":null}");
     let mut invalid = vec![
@@ -252,7 +258,10 @@ fn ambiguous_invalid_and_unadvertised_calls_never_reach_the_broker() {
         ("/function/arguments", json!("{}")),
         ("/function/arguments", json!(duplicate)),
         ("/function/arguments", json!(wrong_class)),
-        ("/function/arguments", json!(args.replace("read", "unknown"))),
+        (
+            "/function/arguments",
+            json!(args.replace("read", "unknown")),
+        ),
     ] {
         let mut bad = valid.clone();
         *bad.pointer_mut(field).unwrap() = value;

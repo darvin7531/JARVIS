@@ -120,7 +120,9 @@ struct Model {
 }
 impl Model {
     fn permits(&self, role: Role) -> bool {
-        self.roles.as_ref().is_none_or(|roles| roles.contains(&role))
+        self.roles
+            .as_ref()
+            .is_none_or(|roles| roles.contains(&role))
     }
 
     fn supported(&self) -> bool {
@@ -566,7 +568,8 @@ fn configured_inference(
     let benchmark = probe.is_some();
     let required = Capability::Text;
     let short;
-    let limits = if task.is_none() && matches!(reply, Some(Reply::Choice(_) | Reply::Reflection(_))) {
+    let limits = if task.is_none() && matches!(reply, Some(Reply::Choice(_) | Reply::Reflection(_)))
+    {
         short = config.limits.for_choice();
         &short
     } else {

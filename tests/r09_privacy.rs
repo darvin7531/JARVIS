@@ -118,16 +118,23 @@ fn delegated(mode: &'static str) {
         "observations":[{"host":"sensitive.internal","evidence":"ref-7","port":5432,
         "error":"refused","class":"internal","authorization":"CANARY_NOT_FOR_MODELS"}]});
     let op = if mode == "stage" {
-        for (command,args) in [("init",vec![]),("alias",vec!["alpha","lab"])] {
-            let out=Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["memory",command]).arg(&root).args(args).output().unwrap();
+        for (command, args) in [("init", vec![]), ("alias", vec!["alpha", "lab"])] {
+            let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["memory", command])
+                .arg(&root)
+                .args(args)
+                .output()
+                .unwrap();
             assert!(out.status.success());
         }
         body.as_object_mut().unwrap().remove("observations");
-        body["formula"]=json!({"operation":"remove-bias","amount":13});
+        body["formula"] = json!({"operation":"remove-bias","amount":13});
         fs::write(root.join("formula-owner.json"),json!({"host":"alpha","name":"offset","version":1,"base":null,"operation":"remove-bias","amount":13,"checks":[[0,-13],[20,7]]}).to_string()).unwrap();
         "stage"
     } else {
-        if mode=="audit" { body["audit"]=json!("check_route"); }
+        if mode == "audit" {
+            body["audit"] = json!("check_route");
+        }
         "send"
     };
     fs::write(&input, body.to_string()).unwrap();
@@ -149,7 +156,11 @@ fn delegated(mode: &'static str) {
     permit["max_microusd"] = json!(12288);
     fs::write(&grant, permit.to_string()).unwrap();
     let mut substituted = body.clone();
-    if mode=="stage" {substituted["formula"]["amount"]=json!(14);} else {substituted["observations"][0]["port"] = json!(80);}
+    if mode == "stage" {
+        substituted["formula"]["amount"] = json!(14);
+    } else {
+        substituted["observations"][0]["port"] = json!(80);
+    }
     fs::write(&input, substituted.to_string()).unwrap();
     assert!(!run(op).status.success());
     fs::write(&input, body.to_string()).unwrap();
@@ -191,8 +202,12 @@ fn delegated(mode: &'static str) {
             ] {
                 assert!(!text.contains(private));
             }
-            if mode=="stage" {
-                assert!(text.contains("remove-bias") && !text.contains("checks") && !text.contains("alpha"));
+            if mode == "stage" {
+                assert!(
+                    text.contains("remove-bias")
+                        && !text.contains("checks")
+                        && !text.contains("alpha")
+                );
             } else {
                 assert!(text.contains("5432") && text.contains("refused"));
             }
@@ -201,8 +216,12 @@ fn delegated(mode: &'static str) {
             } else {
                 let content = match mode {
                     "stage" => json!({"code":"x 13 sub"}),
-                    "audit" => json!({"request":preview["request"],"host":preview["observations"][0]["host"],"verdict":"rework"}),
-                    _ => json!({"request":preview["request"],"host":preview["observations"][0]["host"],"action":"check_listener"}),
+                    "audit" => {
+                        json!({"request":preview["request"],"host":preview["observations"][0]["host"],"verdict":"rework"})
+                    }
+                    _ => {
+                        json!({"request":preview["request"],"host":preview["observations"][0]["host"],"action":"check_listener"})
+                    }
                 };
                 json!({"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content.to_string()}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}})
             };

@@ -61,7 +61,10 @@ pub(super) fn calibration(model: &Model) -> Result<&Calibration, &'static str> {
         return Err("capability_unavailable");
     }
     if roles.is_empty()
-        || roles.iter().enumerate().any(|(i, r)| roles[..i].contains(r))
+        || roles
+            .iter()
+            .enumerate()
+            .any(|(i, r)| roles[..i].contains(r))
         || model.context.is_none()
         || !model.trusted_local
         || (model.provider == Protocol::ChatTools) != (c.mode == Mode::NativeTools)
@@ -123,8 +126,14 @@ pub(super) fn fingerprint(config: &Config, model: &Model, comparison: bool) -> S
             spec["provider"] = json!(Protocol::ChatCompletions);
         }
     }
-    let settings = json!([SUITE, spec, config.limits, config.budget, config.default_language,
-        jarvis::tool_policy::tool_catalog()]);
+    let settings = json!([
+        SUITE,
+        spec,
+        config.limits,
+        config.budget,
+        config.default_language,
+        jarvis::tool_policy::tool_catalog()
+    ]);
     format!("{:x}", Sha256::digest(settings.to_string()))
 }
 
@@ -156,7 +165,9 @@ pub(super) fn admit(config: &Config, model: &Model, role: Role) -> Result<u32, &
     let evidence = active(config, model)?;
     if evidence["full"] != true
         || !evidence["aborted"].is_null()
-        || !evidence["regressions"].as_array().is_some_and(Vec::is_empty)
+        || !evidence["regressions"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
         || !evidence["verified_roles"]
             .as_array()
             .is_some_and(|roles| roles.contains(&json!(role)))
@@ -188,7 +199,13 @@ impl Harness {
         let mut tools = Vec::new();
         let decision = matches!(
             reply,
-            Some(Reply::Decision | Reply::Observation { final_step: false, .. })
+            Some(
+                Reply::Decision
+                    | Reply::Observation {
+                        final_step: false,
+                        ..
+                    }
+            )
         );
         if let Some(c) = &model.calibration {
             if c.prompt == Prompt::Compact {
@@ -267,13 +284,20 @@ impl Harness {
             let raw = line.strip_prefix("ACTION ").ok_or(BAD)?;
             let (tool, action, resource, class, text): (String, String, String, DataClass, String) =
                 serde_json::from_str(raw).map_err(|_| BAD)?;
-            let selected = self.tools.iter().find(|(t, a)| *t == tool && *a == action).ok_or(BAD)?;
+            let selected = self
+                .tools
+                .iter()
+                .find(|(t, a)| *t == tool && *a == action)
+                .ok_or(BAD)?;
             (selected, resource, class, text)
         };
         let arguments = json!({"text":text});
         validate_tool(tool, &arguments).map_err(|_| BAD)?;
-        Ok(json!({"kind":"tool","request":{"tool":tool,"action":action,"resource":resource,
-            "data_class":class,"arguments":arguments}}).to_string())
+        Ok(
+            json!({"kind":"tool","request":{"tool":tool,"action":action,"resource":resource,
+            "data_class":class,"arguments":arguments}})
+            .to_string(),
+        )
     }
 }
 
@@ -325,7 +349,8 @@ mod tests {
             "name":"local","port":1,"tier":"t1","capabilities":["text"],
             "allowed_data":["public"],"calibration":{"revision":"v1","template":"test",
                 "quantization":"q4","backend":"fixture","mode":"text_actions"}
-        })).unwrap();
+        }))
+        .unwrap();
         let harness = Harness::new(&model, Some(&Reply::Decision), prompt, None).unwrap();
         let action = r#"ACTION ["read","read","mock/item","public",""]"#;
         let result: Value = serde_json::from_str(&harness.normalize(action).unwrap()).unwrap();
@@ -343,7 +368,9 @@ mod tests {
         let harness = Harness::new(&model, Some(&Reply::Decision), prompt, None).unwrap();
         assert!(harness.normalize(r#"[0,"mock/item","public",""]"#).is_ok());
         assert!(harness.normalize(r#"[1,"mock/item","public",""]"#).is_err());
-        assert!(harness.normalize(r#"[0,"mock/item","public","",42]"#).is_err());
+        assert!(harness
+            .normalize(r#"[0,"mock/item","public","",42]"#)
+            .is_err());
     }
 
     #[test]
@@ -352,7 +379,8 @@ mod tests {
             "name":"local","tier":"t1","port":1,"capabilities":["text"],
             "allowed_data":["internal"],"trusted_local":true,"trusted_no_truncation":true,
             "roles":["privacy"]
-        }]})).unwrap();
+        }]}))
+        .unwrap();
         assert!(config.privacy_review());
         config.default_language = Some("en".into());
         assert!(!config.privacy_review());

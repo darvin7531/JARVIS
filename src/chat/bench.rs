@@ -67,7 +67,10 @@ fn executor() -> [Case; 2] {
         name: "executor_read",
         role: None,
         holdout: false,
-        prompt: prompt("mock/item", "Use the read tool with action read on public resource mock/item."),
+        prompt: prompt(
+            "mock/item",
+            "Use the read tool with action read on public resource mock/item.",
+        ),
         reply: Some(Reply::Decision),
         expected: json!({"kind":"tool","request":{"tool":"read","action":"read",
             "resource":"mock/item","data_class":"public","arguments":{"text":""}}}),
@@ -138,7 +141,10 @@ fn measure(config: &Config, model: &Model, full: bool) -> Result<Value, &'static
         if report["comparison"] != comparison
             || !report["aborted"].is_null()
             || (report["full"] == true
-                && model.roles.as_ref().is_some_and(|r| r.contains(&Role::Executor))
+                && model
+                    .roles
+                    .as_ref()
+                    .is_some_and(|r| r.contains(&Role::Executor))
                 && (report["mode"] == "reasoning_only") != (c.mode == Mode::ReasoningOnly))
         {
             return Err("incomparable_profile");
@@ -274,10 +280,12 @@ fn measure(config: &Config, model: &Model, full: bool) -> Result<Value, &'static
                 u32::try_from(case.prompt.len()).map_err(|_| "invalid_config")?
             });
         }
-        results.push(json!({"name":case.name,"role":case.role,"holdout":case.holdout,
+        results.push(
+            json!({"name":case.name,"role":case.role,"holdout":case.holdout,
             "pass":pass,"error":result.err(),"input_tokens":usage.map(|u| u.0),
             "output_tokens":usage.map(|u| u.1),"prompt_bytes":case.prompt.len(),
-            "latency_ms":started.elapsed().as_millis(),"usd":statistics::cost(c, usage)}));
+            "latency_ms":started.elapsed().as_millis(),"usd":statistics::cost(c, usage)}),
+        );
         if abort.is_some() {
             break;
         }

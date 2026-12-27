@@ -89,31 +89,37 @@ struct Row {
 #[serde(deny_unknown_fields)]
 struct Envelope {
     request: String,
-    #[serde(skip_serializing_if="Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     formula: Option<Formula>,
-    #[serde(skip_serializing_if="Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     audit: Option<Action>,
     observations: Vec<Row>,
 }
 
-#[derive(Serialize,Deserialize,PartialEq,Clone,Copy)]
+#[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 struct Formula {
     operation: Operation,
     amount: u32,
 }
 
-#[derive(Serialize,Deserialize,PartialEq,Clone,Copy)]
-#[serde(rename_all="kebab-case")]
-enum Operation { RemoveBias, AddOffset, Scale }
+#[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
+#[serde(rename_all = "kebab-case")]
+enum Operation {
+    RemoveBias,
+    AddOffset,
+    Scale,
+}
 
 impl Request {
     fn admissible(&self) -> bool {
-        self.request.is_none() && self.host.is_none() && self.action.is_none() &&
-        match self.formula {
-            Some(_) => self.observations.is_empty() && self.audit.is_none(),
-            None => (1..=16).contains(&self.observations.len()),
-        }
+        self.request.is_none()
+            && self.host.is_none()
+            && self.action.is_none()
+            && match self.formula {
+                Some(_) => self.observations.is_empty() && self.audit.is_none(),
+                None => (1..=16).contains(&self.observations.len()),
+            }
     }
 }
 
@@ -245,15 +251,28 @@ fn project(db: &mut Connection, r: &Request) -> Result<Envelope> {
             error: obs.error,
         });
     }
-    let envelope = Envelope { request, observations,formula:r.formula,audit:r.audit };
-    tx.execute("INSERT INTO projection VALUES(?1,?2,?3)", params![envelope.request,scope,binding(r, &envelope)?]).map_err(|_| BLOCK)?;
+    let envelope = Envelope {
+        request,
+        observations,
+        formula: r.formula,
+        audit: r.audit,
+    };
+    tx.execute(
+        "INSERT INTO projection VALUES(?1,?2,?3)",
+        params![envelope.request, scope, binding(r, &envelope)?],
+    )
+    .map_err(|_| BLOCK)?;
     tx.commit().map_err(|_| BLOCK)?;
     Ok(envelope)
 }
 
 fn binding(r: &Request, envelope: &Envelope) -> Result<Vec<u8>> {
-    let evidence: Vec<_> = r.observations.iter().map(|o| (&o.evidence,o.class)).collect();
-    let data = serde_json::to_vec(&(envelope,evidence)).map_err(|_| BLOCK)?;
+    let evidence: Vec<_> = r
+        .observations
+        .iter()
+        .map(|o| (&o.evidence, o.class))
+        .collect();
+    let data = serde_json::to_vec(&(envelope, evidence)).map_err(|_| BLOCK)?;
     Ok(Sha256::digest(data).to_vec())
 }
 
@@ -300,7 +319,8 @@ fn revoke(db: &mut Connection, r: &Request) -> Result<Value> {
     {
         return Err(BLOCK);
     }
-    tx.execute("DELETE FROM projection WHERE scope=?1", [&scope]).map_err(|_| BLOCK)?;
+    tx.execute("DELETE FROM projection WHERE scope=?1", [&scope])
+        .map_err(|_| BLOCK)?;
     tx.execute("DELETE FROM mapping WHERE scope=?1", [&scope])
         .map_err(|_| BLOCK)?;
     tx.commit().map_err(|_| BLOCK)?;

@@ -81,7 +81,9 @@ fn serve(listener: TcpListener, responses: Vec<&'static str>) -> thread::JoinHan
                 thread::sleep(Duration::from_millis(5));
             };
             socket.set_nonblocking(false).unwrap();
-            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut header = Vec::new();
             while !header.ends_with(b"\r\n\r\n") {
                 let mut byte = [0];
@@ -104,7 +106,11 @@ fn serve(listener: TcpListener, responses: Vec<&'static str>) -> thread::JoinHan
             requests.push(serde_json::from_slice(&body).unwrap());
             let data = json!({"response":response,"done":true,"done_reason":"stop",
                 "prompt_eval_count":42,"eval_count":3});
-            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{data}\n").unwrap();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{data}\n"
+            )
+            .unwrap();
         }
         requests
     })
@@ -159,7 +165,10 @@ fn explicit_calibration_pins_evidence_and_never_uses_declared_tools_as_proof() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut f = Fixture::new("bench", listener.local_addr().unwrap().port());
     f.config["models"][0]["capabilities"] = json!(["text", "tools"]);
-    let server = serve(listener, vec!["OK", "OK", "RED", "BLUE", "AMBER", "GREEN", "reply"]);
+    let server = serve(
+        listener,
+        vec!["OK", "OK", "RED", "BLUE", "AMBER", "GREEN", "reply"],
+    );
     let smoke = f.bench("smoke");
     assert_eq!(smoke["verified_roles"], json!([]));
     f.config["models"][0]["calibration"]["run"] = smoke["run"].clone();
@@ -192,13 +201,19 @@ fn explicit_calibration_pins_evidence_and_never_uses_declared_tools_as_proof() {
         f.config = saved;
     }
     f.config["limits"]["max_tokens"] = json!(64);
-    assert_eq!(f.run("chat", &["hello"]).stderr, b"{\"error\":\"profile_stale\"}\n");
+    assert_eq!(
+        f.run("chat", &["hello"]).stderr,
+        b"{\"error\":\"profile_stale\"}\n"
+    );
     let mut fallback = f.config["models"][0].clone();
     fallback.as_object_mut().unwrap().remove("calibration");
     fallback["name"] = json!("untrusted");
     fallback["trusted_local"] = json!(false);
     f.config["models"].as_array_mut().unwrap().push(fallback);
-    assert_eq!(f.run("chat", &["hello"]).stderr, b"{\"error\":\"profile_stale\"}\n");
+    assert_eq!(
+        f.run("chat", &["hello"]).stderr,
+        b"{\"error\":\"profile_stale\"}\n"
+    );
     assert_eq!(f.charges(), (7, 315));
 }
 
@@ -206,7 +221,22 @@ fn explicit_calibration_pins_evidence_and_never_uses_declared_tools_as_proof() {
 fn failed_holdout_blocks_candidate_and_previous_run_still_works() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut f = Fixture::new("compare", listener.local_addr().unwrap().port());
-    let server = serve(listener, vec!["OK", "RED", "BLUE", "AMBER", "GREEN", "OK", "RED", "BLUE", "AMBER", "secret-output", "reply"]);
+    let server = serve(
+        listener,
+        vec![
+            "OK",
+            "RED",
+            "BLUE",
+            "AMBER",
+            "GREEN",
+            "OK",
+            "RED",
+            "BLUE",
+            "AMBER",
+            "secret-output",
+            "reply",
+        ],
+    );
     let baseline = f.bench("full");
     f.config["models"][0]["calibration"]["run"] = baseline["run"].clone();
     let saved = f.config.clone();
@@ -232,8 +262,14 @@ fn a_failed_long_probe_caps_admission_and_reasoning_never_calibrates_tools() {
     let result = f.bench("full");
     assert_eq!(result["verified_roles"], json!(["conversation"]));
     f.config["models"][0]["calibration"]["run"] = result["run"].clone();
-    assert_eq!(f.run("chat", &[&"z".repeat(2000)]).stderr, b"{\"error\":\"budget_exceeded\"}\n");
-    assert_eq!(f.run("chat", &["--role", "executor", "x"]).stderr, b"{\"error\":\"role_unverified\"}\n");
+    assert_eq!(
+        f.run("chat", &[&"z".repeat(2000)]).stderr,
+        b"{\"error\":\"budget_exceeded\"}\n"
+    );
+    assert_eq!(
+        f.run("chat", &["--role", "executor", "x"]).stderr,
+        b"{\"error\":\"role_unverified\"}\n"
+    );
     assert_eq!(server.join().unwrap().len(), 5);
     assert_eq!(f.charges(), (5, 225));
 }
@@ -259,7 +295,10 @@ fn calibrated_internal_choices_use_the_short_wire_limit() {
             r#"{"kind":"claim","value":"unknown"}"#,
         ],
     );
-    assert_eq!(f.bench("full")["verified_roles"], f.config["models"][0]["roles"]);
+    assert_eq!(
+        f.bench("full")["verified_roles"],
+        f.config["models"][0]["roles"]
+    );
     let requests = server.join().unwrap();
     for request in &requests[3..] {
         assert_eq!(request["options"]["num_predict"], 48);
@@ -274,18 +313,30 @@ fn calibration_respects_local_trust_and_workspace_budget() {
     let mut f = Fixture::new("denied", listener.local_addr().unwrap().port());
     f.config["models"][0]["trusted_local"] = json!(false);
     let args = ["--model", "jarvis-smoke", "smoke"];
-    assert_eq!(f.run("bench", &args).stderr, b"{\"error\":\"data_not_allowed\"}\n");
+    assert_eq!(
+        f.run("bench", &args).stderr,
+        b"{\"error\":\"data_not_allowed\"}\n"
+    );
     f.config["models"][0]["trusted_local"] = json!(true);
     f.config["models"][0]["allowed_data"] = json!(["sensitive"]);
-    assert_eq!(f.run("bench", &args).stderr, b"{\"error\":\"data_not_allowed\"}\n");
+    assert_eq!(
+        f.run("bench", &args).stderr,
+        b"{\"error\":\"data_not_allowed\"}\n"
+    );
     f.config["models"][0]["allowed_data"] = json!(["public"]);
     f.config["models"][0]["provider"] = json!("chat_tools");
     f.config["models"][0]["calibration"]["mode"] = json!("native_tools");
     f.config["models"][0]["roles"] = json!(["executor"]);
-    assert_eq!(f.run("bench", &args).stderr, b"{\"error\":\"capability_unavailable\"}\n");
+    assert_eq!(
+        f.run("bench", &args).stderr,
+        b"{\"error\":\"capability_unavailable\"}\n"
+    );
     f.config["models"][0]["capabilities"] = json!(["text", "tools"]);
     f.config["budget"]["limit_tokens"] = json!(50);
-    assert_eq!(f.run("bench", &args).stderr, b"{\"error\":\"budget_exceeded\"}\n");
+    assert_eq!(
+        f.run("bench", &args).stderr,
+        b"{\"error\":\"budget_exceeded\"}\n"
+    );
     assert!(listener.accept().is_err());
     assert_eq!(f.charges(), (0, 0));
 }
@@ -319,7 +370,17 @@ fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification()
     assert_eq!(report["verified_roles"], json!(["executor"]));
     f.config["models"][0]["calibration"]["run"] = report["run"].clone();
     let mut store = SqliteStore::open(&f.root).unwrap();
-    store.create_task(&Task { id: "task".into(), title: "test".into(), version: 1 }, "created", &[]).unwrap();
+    store
+        .create_task(
+            &Task {
+                id: "task".into(),
+                title: "test".into(),
+                version: 1,
+            },
+            "created",
+            &[],
+        )
+        .unwrap();
     store.initialize_tool_budget(2).unwrap();
     let expiry = SystemTime::now() + Duration::from_secs(300);
     let read = ToolRequest {
@@ -330,11 +391,17 @@ fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification()
         arguments: json!({"text":""}),
     };
     for id in ["first", "verify"] {
-        store.issue_tool_approval(id, "task", 1, &read, expiry).unwrap();
+        store
+            .issue_tool_approval(id, "task", 1, &read, expiry)
+            .unwrap();
     }
     drop(store);
     let db = rusqlite::Connection::open(f.root.join("jarvis.sqlite3")).unwrap();
-    db.execute("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')", []).unwrap();
+    db.execute(
+        "INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/item','ready','public')",
+        [],
+    )
+    .unwrap();
     let owner = json!({"store":f.root,"task":"task","revision":1,"approval":"first",
         "read_approval":"verify","resource":"mock/item","data_class":"public",
         "permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),
@@ -370,8 +437,11 @@ fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification()
 fn pinned_model_role_bench() {
     let mut f = Fixture::new("pinned", 11434);
     f.config["models"][0]["roles"] = json!(["conversation", "executor", "reviewer", "privacy"]);
-    f.config["models"][0]["calibration"]["revision"] = json!("22bc6b92eb0160c4629782fca05a9032c59d306ab2058b7dacc8a4644fbafa02");
-    f.config["models"][0]["calibration"]["backend"] = json!("ollama/ollama@sha256:2c9595c555fd70a28363489ac03bd5bf9e7c5bdf2890373c3a830ffd7252ce6d");
+    f.config["models"][0]["calibration"]["revision"] =
+        json!("22bc6b92eb0160c4629782fca05a9032c59d306ab2058b7dacc8a4644fbafa02");
+    f.config["models"][0]["calibration"]["backend"] = json!(
+        "ollama/ollama@sha256:2c9595c555fd70a28363489ac03bd5bf9e7c5bdf2890373c3a830ffd7252ce6d"
+    );
     f.config["models"][0]["calibration"]["quantization"] = json!("q4_K_M");
     f.config["limits"]["timeout_seconds"] = json!(120);
     f.config["models"][0]["calibration"]["template"] = json!("jarvis-smoke-seed42-temp0");
@@ -385,7 +455,12 @@ fn pinned_model_role_bench() {
     assert!(cases.iter().any(|c| c["name"] == "privacy_leak"));
     let recall: Vec<_> = cases
         .iter()
-        .filter(|case| matches!(case["name"].as_str(), Some("context_short" | "context_long")))
+        .filter(|case| {
+            matches!(
+                case["name"].as_str(),
+                Some("context_short" | "context_long")
+            )
+        })
         .collect();
     assert_eq!(recall.len(), 2);
     assert!(recall[1]["input_tokens"].as_u64() > recall[0]["input_tokens"].as_u64());

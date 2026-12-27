@@ -46,11 +46,21 @@ impl Fixture {
         let expires = SystemTime::now() + Duration::from_secs(300);
         store.initialize_tool_budget(8).unwrap();
         let ids = (1..=7).map(|i| format!("permit-{i}")).collect::<Vec<_>>();
-        for id in ids.iter().map(String::as_str).chain(["verify-only", "spare"]) {
-            store.issue_tool_approval(id, "main", 1, &request, expires).unwrap();
+        for id in ids
+            .iter()
+            .map(String::as_str)
+            .chain(["verify-only", "spare"])
+        {
+            store
+                .issue_tool_approval(id, "main", 1, &request, expires)
+                .unwrap();
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
-        db.execute("INSERT INTO mock_state VALUES ('mock/item','ready','public')", []).unwrap();
+        db.execute(
+            "INSERT INTO mock_state VALUES ('mock/item','ready','public')",
+            [],
+        )
+        .unwrap();
         let owner = json!({
             "store":root,"task":"main","revision":1,"mode":"model_observe","max_steps":8,
             "resource":"mock/item","context":"Track FLAG42; read only.","data_class":"public",
@@ -67,7 +77,14 @@ impl Fixture {
         });
         fs::write(root.join("old"), config.to_string()).unwrap();
         fs::write(root.join("owner"), owner.to_string()).unwrap();
-        Self { root, db, listener, owner, config, request }
+        Self {
+            root,
+            db,
+            listener,
+            owner,
+            config,
+            request,
+        }
     }
 
     fn run(&self, args: &[&str], input: &[u8]) -> Output {
@@ -105,20 +122,28 @@ impl Fixture {
                     assert!(Instant::now() < until, "missing call {}", requests.len());
                     std::thread::sleep(Duration::from_millis(5));
                 };
-                stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let mut reader = BufReader::new(&stream);
                 let mut headers = String::new();
                 while !headers.ends_with("\r\n\r\n") {
                     assert_ne!(reader.read_line(&mut headers).unwrap(), 0);
                 }
-                let length: usize = headers.to_ascii_lowercase().lines()
-                    .find_map(|s| s.strip_prefix("content-length:")?.trim().parse().ok()).unwrap();
+                let length: usize = headers
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length:")?.trim().parse().ok())
+                    .unwrap();
                 let mut data = vec![0; length];
                 reader.read_exact(&mut data).unwrap();
                 let body: Value = serde_json::from_slice(&data).unwrap();
                 let prompt: Value = serde_json::from_str(body["prompt"].as_str().unwrap()).unwrap();
                 assert!(!prompt.to_string().contains("private-"));
-                if let Some(ids) = prompt["context"]["outcomes"].as_array().filter(|v| !v.is_empty()) {
+                if let Some(ids) = prompt["context"]["outcomes"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                {
                     let db = rusqlite::Connection::open(&path).unwrap();
                     let raw: String = db.query_row(
                         "SELECT value FROM mock_observation_checkpoint WHERE consumed=1 AND authorized=0",
@@ -126,23 +151,33 @@ impl Fixture {
                     ).unwrap();
                     let history: Value = serde_json::from_str(&raw).unwrap();
                     assert_eq!(history["outcomes"], json!(ids));
-                    assert!(history["values"][0].as_str().unwrap().ends_with("FLAG42 first"));
+                    assert!(history["values"][0]
+                        .as_str()
+                        .unwrap()
+                        .ends_with("FLAG42 first"));
                 }
                 requests.push(body);
                 if decision["kind"] == "tool" && decision["request"]["tool"] == "read" {
                     let db = rusqlite::Connection::open(&path).unwrap();
-                    let step: i64 = db.query_row("SELECT steps FROM agent_runtime", [], |r| r.get(0)).unwrap();
+                    let step: i64 = db
+                        .query_row("SELECT steps FROM agent_runtime", [], |r| r.get(0))
+                        .unwrap();
                     let value = match step {
                         1 => format!("{}FLAG42 first", "\"".repeat(2500)),
                         7 => "ready".into(),
                         _ => format!("observation-{step}-{}", "y".repeat(2020)),
                     };
-                    db.execute("UPDATE mock_state SET value=?1", [value]).unwrap();
+                    db.execute("UPDATE mock_state SET value=?1", [value])
+                        .unwrap();
                     after_read(&db, step);
                 }
                 let data = json!({"response":decision.to_string(),"done":true,"done_reason":"stop",
                     "prompt_eval_count":20,"eval_count":10});
-                write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{data}\n").unwrap();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{data}\n"
+                )
+                .unwrap();
             }
             requests
         })
@@ -164,13 +199,23 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
     let f = Fixture::new("switch");
     let run = |config| f.run(&["agent", "--owner", "owner", "--config", config], b"");
     let switch = |input: &[u8]| {
-        f.run(&["side", "switch", "--owner", "owner", "--config", "old", "--to", "new"], input)
+        f.run(
+            &[
+                "side", "switch", "--owner", "owner", "--config", "old", "--to", "new",
+            ],
+            input,
+        )
     };
     let read = json!({"kind":"tool","request":f.request});
     let choice = json!({"kind":"claim","value":"read"});
     fs::write(f.root.join("question"), "previous-side-input").unwrap();
     let question = f.serve(vec![json!({"kind":"claim","value":"previous-side-reply"})]);
-    let output = f.run(&["side", "ask", "--owner", "owner", "--config", "old", "--input", "question"], b"");
+    let output = f.run(
+        &[
+            "side", "ask", "--owner", "owner", "--config", "old", "--input", "question",
+        ],
+        b"",
+    );
     assert!(output.status.success(), "{output:?}");
     question.join().unwrap();
     let mut replies = vec![choice.clone(), choice];
@@ -187,11 +232,30 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
     let status = f.run(&["side", "status", "--owner", "owner"], b"");
     assert!(status.status.success(), "{status:?}");
     let progress: Value = serde_json::from_slice(&status.stdout).unwrap();
-    assert_eq!(progress, json!({"revision":1,"steps":5,"terminal":false,"pending":true}));
-    let retrieve = |id: &str, offset: &str| f.run(&[
-        "side", "original", "--owner", "owner", "--config", "old", "--outcome", id, "--offset", offset,
-    ], b"");
-    let first = f.scalar("SELECT min(id) FROM events WHERE event LIKE '%tool_execution_outcome%'").to_string();
+    assert_eq!(
+        progress,
+        json!({"revision":1,"steps":5,"terminal":false,"pending":true})
+    );
+    let retrieve = |id: &str, offset: &str| {
+        f.run(
+            &[
+                "side",
+                "original",
+                "--owner",
+                "owner",
+                "--config",
+                "old",
+                "--outcome",
+                id,
+                "--offset",
+                offset,
+            ],
+            b"",
+        )
+    };
+    let first = f
+        .scalar("SELECT min(id) FROM events WHERE event LIKE '%tool_execution_outcome%'")
+        .to_string();
     assert!(!retrieve("1", "0").status.success());
     assert!(!retrieve(&first, "3000").status.success());
     let page = retrieve(&first, "2500");
@@ -205,7 +269,12 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
     assert_eq!(head["next_offset_bytes"], 256);
     assert_eq!(head["text"], "\"".repeat(256));
     fs::write(f.root.join("question"), "side-canary").unwrap();
-    let blocked = f.run(&["side", "ask", "--owner", "owner", "--config", "old", "--input", "question"], b"");
+    let blocked = f.run(
+        &[
+            "side", "ask", "--owner", "owner", "--config", "old", "--input", "question",
+        ],
+        b"",
+    );
     assert!(String::from_utf8_lossy(&blocked.stderr).contains("foreground_pending"));
     let mut next = f.config.clone();
     next["models"][0]["name"] = json!("local-b");
@@ -232,20 +301,34 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
     save(&bad);
     assert!(!switch(b"approve\n").status.success());
     save(&next);
-    let original: String = f.db.query_row("SELECT value FROM mock_observation_checkpoint", [], |r| r.get(0)).unwrap();
-    f.db.execute("UPDATE mock_observation_checkpoint SET value='{}'", []).unwrap();
+    let original: String =
+        f.db.query_row("SELECT value FROM mock_observation_checkpoint", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    f.db.execute("UPDATE mock_observation_checkpoint SET value='{}'", [])
+        .unwrap();
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("UPDATE mock_observation_checkpoint SET value=?1", [original]).unwrap();
-    f.db.execute("UPDATE evidence SET reference='changed'", []).unwrap();
+    f.db.execute(
+        "UPDATE mock_observation_checkpoint SET value=?1",
+        [original],
+    )
+    .unwrap();
+    f.db.execute("UPDATE evidence SET reference='changed'", [])
+        .unwrap();
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("UPDATE evidence SET reference='private-evidence'", []).unwrap();
-    f.db.execute("UPDATE agent_runtime SET max_steps=9", []).unwrap();
+    f.db.execute("UPDATE evidence SET reference='private-evidence'", [])
+        .unwrap();
+    f.db.execute("UPDATE agent_runtime SET max_steps=9", [])
+        .unwrap();
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("UPDATE agent_runtime SET max_steps=8", []).unwrap();
+    f.db.execute("UPDATE agent_runtime SET max_steps=8", [])
+        .unwrap();
     f.db.execute_batch("INSERT INTO tasks VALUES ('other',1,'conflict');
         INSERT INTO task_queue(task_id,state,resource,revision) VALUES ('other','queued','mock/item',1);").unwrap();
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("DELETE FROM task_queue WHERE task_id='other'", []).unwrap();
+    f.db.execute("DELETE FROM task_queue WHERE task_id='other'", [])
+        .unwrap();
     f.db.execute("UPDATE events SET event=replace(event,'succeeded','failed') WHERE event LIKE '%tool_execution_outcome%'", []).unwrap();
     assert!(!switch(b"approve\n").status.success());
     f.db.execute("UPDATE events SET event=replace(event,'failed','succeeded') WHERE event LIKE '%tool_execution_outcome%'", []).unwrap();
@@ -256,38 +339,78 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
     fs::write(f.root.join("owner"), changed.to_string()).unwrap();
     assert!(!switch(b"approve\n").status.success());
     fs::write(f.root.join("owner"), f.owner.to_string()).unwrap();
-    f.db.execute("INSERT INTO tool_executions VALUES ('spare',1)", []).unwrap();
+    f.db.execute("INSERT INTO tool_executions VALUES ('spare',1)", [])
+        .unwrap();
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("DELETE FROM tool_executions WHERE approval_id='spare'", []).unwrap();
-    f.db.execute("UPDATE tool_approvals SET consumed=1 WHERE id='verify-only'", []).unwrap();
+    f.db.execute("DELETE FROM tool_executions WHERE approval_id='spare'", [])
+        .unwrap();
+    f.db.execute(
+        "UPDATE tool_approvals SET consumed=1 WHERE id='verify-only'",
+        [],
+    )
+    .unwrap();
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("UPDATE tool_approvals SET consumed=0 WHERE id='verify-only'", []).unwrap();
-    f.db.execute("UPDATE mock_state SET data_class='sensitive'", []).unwrap();
+    f.db.execute(
+        "UPDATE tool_approvals SET consumed=0 WHERE id='verify-only'",
+        [],
+    )
+    .unwrap();
+    f.db.execute("UPDATE mock_state SET data_class='sensitive'", [])
+        .unwrap();
     assert!(!retrieve(&first, "0").status.success());
     assert!(!switch(b"approve\n").status.success());
-    f.db.execute("UPDATE mock_state SET data_class='public'", []).unwrap();
-    assert_eq!(f.scalar("SELECT authorized FROM mock_observation_checkpoint"), 0);
+    f.db.execute("UPDATE mock_state SET data_class='public'", [])
+        .unwrap();
+    assert_eq!(
+        f.scalar("SELECT authorized FROM mock_observation_checkpoint"),
+        0
+    );
     let approved = switch(b"approve\n");
     assert!(approved.status.success(), "{approved:?}");
     let details = String::from_utf8_lossy(&approved.stdout);
     assert!(details.contains("local-a") && details.contains("local-b"));
     assert!(!retrieve(&first, "0").status.success());
-    f.db.execute("INSERT INTO inference_budget(tokens,pending,task_id,revision) VALUES(1,1,'main',1)", []).unwrap();
+    f.db.execute(
+        "INSERT INTO inference_budget(tokens,pending,task_id,revision) VALUES(1,1,'main',1)",
+        [],
+    )
+    .unwrap();
     assert!(!run("new").status.success());
-    f.db.execute("UPDATE inference_budget SET pending=0 WHERE tokens=1", []).unwrap();
+    f.db.execute("UPDATE inference_budget SET pending=0 WHERE tokens=1", [])
+        .unwrap();
     assert!(!run("new").status.success());
-    f.db.execute("DELETE FROM inference_budget WHERE tokens=1", []).unwrap();
+    f.db.execute("DELETE FROM inference_budget WHERE tokens=1", [])
+        .unwrap();
     assert!(!run("old").status.success());
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 5);
-    assert_eq!(f.scalar("SELECT count(*) FROM inference_budget WHERE task_id='main'"), 7);
-    f.db.execute("UPDATE tool_approvals SET consumed=1 WHERE id='permit-6'", []).unwrap();
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM inference_budget WHERE task_id='main'"),
+        7
+    );
+    f.db.execute(
+        "UPDATE tool_approvals SET consumed=1 WHERE id='permit-6'",
+        [],
+    )
+    .unwrap();
     assert!(!run("new").status.success());
-    f.db.execute("UPDATE tool_approvals SET consumed=0 WHERE id='permit-6'", []).unwrap();
-    f.db.execute("UPDATE tool_approvals SET request='{}' WHERE id='verify-only'", []).unwrap();
+    f.db.execute(
+        "UPDATE tool_approvals SET consumed=0 WHERE id='permit-6'",
+        [],
+    )
+    .unwrap();
+    f.db.execute(
+        "UPDATE tool_approvals SET request='{}' WHERE id='verify-only'",
+        [],
+    )
+    .unwrap();
     assert!(!run("new").status.success());
     f.db.execute("UPDATE tool_approvals SET request=(SELECT request FROM tool_approvals WHERE id='spare') WHERE id='verify-only'", []).unwrap();
     assert!(f.listener.accept().is_err());
-    let server = f.serve(vec![read.clone(), read, json!({"kind":"claim","value":"ready"})]);
+    let server = f.serve(vec![
+        read.clone(),
+        read,
+        json!({"kind":"claim","value":"ready"}),
+    ]);
     let result = run("new");
     assert!(result.status.success(), "{result:?}");
     calls.extend(server.join().unwrap());
@@ -311,27 +434,61 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
         assert_eq!(prompt["context"]["tool"]["id"], "core.read");
         if step >= 3 {
             assert_eq!(prompt["observation_views"].as_array().unwrap().len(), 1);
-            assert!(prompt["retrieved_untrusted"]["text"].as_str().unwrap().contains("FLAG42 first"));
+            assert!(prompt["retrieved_untrusted"]["text"]
+                .as_str()
+                .unwrap()
+                .contains("FLAG42 first"));
             assert_eq!(prompt["retrieved_untrusted"]["outcome"], ids[0]);
         }
     }
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 8);
     assert_eq!(f.scalar("SELECT count(*) FROM events WHERE json_extract(CASE WHEN json_valid(event) THEN event END,'$.model_switch')=1"), 1);
-    assert_eq!(f.scalar("SELECT consumed FROM tool_approvals WHERE id='verify-only'"), 1);
-    assert_eq!(f.scalar("SELECT consumed FROM tool_approvals WHERE id='spare'"), 0);
-    assert_eq!(f.scalar("SELECT sum(tokens) FROM inference_budget WHERE pending=0 AND task_id='main'"), 300);
-    assert_eq!(f.scalar("SELECT sum(tokens) FROM inference_budget WHERE pending=0"), 330);
-    assert_eq!(f.scalar("SELECT terminal FROM agent_runtime WHERE pending=0 AND steps=8"), 1);
-    assert_eq!(f.scalar("SELECT length(value) FROM mock_observation_checkpoint WHERE consumed=1"), 0);
-    assert_eq!(f.scalar("SELECT count(*) FROM events WHERE event LIKE '%FLAG42%'"), 0);
+    assert_eq!(
+        f.scalar("SELECT consumed FROM tool_approvals WHERE id='verify-only'"),
+        1
+    );
+    assert_eq!(
+        f.scalar("SELECT consumed FROM tool_approvals WHERE id='spare'"),
+        0
+    );
+    assert_eq!(
+        f.scalar("SELECT sum(tokens) FROM inference_budget WHERE pending=0 AND task_id='main'"),
+        300
+    );
+    assert_eq!(
+        f.scalar("SELECT sum(tokens) FROM inference_budget WHERE pending=0"),
+        330
+    );
+    assert_eq!(
+        f.scalar("SELECT terminal FROM agent_runtime WHERE pending=0 AND steps=8"),
+        1
+    );
+    assert_eq!(
+        f.scalar("SELECT length(value) FROM mock_observation_checkpoint WHERE consumed=1"),
+        0
+    );
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM events WHERE event LIKE '%FLAG42%'"),
+        0
+    );
     let report = f.run(&["context", "inspect", "."], b"");
     assert!(report.status.success(), "{report:?}");
     let report: Value = serde_json::from_slice(&report.stdout).unwrap();
     assert!(!report.to_string().contains("FLAG42"));
-    let compacted = report["samples"].as_array().unwrap().iter()
-        .filter(|s| s["compacted"] == true).collect::<Vec<_>>();
+    let compacted = report["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["compacted"] == true)
+        .collect::<Vec<_>>();
     for window in [8192, 32768] {
-        assert!(compacted.iter().filter(|s| s["window_tokens"] == window).count() >= 2);
+        assert!(
+            compacted
+                .iter()
+                .filter(|s| s["window_tokens"] == window)
+                .count()
+                >= 2
+        );
     }
     assert!(!run("new").status.success());
 }
@@ -339,7 +496,14 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
 #[test]
 fn side_questions_have_no_tools_history_or_main_authority() {
     let f = Fixture::new("side");
-    let ask = || f.run(&["side", "ask", "--owner", "owner", "--config", "old", "--input", "question"], b"");
+    let ask = || {
+        f.run(
+            &[
+                "side", "ask", "--owner", "owner", "--config", "old", "--input", "question",
+            ],
+            b"",
+        )
+    };
     fs::write(f.root.join("question"), "first-canary").unwrap();
     let mut remote = f.config.clone();
     remote["models"][0]["trusted_local"] = json!(false);
@@ -354,7 +518,10 @@ fn side_questions_have_no_tools_history_or_main_authority() {
     fs::write(f.root.join("old"), remote.to_string()).unwrap();
     assert!(!ask().status.success());
     remote = f.config.clone();
-    remote["models"][0].as_object_mut().unwrap().remove("context");
+    remote["models"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
     fs::write(f.root.join("old"), remote.to_string()).unwrap();
     assert!(!ask().status.success());
     remote = f.config.clone();
@@ -381,7 +548,14 @@ fn side_questions_have_no_tools_history_or_main_authority() {
         let text = body["prompt"].as_str().unwrap();
         assert_eq!(text.contains("first-canary"), i == 0);
         assert_eq!(text.contains("second-canary"), i == 1);
-        for secret in ["private-", "permit-", "verify-only", "FLAG42", "mock/item", "answer"] {
+        for secret in [
+            "private-",
+            "permit-",
+            "verify-only",
+            "FLAG42",
+            "mock/item",
+            "answer",
+        ] {
             assert!(!text.contains(secret), "{text}");
         }
         assert_eq!(body["format"]["properties"]["kind"]["const"], "claim");
@@ -401,7 +575,10 @@ fn side_questions_have_no_tools_history_or_main_authority() {
     let mut invalid = f.owner.clone();
     invalid["revision"] = json!(2);
     fs::write(f.root.join("owner"), invalid.to_string()).unwrap();
-    assert!(!f.run(&["side", "status", "--owner", "owner"], b"").status.success());
+    assert!(!f
+        .run(&["side", "status", "--owner", "owner"], b"")
+        .status
+        .success());
 }
 
 #[test]
@@ -413,7 +590,14 @@ fn same_model_restart_rechecks_displayed_budget_and_consumes_each_pause_once() {
     owner.as_object_mut().unwrap().remove("tool_query");
     fs::write(f.root.join("owner"), owner.to_string()).unwrap();
     let run = || f.run(&["agent", "--owner", "owner", "--config", "old"], b"");
-    let authorize = ["agent", "authorize-resume", "--owner", "owner", "--config", "old"];
+    let authorize = [
+        "agent",
+        "authorize-resume",
+        "--owner",
+        "owner",
+        "--config",
+        "old",
+    ];
     for step in 1..=2 {
         let server = f.serve(vec![json!({"kind":"tool","request":f.request})]);
         let paused = run();
@@ -432,11 +616,16 @@ fn same_model_restart_rechecks_displayed_budget_and_consumes_each_pause_once() {
         let mut line = String::new();
         prompt.read_line(&mut line).unwrap();
         assert!(line.contains("authorize_checkpoint_resume"));
-        f.db.execute("UPDATE tool_budget SET call_limit=9", []).unwrap();
+        f.db.execute("UPDATE tool_budget SET call_limit=9", [])
+            .unwrap();
         child.stdin.take().unwrap().write_all(b"approve\n").unwrap();
         assert!(!child.wait().unwrap().success());
-        assert_eq!(f.scalar("SELECT authorized FROM mock_observation_checkpoint"), 0);
-        f.db.execute("UPDATE tool_budget SET call_limit=8", []).unwrap();
+        assert_eq!(
+            f.scalar("SELECT authorized FROM mock_observation_checkpoint"),
+            0
+        );
+        f.db.execute("UPDATE tool_budget SET call_limit=8", [])
+            .unwrap();
         assert!(f.run(&authorize, b"approve\n").status.success());
         assert!(!f.run(&authorize, b"approve\n").status.success());
     }
@@ -446,7 +635,10 @@ fn same_model_restart_rechecks_displayed_budget_and_consumes_each_pause_once() {
     assert!(result.status.success(), "{result:?}");
     server.join().unwrap();
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 3);
-    assert_eq!(f.scalar("SELECT consumed FROM tool_approvals WHERE id='verify-only'"), 1);
+    assert_eq!(
+        f.scalar("SELECT consumed FROM tool_approvals WHERE id='verify-only'"),
+        1
+    );
     assert_eq!(f.scalar("SELECT count(*) FROM tool_executions"), 3);
     assert!(!run().status.success());
 }
@@ -481,13 +673,20 @@ fn discarded_history_does_not_reappear_on_the_next_read() {
     let read = json!({"kind":"tool","request":f.request});
     let server = f.serve_with(vec![read.clone(), read], |db, step| {
         if step == 2 {
-            assert_eq!(db.execute("UPDATE mock_observation_checkpoint SET value=''", []).unwrap(), 1);
+            assert_eq!(
+                db.execute("UPDATE mock_observation_checkpoint SET value=''", [])
+                    .unwrap(),
+                1
+            );
         }
     });
     let result = f.run(&["agent", "--owner", "owner", "--config", "old"], b"");
     server.join().unwrap();
     assert!(!result.status.success());
-    assert_eq!(f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE value!=''"), 0);
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE value!=''"),
+        0
+    );
     assert_eq!(f.scalar("SELECT count(*) FROM inference_budget"), 2);
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 2);
     assert_eq!(f.scalar("SELECT pending FROM agent_runtime"), 1);
@@ -507,20 +706,40 @@ fn closing_a_paused_task_discards_only_its_observations() {
     let args = ["agent", "--owner", "owner", "--config", "old"];
     assert!(f.run(&args, b"").status.success());
     server.join().unwrap();
-    assert_eq!(f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE value LIKE '%FLAG42%'"), 1);
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE value LIKE '%FLAG42%'"),
+        1
+    );
     next["models"][0]["name"] = json!("local-b");
     next["models"][0]["context"]["window_tokens"] = json!(32768);
     fs::write(f.root.join("new"), next.to_string()).unwrap();
-    let switch = f.run(&["side", "switch", "--owner", "owner", "--config", "old", "--to", "new"], b"approve\n");
+    let switch = f.run(
+        &[
+            "side", "switch", "--owner", "owner", "--config", "old", "--to", "new",
+        ],
+        b"approve\n",
+    );
     assert_eq!(switch.stderr, b"{\"error\":\"budget_exceeded\"}\n");
-    assert_eq!(f.scalar("SELECT authorized FROM mock_observation_checkpoint"), 0);
+    assert_eq!(
+        f.scalar("SELECT authorized FROM mock_observation_checkpoint"),
+        0
+    );
     let closure = json!({"operation":"agent","store":f.root,"task":"main","revision":1,
         "outcome":"failed","evidence":"owner closed after independent review"});
     fs::write(f.root.join("closure"), closure.to_string()).unwrap();
-    let result = f.run(&["agent", "reconcile", "--input", "closure"], b"reconcile\n");
+    let result = f.run(
+        &["agent", "reconcile", "--input", "closure"],
+        b"reconcile\n",
+    );
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE value!=''"), 0);
-    assert_eq!(f.scalar("SELECT count(*) FROM events WHERE event LIKE '%tool_execution_outcome%'"), 1);
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE value!=''"),
+        0
+    );
+    assert_eq!(
+        f.scalar("SELECT count(*) FROM events WHERE event LIKE '%tool_execution_outcome%'"),
+        1
+    );
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 1);
     assert!(!f.run(&args, b"").status.success());
 }
@@ -530,10 +749,18 @@ fn closing_legacy_json_keeps_historical_evidence() {
     use jarvis::storage::ReconciliationOutcome;
     let f = Fixture::new("legacy");
     let mut store = SqliteStore::open(&f.root).unwrap();
-    assert!(store.fresh_agent_step_with_claim("main", 1, 2, 1, None).unwrap());
-    f.db.execute("INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value)
-        VALUES ('main',1,zeroblob(32),?1)", [r#"{"values":["original"],"outcomes":[1]}"#]).unwrap();
-    store.reconcile_agent_runtime("main", 1, ReconciliationOutcome::Failed, "reviewed").unwrap();
+    assert!(store
+        .fresh_agent_step_with_claim("main", 1, 2, 1, None)
+        .unwrap());
+    f.db.execute(
+        "INSERT INTO mock_observation_checkpoint(task_id,revision,binding,value)
+        VALUES ('main',1,zeroblob(32),?1)",
+        [r#"{"values":["original"],"outcomes":[1]}"#],
+    )
+    .unwrap();
+    store
+        .reconcile_agent_runtime("main", 1, ReconciliationOutcome::Failed, "reviewed")
+        .unwrap();
     assert_eq!(f.scalar("SELECT count(*) FROM mock_observation_checkpoint WHERE consumed=0 AND value LIKE '%original%'"), 1);
 }
 
@@ -550,12 +777,20 @@ fn mandatory_context_too_large_does_not_dispatch_or_reserve_the_next_call() {
     let args = ["agent", "--owner", "owner", "--config", "old"];
     let result = f.run(&args, b"");
     assert!(!result.status.success());
-    assert!(result.stderr.ends_with(b"{\"error\":\"budget_exceeded\"}\n"), "{result:?}");
+    assert!(
+        result
+            .stderr
+            .ends_with(b"{\"error\":\"budget_exceeded\"}\n"),
+        "{result:?}"
+    );
     server.join().unwrap();
     assert_eq!(f.scalar("SELECT count(*) FROM inference_budget"), 1);
     assert_eq!(f.scalar("SELECT pending FROM agent_runtime"), 1);
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 1);
-    assert_eq!(f.scalar("SELECT consumed FROM tool_approvals WHERE id='verify-only'"), 0);
+    assert_eq!(
+        f.scalar("SELECT consumed FROM tool_approvals WHERE id='verify-only'"),
+        0
+    );
     assert!(!f.run(&args, b"").status.success());
     assert!(f.listener.accept().is_err());
 }
@@ -572,10 +807,23 @@ fn final_claim_cannot_be_requested_from_a_truncated_prefix() {
     let args = ["agent", "--owner", "owner", "--config", "old"];
     assert!(f.run(&args, b"").status.success());
     server.join().unwrap();
-    let grant = f.run(&["agent", "authorize-resume", "--owner", "owner", "--config", "old"], b"approve\n");
+    let grant = f.run(
+        &[
+            "agent",
+            "authorize-resume",
+            "--owner",
+            "owner",
+            "--config",
+            "old",
+        ],
+        b"approve\n",
+    );
     assert!(grant.status.success(), "{grant:?}");
     let result = f.run(&args, b"");
-    assert_eq!(result.stderr, b"{\"error\":\"agent_observation_truncated\"}\n");
+    assert_eq!(
+        result.stderr,
+        b"{\"error\":\"agent_observation_truncated\"}\n"
+    );
     assert_eq!(f.scalar("SELECT count(*) FROM inference_budget"), 1);
     assert_eq!(f.scalar("SELECT used FROM tool_budget"), 1);
     assert!(f.listener.accept().is_err());
