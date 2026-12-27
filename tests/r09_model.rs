@@ -49,7 +49,7 @@ impl Fixture {
         serde_json::from_slice(&out.stdout).unwrap()
     }
 
-    fn charges(&self) -> (u64, u64) {
+    fn charges(&self) -> (i64, i64) {
         rusqlite::Connection::open(self.root.join("jarvis.sqlite3"))
             .unwrap()
             .query_row(
@@ -425,7 +425,8 @@ fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification()
     assert_eq!(group["escalations"], 0);
     assert_eq!(group["tokens_per_verified"], 90.0);
     assert!((group["usd_per_verified"].as_f64().unwrap() - 0.000096).abs() < 1e-10);
-    db.execute("UPDATE agent_runtime SET terminal=0, pending=1", []).unwrap();
+    db.execute("UPDATE agent_runtime SET terminal=0, pending=1", [])
+        .unwrap();
     assert_eq!(f.bench("stats")["groups"][0]["verified"], 0);
     f.config["models"][0]["calibration"]["mode"] = json!("reasoning_only");
     let out = f.run("bench", &["--model", "jarvis-smoke", "full"]);
@@ -491,5 +492,5 @@ fn pinned_model_role_bench() {
         .chain(paired)
         .map(|c| c["input_tokens"].as_u64().unwrap() + c["output_tokens"].as_u64().unwrap())
         .sum();
-    assert_eq!(f.charges(), ((cases.len() + paired.len()) as u64, total));
+    assert_eq!(f.charges(), ((cases.len() + paired.len()) as i64, total as i64));
 }

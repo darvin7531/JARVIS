@@ -66,7 +66,14 @@ fn permit(root: &Path) -> Result<Grant> {
 }
 
 fn live(db: &Connection, r: &Request, grant: &Grant) -> Result<()> {
-    let live:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM namespace JOIN projection USING(scope) WHERE scope=?1 AND request=?2 AND expires>unixepoch() AND revoked=0)",params![namespace(&r),grant.request],|row|row.get(0)).map_err(|_| BLOCK)?;
+    let live: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM namespace JOIN projection USING(scope)
+             WHERE scope=?1 AND request=?2 AND expires>unixepoch() AND revoked=0)",
+            params![namespace(r), grant.request],
+            |row| row.get(0),
+        )
+        .map_err(|_| BLOCK)?;
     if !live {
         return Err(BLOCK);
     }
