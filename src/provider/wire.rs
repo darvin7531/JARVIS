@@ -171,6 +171,18 @@ struct Counts {
     prompt_tokens: u64,
     completion_tokens: u64,
     total_tokens: u64,
+    prompt_tokens_details: Option<PromptDetails>,
+    completion_tokens_details: Option<CompletionDetails>,
+}
+
+#[derive(Deserialize)]
+struct PromptDetails {
+    cached_tokens: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct CompletionDetails {
+    reasoning_tokens: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -367,6 +379,8 @@ impl Decoder {
                     let usage = Usage {
                         input_tokens: row.prompt_eval_count.ok_or(Error::InvalidStream)?,
                         output_tokens: row.eval_count.ok_or(Error::InvalidStream)?,
+                        cache_tokens: None,
+                        reasoning_tokens: None,
                     };
                     Some(Event::End {
                         text: row.response,
@@ -435,6 +449,15 @@ impl Decoder {
             self.usage = Some(Usage {
                 input_tokens: counts.prompt_tokens,
                 output_tokens: counts.completion_tokens,
+                // Subcounts do not reduce the workspace charge or extend the window.
+                cache_tokens: counts
+                    .prompt_tokens_details
+                    .and_then(|d| d.cached_tokens)
+                    .filter(|n| *n <= counts.prompt_tokens),
+                reasoning_tokens: counts
+                    .completion_tokens_details
+                    .and_then(|d| d.reasoning_tokens)
+                    .filter(|n| *n <= counts.completion_tokens),
             });
             return Ok(None);
         }

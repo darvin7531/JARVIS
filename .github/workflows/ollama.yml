@@ -58,6 +58,8 @@ jobs:
           '
           trap 'git checkout -- src/agent.rs' EXIT
           cargo test --locked --test agent_configured real_ollama_configured_agent_approved_tool -- --ignored --exact
+      - name: Compare verified rules-first and model-driven reads
+        run: cargo test --locked --test r09_workflow compare_pinned_model_and_rules_first_read -- --ignored --exact --nocapture
       - name: Run real configured-agent approved tool smoke
         run: for i in 1 2 3; do cargo test --locked --test agent_configured real_ollama_configured_agent_approved_tool -- --ignored --exact || exit; done
       - name: Run budgeted real-model CLI

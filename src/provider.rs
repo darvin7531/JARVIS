@@ -30,6 +30,8 @@ pub enum Error {
 pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cache_tokens: Option<u64>,
+    pub reasoning_tokens: Option<u64>,
 }
 pub struct ContextBounds {
     pub input: u32,
@@ -96,6 +98,8 @@ impl Provider for MockProvider {
         Ok(Usage {
             input_tokens: 1,
             output_tokens: 1,
+            cache_tokens: None,
+            reasoning_tokens: None,
         })
     }
 }

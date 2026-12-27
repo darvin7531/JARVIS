@@ -99,6 +99,8 @@ pub(super) fn record(
     report["ttft_ms"] = json!(first);
     if let Some(u) = usage {
         report["usage"] = json!({"input":u.input_tokens,"output":u.output_tokens});
+        report["cache_tokens"] = json!(u.cache_tokens);
+        report["reasoning_tokens"] = json!(u.reasoning_tokens);
         if !elapsed.is_zero() {
             report["output_per_second"] = json!(u.output_tokens as f64 / elapsed.as_secs_f64());
         }
@@ -155,6 +157,7 @@ pub(crate) fn inspect(args: Vec<OsString>) -> Result<(), &'static str> {
                 value.as_str(),
                 Some("complete" | "incomplete" | "unsettled")
             ),
+            "cache_tokens" | "reasoning_tokens" => value.is_u64() || value.is_null(),
             "usage" | "sections_bytes" => value.as_object().is_some_and(|m| {
                 m.iter().all(|(k, v)| {
                     matches!(
@@ -183,6 +186,12 @@ pub(crate) fn inspect(args: Vec<OsString>) -> Result<(), &'static str> {
         .pending_inference()
         .map_err(|_| "context_storage")?
         .len();
-    let report = json!({"samples":samples,"pending":pending,"estimate":"UTF-8 bytes + template tokens","usage_source":"provider","cache_tokens":null,"reasoning_tokens":null});
+    let total = |key: &str| {
+        samples
+            .iter()
+            .try_fold(0u64, |sum, s| sum.checked_add(s.get(key)?.as_u64()?))
+    };
+    let report = json!({"samples":samples,"pending":pending,"estimate":"UTF-8 bytes + template tokens",
+        "usage_source":"provider","cache_tokens":total("cache_tokens"),"reasoning_tokens":total("reasoning_tokens")});
     writeln!(std::io::stdout(), "{report}").map_err(|_| "output_failed")
 }

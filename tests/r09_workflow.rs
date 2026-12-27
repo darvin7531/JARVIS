@@ -388,9 +388,21 @@ fn decisions(listener: TcpListener, request: ToolRequest) {
 
 #[test]
 fn compare_model_observe_and_workflow_on_the_same_read() {
+    compare_read(false);
+}
+
+#[test]
+#[ignore = "requires the pinned, cloud-disabled Ollama runner"]
+fn compare_pinned_model_and_rules_first_read() {
+    compare_read(true);
+}
+
+fn compare_read(pinned: bool) {
     let mut measurements = Vec::new();
     for mode in ["model_observe", "workflow"] {
-        let case = Case::new(mode, 2, json!([[read("a")]]));
+        let mut node = read("a");
+        node["request"]["resource"] = json!("mock/item");
+        let case = Case::new(mode, 2, json!([[node]]));
         let mut peer = None;
         let mut command = if mode == "workflow" {
             case.prepare();
@@ -410,17 +422,24 @@ fn compare_model_observe_and_workflow_on_the_same_read() {
                 )
                 .unwrap();
             case.approve();
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let request = serde_json::from_value(read("a")["request"].clone()).unwrap();
+            let (name, port) = if pinned {
+                ("jarvis-smoke", 11434)
+            } else {
+                let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                listener.set_nonblocking(true).unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let request = serde_json::from_value(node["request"].clone()).unwrap();
+                peer = Some(std::thread::spawn(move || decisions(listener, request)));
+                ("model", port)
+            };
             let owner = json!({"store":root,"task":"wf:demo:a","revision":1,"mode":mode,
                 "approval":"wf:demo:a:1:read","read_approval":"wf:demo:a:1:verify",
-                "resource":"mock/a","data_class":"public","permitted_text":"","expected":"",
-                "expires_unix":case.owner["expires_unix"],"context":"Observe a.","max_steps":2});
-            let config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],
+                "resource":"mock/item","data_class":"public","permitted_text":"","expected":"",
+                "expires_unix":case.owner["expires_unix"],"max_steps":2,
+                "context":"Use the read tool with action read on public resource mock/item, then report the observed value."});
+            let config = json!({"models":[{"name":name,"tier":"t1","capabilities":["text"],
                 "allowed_data":["public"],"trusted_local":true,"trusted_no_truncation":true,"port":port}],
-                "limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+                "limits":{"max_tokens":512,"timeout_seconds":120},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":2048}});
             fs::write(root.join("owner"), owner.to_string()).unwrap();
             fs::write(root.join("config"), config.to_string()).unwrap();
             let mut agent = Command::new(env!("CARGO_BIN_EXE_jarvis"));
@@ -429,7 +448,6 @@ fn compare_model_observe_and_workflow_on_the_same_read() {
                 .arg(root.join("owner"))
                 .arg("--config")
                 .arg(root.join("config"));
-            peer = Some(std::thread::spawn(move || decisions(listener, request)));
             agent
         };
         let started = Instant::now();
@@ -437,6 +455,8 @@ fn compare_model_observe_and_workflow_on_the_same_read() {
         let micros = started.elapsed().as_micros();
         if let Some(peer) = peer {
             peer.join().unwrap();
+        }
+        if mode == "model_observe" {
             assert_eq!(result["observed"], "ready");
         } else {
             assert_eq!(result["nodes"]["a"]["status"], "verified");
@@ -465,12 +485,17 @@ fn compare_model_observe_and_workflow_on_the_same_read() {
             .unwrap();
         assert_eq!(case.counts(), (2, 2, 2, 0));
         println!(
-            "{mode} elapsed_us={micros} roundtrips={trips} fixture_tokens={tokens} \
+            "{mode} pinned={pinned} elapsed_us={micros} roundtrips={trips} tokens={tokens} \
              broker_calls=2 evidence={evidence}"
         );
         measurements.push((trips, tokens, evidence));
     }
     assert_eq!(measurements[0].2, measurements[1].2);
-    assert_eq!((measurements[0].0, measurements[0].1), (2, 60));
+    assert_eq!(measurements[0].0, 2);
+    if pinned {
+        assert!(measurements[0].1 > 0);
+    } else {
+        assert_eq!(measurements[0].1, 60);
+    }
     assert_eq!((measurements[1].0, measurements[1].1), (0, 0));
 }
