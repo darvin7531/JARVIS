@@ -2,6 +2,8 @@
 
 Run `jarvis context inspect WORKSPACE` to see the last 256 profiled requests, newest first. Each sample includes the input estimate, reserved output, section sizes, compaction flag, settlement outcome, latency and available usage. `cache_tokens` and `reasoning_tokens` are subsets of input and output, not discounts or extra charges. A total is null if any retained request lacks that counter. The inspector does not return prompt text. A reported cache hit never expands the context window or grants permission to reuse prior state.
 
+To compact before the hard limit, set `preferred_input_tokens` inside the model's `context` profile. Set `prefer_compact: true` there to request the shorter observation projection at every eligible turn. Set these before starting the task; they are part of the checkpoint binding. The inspector reports `owner`, `preferred_input` or `input_limit` when a smaller view was used. `tool_context` distinguishes an offered catalog from a claim-only turn. The preference never relaxes admission or removes mandatory state.
+
 For a long `model_observe` diagnostic, set `checkpoint_after_reads` in the trusted owner file **before** starting. For example, with seven provisioned observation reads, a separate `read_approval` for verification and `max_steps: 8`, use `"checkpoint_after_reads": [2, 5]` to stop after the second and fifth completed reads. A stop prints `awaiting_resume`, the revision, read count and ordered outcome event IDs. It is not a verified result. An earlier claim can end the loop before a planned stop.
 
 ```sh

@@ -8,6 +8,10 @@ use std::num::NonZeroU32;
 pub(super) struct Profile {
     window_tokens: NonZeroU32,
     template_tokens: NonZeroU32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) preferred_input_tokens: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) prefer_compact: Option<bool>,
 }
 
 impl Profile {
@@ -48,6 +52,7 @@ pub(super) fn sample(
     bounds: &ContextBounds,
     prompt: &str,
     original_bytes: usize,
+    reason: Option<&str>,
     system: Option<&str>,
     schema: Option<&Value>,
     structured: bool,
@@ -70,11 +75,15 @@ pub(super) fn sample(
         "input_cap":bounds.input,"output_reserve":output,"template_tokens":profile.template_tokens,
         "prompt_bytes":prompt.len(),"original_bytes":original_bytes,"system_bytes":system,
         "schema_bytes":schema,"estimated_input":prompt.len()+system+schema+profile.template_tokens.get() as usize,
-        "compacted":prompt.len()!=original_bytes,
+        "compacted":reason.is_some(),"compaction_reason":reason,
+        "preferred_input_tokens":profile.preferred_input_tokens.map(|n| n.get().min(bounds.input)),
+        "tool_context":if bytes(&["tools","discovery"]) > 0 { "catalog" }
+            else if bytes(&["completed_actions_untrusted"]) > 0 { "claim_only" } else { "none" },
         "sections_bytes":{
             "tools":bytes(&["tools","discovery"]),"skills":bytes(&["guide_untrusted"]),
             "memory":bytes(&["memory_untrusted"]),"history":bytes(&["completed_actions_untrusted"]),
-            "observations":bytes(&["observation_views","observations_untrusted","value"])
+            "observations":bytes(&["observation_views","observations_untrusted","value"]),
+            "retrieval":bytes(&["retrieved_untrusted"]),"checkpoint":bytes(&["context"])
         }
     })
 }
@@ -157,7 +166,16 @@ pub(crate) fn inspect(args: Vec<OsString>) -> Result<(), &'static str> {
                 value.as_str(),
                 Some("complete" | "incomplete" | "unsettled")
             ),
-            "cache_tokens" | "reasoning_tokens" => value.is_u64() || value.is_null(),
+            "compaction_reason" => {
+                matches!(
+                    value.as_str(),
+                    Some("owner" | "preferred_input" | "input_limit")
+                ) || value.is_null()
+            }
+            "tool_context" => matches!(value.as_str(), Some("catalog" | "claim_only" | "none")),
+            "preferred_input_tokens" | "cache_tokens" | "reasoning_tokens" => {
+                value.is_u64() || value.is_null()
+            }
             "usage" | "sections_bytes" => value.as_object().is_some_and(|m| {
                 m.iter().all(|(k, v)| {
                     matches!(
@@ -169,6 +187,8 @@ pub(crate) fn inspect(args: Vec<OsString>) -> Result<(), &'static str> {
                             | "memory"
                             | "history"
                             | "observations"
+                            | "retrieval"
+                            | "checkpoint"
                     ) && v.is_u64()
                 })
             }),

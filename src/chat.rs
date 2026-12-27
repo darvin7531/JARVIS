@@ -716,23 +716,31 @@ fn configured_inference(
     let tools = format.and_then(|s| model.provider.native_tools(s));
     let wire_schema = tools.as_ref().or(format);
     let mut selected_prompt = prompt;
+    let mut compaction = None;
     let bounds = if let Some(profile) = &model.context {
-        let admit = |text: &str| {
-            profile.admit(
-                budget.max_input_tokens.min(calibrated_cap),
-                limits.max_tokens,
-                text,
-                style,
-                wire_schema,
-            )
-        };
-        match (admit(prompt), &reply) {
-            (Err("budget_exceeded"), Some(Reply::Observation { compact, .. })) => {
+        let cap = budget.max_input_tokens.min(calibrated_cap);
+        let admit =
+            |text: &str, limit| profile.admit(limit, limits.max_tokens, text, style, wire_schema);
+        if let Some(Reply::Observation { compact, .. }) = &reply {
+            compaction = if profile.prefer_compact == Some(true) {
+                Some("owner")
+            } else if admit(prompt, cap).is_err() {
+                Some("input_limit")
+            } else if profile
+                .preferred_input_tokens
+                .is_some_and(|n| admit(prompt, n.get()).is_err())
+            {
+                Some("preferred_input")
+            } else {
+                None
+            };
+            if compaction.is_some() && compact.len() < prompt.len() {
                 selected_prompt = compact;
-                admit(compact)?
+            } else {
+                compaction = None;
             }
-            (result, _) => result?,
         }
+        admit(selected_prompt, cap)?
     } else {
         // Existing profiles use the input cap as num_ctx, including the agent byte guard.
         if expires.is_some() && prompt.len() > budget.max_input_tokens as usize {
@@ -749,6 +757,7 @@ fn configured_inference(
             &bounds,
             selected_prompt,
             prompt.len(),
+            compaction,
             style,
             wire_schema,
             reply.is_some(),
