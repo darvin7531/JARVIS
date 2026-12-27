@@ -1021,7 +1021,8 @@ fn local_chat_completions_requires_finish_usage_and_done() {
                 for chunk in [
                     json!({"choices":[delta]}),
                     json!({"choices":[end]}),
-                    json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}}),
+                    json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10,
+                        "prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":1}}}),
                 ] {
                     wire.push_str(&format!("data: {chunk}\r\n\r\n"));
                 }
@@ -1038,6 +1039,16 @@ fn local_chat_completions_requires_finish_usage_and_done() {
         assert!(ok.status.success(), "{ok:?}");
         assert_eq!(ok.stdout, "Да".as_bytes());
         assert_eq!(tokens(), (10, 0));
+        let inspect = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["context", "inspect"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(inspect.status.success());
+        let report: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+        let sample = &report["samples"][0];
+        assert_eq!(sample["cache_tokens"], 5);
+        assert_eq!(sample["reasoning_tokens"], 1);
         let partial = run(true);
         assert!(partial
             .stderr

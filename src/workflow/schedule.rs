@@ -96,9 +96,7 @@ impl Workflow {
         std::thread::scope(|scope| -> Result<()> {
             let handles: Vec<_> = claims
                 .into_iter()
-                .map(|(node, claim, stores)| {
-                    scope.spawn(move || self.observe(node, claim, stores))
-                })
+                .map(|(node, claim, stores)| scope.spawn(move || self.observe(node, claim, stores)))
                 .collect();
             for handle in handles {
                 handle.join().map_err(|_| UNKNOWN)??;
