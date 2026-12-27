@@ -1115,6 +1115,21 @@ fn context_window_reserves_output_before_dispatch_and_checks_usage() {
     assert!(over.stdout.is_empty());
     server.join().unwrap();
     assert_eq!(tokens(), 194);
+    let inspect = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["context", "inspect"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    let report: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    let sample = &report["samples"][0];
+    assert_eq!(sample["prompt_bytes"], 160);
+    assert_eq!(sample["output_reserve"], 64);
+    assert_eq!(sample["template_tokens"], 32);
+    assert_eq!(sample["usage"]["input"], 193);
+    assert_eq!(sample["usage"]["output"], 1);
+    assert_eq!(sample["outcome"], "incomplete");
+    assert!(!report.to_string().contains(&prompt));
     drop(db);
     fs::remove_dir_all(root).unwrap();
 }
