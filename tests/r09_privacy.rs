@@ -66,7 +66,10 @@ fn private_diagnostic_keeps_links_not_identifiers_across_restart() {
     }
     assert!(!run("send", &request).status.success());
     request["task"] = "case-b".into();
-    assert_ne!(preview(&request)["observations"][0]["host"], rows[0]["host"]);
+    assert_ne!(
+        preview(&request)["observations"][0]["host"],
+        rows[0]["host"]
+    );
     request["observations"][0]["class"] = "sensitive".into();
     assert!(!run("preview", &request).status.success());
     request["observations"][0]["class"] = "internal".into();
@@ -76,5 +79,78 @@ fn private_diagnostic_keeps_links_not_identifiers_across_restart() {
     assert!(!run("resolve", &reply).status.success());
     let state = fs::read(root.join("privacy.sqlite3")).unwrap();
     assert!(!state.windows(11).any(|s| s == b"DO_NOT_COPY"));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reviewed_egress_is_single_use_and_charged_at_the_workspace() {
+    use std::{io::{Read, Write}, net::TcpListener, os::unix::fs::PermissionsExt};
+    let root = std::env::temp_dir().join(format!("jarvis-egress-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    let task = Task { id: "ticket".into(), version: 1, title: "diagnosis".into() };
+    store.create_task(&task, "created", &[]).unwrap();
+    let local = TcpListener::bind("127.0.0.1:0").unwrap();
+    let peer = TcpListener::bind("127.0.0.1:0").unwrap();
+    let input = root.join("request");
+    let run = |op: &str| Command::new(env!("CARGO_BIN_EXE_jarvis")).args(["privacy",op]).arg(&root).arg(&input).output().unwrap();
+    let body = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
+        "observations":[{"host":"sensitive.internal","evidence":"ref-7","port":5432,
+        "error":"refused","class":"internal","authorization":"CANARY_NOT_FOR_MODELS"}]});
+    fs::write(&input,body.to_string()).unwrap();
+    let preview: Value = serde_json::from_slice(&run("preview").stdout).unwrap();
+    let mut permit = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
+        "request":preview["request"],"transport":{"fixture":peer.local_addr().unwrap().port()},
+        "model":"fixture","token_limit":20000,"max_calls":1,"microusd_per_token":3,"max_microusd":12288,
+        "expires":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()+180});
+    let grant = root.join("egress.json");
+    fs::write(&grant,permit.to_string()).unwrap();
+    fs::set_permissions(&grant,fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(root.join("privacy-model.json"),json!({"models":[{"name":"gate","port":local.local_addr().unwrap().port(),"trusted_local":true,"trusted_no_truncation":true,"allowed_data":["internal"],"capabilities":["text"],"tier":"t1"}],"budget":{"workspace":root,"limit_tokens":20000,"max_input_tokens":2048},"limits":{"timeout_seconds":4}}).to_string()).unwrap();
+    let mut substituted = body.clone();
+    substituted["observations"][0]["port"]=json!(80);
+    fs::write(&input,substituted.to_string()).unwrap();
+    assert!(!run("send").status.success());
+    fs::write(&input,body.to_string()).unwrap();
+    let server = std::thread::spawn(move || {
+        for (index, listener) in [local,peer].into_iter().enumerate() {
+            listener.set_nonblocking(true).unwrap();
+            let start=std::time::Instant::now();
+            let mut socket=loop {
+                if let Ok((socket,_))=listener.accept(){break socket;}
+                assert!(start.elapsed().as_secs()<10,"missing stage {index}");
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            };
+            socket.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut buf=Vec::new();
+            let mut byte=[0;1];
+            while !buf.ends_with(b"\r\n\r\n") {socket.read_exact(&mut byte).unwrap();buf.push(byte[0]);}
+            let headers=String::from_utf8(buf).unwrap().to_lowercase();
+            let n:usize=headers.lines().find_map(|s|s.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+            let mut bytes=vec![0;n];socket.read_exact(&mut bytes).unwrap();
+            let text=String::from_utf8(bytes).unwrap();
+            for private in ["CANARY_NOT_FOR_MODELS","sensitive.internal","ref-7","ticket"] {assert!(!text.contains(private));}
+            assert!(text.contains("5432") && text.contains("refused"));
+            let response=if index==0 {
+                json!({"response":json!({"kind":"claim","value":"allow"}).to_string(),"done":true,"done_reason":"stop","prompt_eval_count":10,"eval_count":8})
+            }else{
+                let content = json!({"request":preview["request"],"host":preview["observations"][0]["host"],"action":"check_listener"});
+                json!({"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content.to_string()}}],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120}})
+            };
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{response}\n").unwrap();
+        }
+    });
+    let sent=run("send");
+    assert!(sent.status.success(),"{}",String::from_utf8_lossy(&sent.stderr));
+    server.join().unwrap();
+    let result:Value=serde_json::from_slice(&sent.stdout).unwrap();
+    assert_eq!(result["proposal"]["evidence"],"ref-7");
+    assert_eq!(result["microusd"],360);
+    assert!(!run("send").status.success());
+    permit["max_calls"]=json!(100);
+    fs::write(&grant,permit.to_string()).unwrap();
+    assert!(!run("send").status.success());
+    let db=rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let total:i64=db.query_row("SELECT sum(tokens) FROM inference_budget WHERE pending=0 AND id>0",[],|r|r.get(0)).unwrap();
+    assert_eq!(total,138);
     fs::remove_dir_all(root).unwrap();
 }

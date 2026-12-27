@@ -55,17 +55,20 @@ enum Fault {
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum Action {
-    CheckListener,
-    CheckRoute,
-    CheckCertificate,
+    #[serde(rename = "check_listener")]
+    Listener,
+    #[serde(rename = "check_route")]
+    Route,
+    #[serde(rename = "check_certificate")]
+    Certificate,
 }
 
 impl Fault {
     fn check(self) -> Action {
         match self {
-            Self::Timeout | Self::Unreachable => Action::CheckRoute,
-            Self::Refused => Action::CheckListener,
-            Self::Tls => Action::CheckCertificate,
+            Self::Timeout | Self::Unreachable => Action::Route,
+            Self::Refused => Action::Listener,
+            Self::Tls => Action::Certificate,
         }
     }
 }
@@ -108,7 +111,12 @@ fn authorized(store: &SqliteStore, r: &Request) -> Result<()> {
     if !id(&r.task)
         || !id(&r.session)
         || !id(&r.child)
-        || store.task(&r.task).map_err(|_| BLOCK)?.ok_or(BLOCK)?.version != r.revision
+        || store
+            .task(&r.task)
+            .map_err(|_| BLOCK)?
+            .ok_or(BLOCK)?
+            .version
+            != r.revision
         || !store
             .inference_claim_authorized(&r.task, r.revision, None)
             .map_err(|_| BLOCK)?
@@ -193,7 +201,14 @@ fn project(db: &mut Connection, r: &Request) -> Result<Envelope> {
         let host = alias(&salt, &obs.host)?;
         tx.execute(
             "INSERT INTO mapping VALUES(?1,?2,?3,?4,?5,?6,unixepoch(),'endpoint minimization')",
-            params![scope,request,host,obs.evidence,json!(obs.class).to_string(),json!(obs.error).to_string()],
+            params![
+                scope,
+                request,
+                host,
+                obs.evidence,
+                json!(obs.class).to_string(),
+                json!(obs.error).to_string()
+            ],
         )
         .map_err(|_| BLOCK)?;
         observations.push(Row {
@@ -213,18 +228,26 @@ fn resolve(db: &Connection, r: &Request) -> Result<Value> {
     if !r.observations.is_empty() {
         return Err(BLOCK);
     }
-    let mut stmt = db.prepare(
-        "SELECT evidence,fault FROM mapping JOIN namespace USING(scope)
+    let mut stmt = db
+        .prepare(
+            "SELECT evidence,fault FROM mapping JOIN namespace USING(scope)
          WHERE scope=?1 AND request=?2 AND alias=?3 AND expires>unixepoch() AND revoked=0",
-    ).map_err(|_| BLOCK)?;
+        )
+        .map_err(|_| BLOCK)?;
     let mut rows = stmt
         .query(params![namespace(r), r.request, r.host])
         .map_err(|_| BLOCK)?;
     let mut found = None;
     while let Some(row) = rows.next().map_err(|_| BLOCK)? {
         let fault: String = row.get(1).map_err(|_| BLOCK)?;
-        let expected = serde_json::from_str::<Fault>(&fault).map_err(|_| BLOCK)?.check();
-        if Some(expected) == r.action && found.replace(row.get::<_, String>(0).map_err(|_| BLOCK)?).is_some() {
+        let expected = serde_json::from_str::<Fault>(&fault)
+            .map_err(|_| BLOCK)?
+            .check();
+        if Some(expected) == r.action
+            && found
+                .replace(row.get::<_, String>(0).map_err(|_| BLOCK)?)
+                .is_some()
+        {
             return Err(BLOCK);
         }
     }
@@ -234,10 +257,18 @@ fn resolve(db: &Connection, r: &Request) -> Result<Value> {
 fn revoke(db: &mut Connection, r: &Request) -> Result<Value> {
     let tx = db.transaction().map_err(|_| BLOCK)?;
     let scope = namespace(r);
-    if tx.execute("UPDATE namespace SET revoked=1,salt='' WHERE scope=?1", [&scope]).map_err(|_| BLOCK)? != 1 {
+    if tx
+        .execute(
+            "UPDATE namespace SET revoked=1,salt='' WHERE scope=?1",
+            [&scope],
+        )
+        .map_err(|_| BLOCK)?
+        != 1
+    {
         return Err(BLOCK);
     }
-    tx.execute("DELETE FROM mapping WHERE scope=?1", [&scope]).map_err(|_| BLOCK)?;
+    tx.execute("DELETE FROM mapping WHERE scope=?1", [&scope])
+        .map_err(|_| BLOCK)?;
     tx.commit().map_err(|_| BLOCK)?;
     Ok(json!({"revoked":true}))
 }
