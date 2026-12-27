@@ -105,6 +105,13 @@ fn mixed_phrases_stream_before_the_end_of_the_local_core_reply() {
     write!(conn, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").unwrap();
     writeln!(conn, "{}", json!({"response":"Гото","done":false})).unwrap();
     writeln!(conn, "{}", json!({"response":"во. ","done":false})).unwrap();
+    use std::os::fd::AsRawFd;
+    let mut ready = libc::pollfd {
+        fd: child.stdout.as_ref().unwrap().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(unsafe { libc::poll(&mut ready, 1, 5000) }, 1);
     let mut first = [0; 2];
     child.stdout.as_mut().unwrap().read_exact(&mut first).unwrap();
     assert_eq!(first, [1, 0]);
@@ -121,12 +128,92 @@ fn mixed_phrases_stream_before_the_end_of_the_local_core_reply() {
 
 #[test]
 fn microphone_requires_consent_and_the_provider_must_be_local() {
-    let lab = Lab::new("deny", 1, false);
     for op in ["hold", "pipe"] {
+        let lab = Lab::new(op, 1, op == "hold");
         let out = lab.command(op).output().unwrap();
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
         assert!(String::from_utf8(out.stderr).unwrap().contains("voice_denied"));
         assert!(!lab.0.join("voice.sock").exists());
     }
+}
+
+#[test]
+fn pause_resume_and_stale_cancel_are_scoped_to_the_active_turn() {
+    let lab = Lab::new("cancel", 1, true);
+    save(
+        &lab.0.join("bin/jarvis-listen"),
+        "#!/usr/bin/python3\nimport sys\nsys.stdin.buffer.read()\n",
+        0o700,
+    );
+    let mut child = lab.command("pipe").spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    while !lab.0.join("voice.sock").exists() {
+        assert!(child.try_wait().unwrap().is_none() && Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let status = lab.command("status").output().unwrap();
+    let state: Value = serde_json::from_slice(&status.stdout).unwrap();
+    let id = state["turn_id"].as_str().unwrap();
+    let call = |op: &str| {
+        let out = lab.command(op).arg(id).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(call("pause")["paused"], true);
+    let stale = lab.command("cancel").arg("xxxxxxxxxxxxxxxx").output().unwrap();
+    assert!(!stale.status.success());
+    assert_eq!(call("resume")["paused"], false);
+    assert_eq!(call("cancel")["cancelled"], true);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(!lab.0.join("voice.sock").exists());
+    assert!(!SqliteStore::open(&lab.0).unwrap().foreground_pending().unwrap());
+}
+
+#[test]
+fn release_closes_capture_and_pause_holds_audio_until_resumed() {
+    let lab = Lab::new("ptt", 1, true);
+    save(
+        &lab.0.join("bin/jarvis-listen"),
+        r#"#!/usr/bin/python3
+import sys
+sys.stdin.buffer.read()
+print('{"text":"ping","samples":512,"stt_ms":1}')
+"#,
+        0o700,
+    );
+    save(
+        &lab.0.join("bin/jarvis-speak"),
+        r#"#!/usr/bin/python3
+import sys,json
+assert json.loads(sys.stdin.readline())['text']=='pong'
+sys.stdout.buffer.write(bytes([2,0,0,0,7,0]))
+"#,
+        0o700,
+    );
+    let mut child = lab.command("pipe").spawn().unwrap();
+    let mut lines = BufReader::new(child.stderr.take().unwrap()).lines();
+    let line = lines.next().unwrap().unwrap();
+    let info: Value = serde_json::from_str(&line).unwrap();
+    let id = info["turn_id"].as_str().unwrap();
+    for op in ["pause", "release"] {
+        assert!(lab.command(op).arg(id).output().unwrap().status.success());
+    }
+    assert!(lines.any(|l| l.unwrap().contains("thinking")));
+    use std::os::fd::AsRawFd;
+    let mut fds = libc::pollfd {
+        fd: child.stdout.as_ref().unwrap().as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    assert_eq!(unsafe { libc::poll(&mut fds, 1, 150) }, 0);
+    assert!(lab.command("resume").arg(id).output().unwrap().status.success());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, [7, 0]);
 }

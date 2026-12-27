@@ -12,8 +12,12 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Check R13 offline speech scoring and redaction
+        run: bash tests/fixtures/r13_bench.sh
       - name: Check R13 voice turns
-        run: cargo test --locked --test r13_voice -- --nocapture
+        run: |
+          cargo test --locked --no-fail-fast --test r13_voice --test r13_screen --test r13_foreground -- --nocapture
+          cargo test --locked --bin jarvis screen:: -- --nocapture
       - name: Check R12 node enrollment and reconnect
         run: |
           cargo test --locked --no-fail-fast --test r12_nodes --test r12_endpoint --test r12_ipc -- --nocapture

@@ -1,4 +1,5 @@
 pub mod context;
+mod foreground;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fmt, path::Path};
@@ -490,11 +491,7 @@ fn independent_tool_pending(db: &Connection, task: &str) -> Result<bool, Storage
 
 impl SqliteStore {
     pub fn foreground_pending(&self) -> Result<bool, StorageError> {
-        Ok(self.db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_queue WHERE foreground=1 AND state IN ('queued','running'))",
-            [],
-            |r| r.get(0),
-        )?)
+        foreground::pending(&self.db)
     }
 
     /// Aggregate queue state without exposing task content or credentials.
@@ -676,12 +673,13 @@ impl SqliteStore {
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM task_queue WHERE foreground=1 AND state IN ('queued','running'))
-             OR EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?)",
-            [&task],
-            |r| r.get(0),
-        )? {
+        if foreground::pending(&tx)?
+            || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id=?)",
+                [&task],
+                |r| r.get(0),
+            )?
+        {
             return Ok(false);
         }
         if tx.execute(
@@ -784,6 +782,9 @@ impl SqliteStore {
             |r| r.get(0),
         )?;
         if !foreground {
+            if foreground::voice_pending(&tx)? {
+                return Ok(None);
+            }
             // ponytail: scan queued foreground claims under the write lock; index eligibility if queues grow.
             let candidates: Vec<String> = {
                 let mut stmt = tx.prepare(

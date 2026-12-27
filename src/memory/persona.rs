@@ -149,6 +149,9 @@ pub(crate) fn idle(
     store: &mut jarvis::storage::SqliteStore,
     model: Option<crate::chat::Config>,
 ) -> Result<()> {
+    if store.foreground_pending().map_err(|_| DENIED)? {
+        return Ok(());
+    }
     let mut db = open(root, false)?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for alias in hosts {
@@ -156,11 +159,12 @@ pub(crate) fn idle(
         let (revision, profile) = load(&tx, &host)?;
         let Some(profile) = profile else { continue };
         let prior = saved(&tx, &host)?;
-        if current(&tx, &host, &prior)? {
+        let resume = model.is_some() && prior["reflection"] == "deferred";
+        if !resume && current(&tx, &host, &prior)? {
             continue;
         }
         let review = model.is_some()
-            && prior.get("reflection").is_none()
+            && (resume || prior.get("reflection").is_none())
             && profile
                 .values()
                 .flat_map(|choices| choices.values())
@@ -195,17 +199,15 @@ pub(crate) fn idle(
         tx.commit()?;
         // Commit the conservative verdict before dispatch. Never replay after a crash.
         if let Some(config) = model.filter(|_| review) {
-            let signals = serde_json::to_string(&profile).map_err(|_| DENIED)?;
-            let assessment = match crate::chat::reflect(config, &signals) {
+            let result = if store.foreground_pending().map_err(|_| DENIED)? {
+                Err("foreground_pending")
+            } else {
+                let signals = serde_json::to_string(&profile).map_err(|_| DENIED)?;
+                crate::chat::reflect(config, &signals)
+            };
+            let assessment = match result {
                 Ok(value) => value,
-                Err("foreground_pending") => {
-                    db.execute(
-                        "UPDATE persona_checkpoint SET report=json_set(json_remove(report,'$.reflection'),'$.dirty',1)
-                         WHERE host=? AND revision=?",
-                        params![host, revision],
-                    )?;
-                    break;
-                }
+                Err("foreground_pending") => "deferred".into(),
                 Err(error) => return Err(Error::Chat(error)),
             };
             db.execute(
