@@ -1806,7 +1806,8 @@ fn observe_inner(
                     .map_err(|_| "agent_memory")?;
         }
         let full = prompt.to_string();
-        let mode = if !completed.is_empty() && config.is_some_and(|c| c.has_context_profile()) {
+        let profiled = config.is_some_and(crate::chat::Config::has_context_profile);
+        let mode = if profiled && !completed.is_empty() {
             Reply::Observation {
                 final_step,
                 compact: composer::compact(owner, prompt, final_step),

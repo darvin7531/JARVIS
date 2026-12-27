@@ -6,10 +6,16 @@ Single-owner Linux Core. Rust modules share one authority boundary. A model, ski
 |---|---|---|
 | `src/main.rs`, `daemon.rs`, `worker.rs` | CLI, local IPC and scheduled work; preserve worker identity and cancellation | `cli`, `daemon_active_crash`, `scheduler_worker` |
 | `src/storage.rs` | `SqliteStore`, task revisions, claims, one-shot decisions, budgets, pending effects and recovery in `jarvis.sqlite3` | `storage`, `durable_proposal`, `shared_budget`, `recovery_cli` |
-| `src/agent.rs` | `run_owner_inner` ties the task to model proposals, observations and independent readback | `agent_model_loop`, `agent_observation_crash`, `agent_reconciliation` |
+| `src/agent.rs`, `agent/composer.rs` | `run_owner_inner` ties the task to model proposals, bounded observation views and independent readback | `agent_model_loop`, `agent_observation_crash`, `agent_reconciliation` |
 | `src/tool_policy.rs` | `discover_tools` filters visibility; `validate_request` and broker recheck actual calls | `scoped_discovery`, `tool_broker`, `isolated_executor` |
 | `src/inference.rs`, `chat.rs`, `chat/context.rs`, `chat/inventory.rs`, `provider.rs`, `provider/wire.rs`, `secret_store.rs` | `route`, context admission before reservation, local discovery, Ollama NDJSON and Chat Completions SSE, usage and credentials | `router_policy`, `chat_security`, `provider_ollama`, `budget_safety`, `agent_model_loop`, `secret_store` |
 | `src/memory.rs`, `src/memory/` | Core-only notes and verified episodes, scoped retrieval and pinned declarative bundles in `memory.sqlite3` | `memory`, `agent_model_loop` |
+
+## Observation context
+
+`model_observe` keeps each escaped, classified observation paired with its completed request. When a profiled model cannot fit the normal prompt, Core retries **admission** with zero-based `observation_index` references instead of repeated copies of the same view. Each completed action still has its own view, even when two reads returned identical text. A rejected compact prompt causes no model dispatch or token reservation. The original observation remains the input to independent verification.
+
+The `mock_decision` checkpoint records the revision and up to 32 successful outcome event IDs in the decision transaction. These are audit references, not saved output or authorization to resume. The existing one-shot recovery checks still apply.
 
 ## Observation verification
 
