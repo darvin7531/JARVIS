@@ -82,7 +82,14 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
         println!("X01 catalog={counts}");
         owner["skill_versions"] = json!(versions);
     }
-    let config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"trusted_local":miss,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
+    let mut config = json!({"models":[{"name":"jarvis-smoke","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"trusted_local":miss,"port":11434}],"limits":{"max_tokens":512},"budget":{"workspace":root,"limit_tokens":16384,"max_input_tokens":2048}});
+    if std::env::var_os("JARVIS_TEST_CHAT_COMPLETIONS").is_some() {
+        let model = &mut config["models"][0];
+        model["provider"] = json!("chat_completions");
+        model["trusted_local"] = json!(true);
+        model["context"] = json!({"window_tokens":4096,"template_tokens":128});
+        config["budget"]["max_input_tokens"] = json!(3584);
+    }
     std::fs::write(root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(root.join("config.json"), config.to_string()).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -986,7 +993,9 @@ fn local_chat_completions_requires_finish_usage_and_done() {
         assert_eq!(ok.stdout, "Да".as_bytes());
         assert_eq!(tokens(), (10, 0));
         let partial = run(true);
-        assert!(partial.stderr.ends_with(b"{\"error\":\"budget_exceeded\"}\n"));
+        assert!(partial
+            .stderr
+            .ends_with(b"{\"error\":\"budget_exceeded\"}\n"));
         assert_eq!(tokens(), (20, 0));
         let short = run(true);
         assert!(!short.status.success());

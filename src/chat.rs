@@ -1,6 +1,6 @@
 mod context;
 
-use crate::provider::{ContextBounds, Ollama, Request};
+use crate::provider::{ContextBounds, Local, Protocol, Request};
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, RouteError, Tier};
 use serde::{Deserialize, Serialize};
 use signal_hook::consts::signal::{SIGINT, SIGTERM};
@@ -76,6 +76,8 @@ struct Model {
     capabilities: Vec<String>,
     allowed_data: Vec<DataClass>,
     port: u16,
+    #[serde(default, skip_serializing_if = "Protocol::is_ollama")]
+    provider: Protocol,
     #[serde(default)]
     trusted_local: bool,
     #[serde(default)]
@@ -83,6 +85,16 @@ struct Model {
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<context::Profile>,
 }
+impl Model {
+    fn supported(&self) -> bool {
+        self.trusted_no_truncation
+            && match self.provider {
+                Protocol::Ollama => true,
+                Protocol::ChatCompletions => self.trusted_local && self.context.is_some(),
+            }
+    }
+}
+
 fn tier(s: &str) -> Option<Tier> {
     match s {
         "t1" => Some(Tier::T1),
@@ -535,16 +547,12 @@ fn configured_inference(
         RouteError::CapabilityUnavailable => "capability_unavailable",
         RouteError::DataNotAllowed => "data_not_allowed",
     })?;
-    let index = if config.models[profiles
+    let first = profiles
         .iter()
         .position(|p| std::ptr::eq(p, first))
-        .ok_or("invalid_config")?]
-    .trusted_no_truncation
-    {
-        profiles
-            .iter()
-            .position(|p| std::ptr::eq(p, first))
-            .ok_or("invalid_config")?
+        .ok_or("invalid_config")?;
+    let index = if config.models[first].supported() {
+        first
     } else if manual.is_some() {
         return Err("unsupported_runtime");
     } else {
@@ -552,7 +560,7 @@ fn configured_inference(
             .iter()
             .enumerate()
             .find(|(i, p)| {
-                config.models[*i].trusted_no_truncation
+                config.models[*i].supported()
                     && p.tier == selected_tier
                     && p.capabilities.contains(&required)
                     && p.allowed_data.contains(&class)
@@ -668,11 +676,12 @@ fn configured_inference(
     }
     // From this boundary onward, failures cannot prove the provider saw nothing.
     *dispatched = true;
-    let result = Ollama {
+    let result = Local {
+        protocol: config.models[index].provider,
         port: config.models[index].port,
         trusted_no_truncation: config.models[index].trusted_no_truncation,
     }
-    .generate_bounded_json(
+    .generate(
         &req,
         cancelled,
         &mut |text| {

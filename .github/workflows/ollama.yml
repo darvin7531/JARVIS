@@ -74,6 +74,10 @@ jobs:
         run: cargo test --locked --test budget_safety real_ollama_rejects_oversized_prompt -- --ignored
       - name: Model-driven mock loop verification
         run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
+      - name: Verify the approved agent loop via local Chat Completions
+        env:
+          JARVIS_TEST_CHAT_COMPLETIONS: "1"
+        run: cargo test --locked --test agent_model_loop pinned_ollama_model_loop_completes_and_verifies -- --ignored --exact --nocapture
       - name: Resolve empty tool search before dispatch
         env:
           JARVIS_TEST_DISCOVERY: "1"

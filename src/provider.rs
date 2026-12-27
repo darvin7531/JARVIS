@@ -1,4 +1,6 @@
-//! Streaming local Ollama provider. Prompts and server errors are never logged.
+//! Local streaming providers. Prompts and server errors are never logged.
+#[path = "provider/wire.rs"]
+mod wire;
 use std::{
     io::{Read, Write},
     os::unix::process::CommandExt,
@@ -10,6 +12,8 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use wire::Protocol;
+use wire::{Decoder, Event};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
@@ -130,10 +134,23 @@ impl Ollama {
             input,
             window: input,
         });
-        self.generate_bounded_json(r, cancelled, emit, bounds, None, None)
+        Local {
+            protocol: Protocol::Ollama,
+            port: self.port,
+            trusted_no_truncation: self.trusted_no_truncation,
+        }
+        .generate(r, cancelled, emit, bounds, None, None)
     }
+}
 
-    pub fn generate_bounded_json(
+pub struct Local {
+    pub protocol: Protocol,
+    pub port: u16,
+    pub trusted_no_truncation: bool,
+}
+
+impl Local {
+    pub fn generate(
         &self,
         r: &Request<'_>,
         cancelled: &Arc<AtomicBool>,
@@ -146,16 +163,7 @@ impl Ollama {
         if !self.trusted_no_truncation {
             return Err(Error::InvalidRequest);
         }
-        let mut payload = serde_json::json!({"model":r.model,"prompt":r.prompt,"stream":true,"truncate":false,"shift":false,"options":{"num_predict":r.max_tokens}});
-        if let Some(system) = system {
-            payload["system"] = system.into();
-        }
-        if let Some(format) = format {
-            payload["format"] = format.clone();
-        }
-        if let Some(bound) = &bounds {
-            payload["options"]["num_ctx"] = bound.window.into();
-        }
+        let payload = self.protocol.payload(r, bounds.as_ref(), format, system);
         let max_input_tokens = bounds.map(|bound| bound.input);
         let payload = serde_json::to_vec(&payload).map_err(|_| Error::InvalidRequest)?;
         check_deadline(r, cancelled)?;
@@ -186,7 +194,7 @@ impl Ollama {
                     "Content-Type: application/json",
                     "--data-binary",
                     "@-",
-                    &format!("http://127.0.0.1:{}/api/generate", self.port),
+                    &format!("http://127.0.0.1:{}{}", self.port, self.protocol.path()),
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -233,11 +241,11 @@ impl Ollama {
                 }
             }
         });
-        let mut line = Vec::new();
+        let mut decoder = Decoder::default();
         let mut output_bytes = 0usize;
         let mut usage = None;
         let mut incomplete = false;
-        let result = loop {
+        loop {
             if let Err(error) = check_deadline(r, cancelled) {
                 break Err(error);
             }
@@ -246,98 +254,41 @@ impl Ollama {
                     if let Err(error) = check_deadline(r, cancelled) {
                         break Err(error);
                     }
-                    let mut error = None;
                     for byte in bytes {
                         if usage.is_some() {
-                            error = Some(Error::InvalidStream);
-                            break;
+                            return Err(Error::InvalidStream);
                         }
-                        if byte != b'\n' {
-                            line.push(byte);
-                            if line.len() > 1024 * 1024 {
-                                error = Some(Error::Budget);
-                                break;
+                        let Some(event) = decoder.push(self.protocol, byte)? else {
+                            continue;
+                        };
+                        let text = match event {
+                            Event::Text(text) => text,
+                            Event::End {
+                                text,
+                                usage: counts,
+                                limited,
+                            } => {
+                                let over = counts.output_tokens > u64::from(r.max_tokens)
+                                    || max_input_tokens
+                                        .is_some_and(|max| counts.input_tokens > u64::from(max));
+                                usage = Some(counts);
+                                incomplete = limited || over;
+                                if over {
+                                    continue;
+                                }
+                                text
                             }
+                        };
+                        output_bytes = output_bytes.checked_add(text.len()).ok_or(Error::Budget)?;
+                        if output_bytes > r.max_output_bytes {
+                            if usage.is_none() {
+                                return Err(Error::Budget);
+                            }
+                            incomplete = true;
                             continue;
                         }
-                        let parsed: Result<serde_json::Value, _> = serde_json::from_slice(&line);
-                        line.clear();
-                        let value = match parsed {
-                            Ok(v) => v,
-                            Err(_) => {
-                                error = Some(Error::InvalidStream);
-                                break;
-                            }
-                        };
-                        let Some(done) = value.get("done").and_then(|v| v.as_bool()) else {
-                            error = Some(Error::InvalidStream);
-                            break;
-                        };
-                        let Some(text) = value.get("response").and_then(|v| v.as_str()) else {
-                            error = Some(Error::InvalidStream);
-                            break;
-                        };
-                        let next_bytes = output_bytes.checked_add(text.len());
-                        let over_bytes = next_bytes.is_none_or(|n| n > r.max_output_bytes);
-                        if over_bytes && !done {
-                            error = Some(Error::Budget);
-                            break;
-                        }
-                        output_bytes = next_bytes.unwrap_or(usize::MAX);
-                        if done {
-                            match value.get("done_reason") {
-                                Some(reason) if reason.as_str() == Some("stop") => {}
-                                Some(reason) if reason.as_str() == Some("length") => {
-                                    incomplete = true
-                                }
-                                _ => {
-                                    error = Some(Error::InvalidStream);
-                                    break;
-                                }
-                            }
-                            match (
-                                value.get("prompt_eval_count").and_then(|v| v.as_u64()),
-                                value.get("eval_count").and_then(|v| v.as_u64()),
-                            ) {
-                                (Some(input_tokens), Some(output_tokens)) => {
-                                    if output_tokens > u64::from(r.max_tokens)
-                                        || max_input_tokens
-                                            .is_some_and(|max| input_tokens > u64::from(max))
-                                    {
-                                        incomplete = true;
-                                    }
-                                    usage = Some(Usage {
-                                        input_tokens,
-                                        output_tokens,
-                                    })
-                                }
-                                _ => {
-                                    error = Some(Error::InvalidStream);
-                                    break;
-                                }
-                            }
-                            if over_bytes {
-                                incomplete = true;
-                            }
-                        }
-                        if !(over_bytes
-                            || (done
-                                && incomplete
-                                && (usage.as_ref().is_some_and(|u| {
-                                    u.output_tokens > u64::from(r.max_tokens)
-                                        || max_input_tokens
-                                            .is_some_and(|max| u.input_tokens > u64::from(max))
-                                }))))
-                        {
-                            if let Err(e) = check_deadline(r, cancelled) {
-                                error = Some(e);
-                                break;
-                            }
-                            emit(text);
-                        }
-                    }
-                    if let Some(e) = error {
-                        break Err(e);
+                        check_deadline(r, cancelled)?;
+                        emit(&text);
                     }
                 }
                 Ok(Err(())) => break Err(Error::Transport),
@@ -353,7 +304,7 @@ impl Ollama {
                     check_deadline(r, cancelled)?;
                     break if !status.success() {
                         Err(Error::Transport)
-                    } else if !line.is_empty() {
+                    } else if decoder.unfinished() {
                         Err(Error::Truncated)
                     } else {
                         match usage {
@@ -364,7 +315,6 @@ impl Ollama {
                     };
                 }
             }
-        };
-        result
+        }
     }
 }

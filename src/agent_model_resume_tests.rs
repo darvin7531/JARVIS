@@ -205,6 +205,10 @@ fn model_resume_after_completed_observation_does_not_repeat_effects() {
     let prompt = String::from_utf8_lossy(&approved.stdout);
     assert!(prompt.contains("stop ALL old workers, daemons and provider/executor processes") && prompt.contains("independently reconcile their outcomes"), "{prompt}");
     let mut changed = config.clone();
+    changed["models"][0]["provider"] = json!("chat_completions");
+    std::fs::write(root.join("config.json"), changed.to_string()).unwrap();
+    assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
+    let mut changed = config.clone();
     changed["models"][0]["name"] = json!("other-model");
     std::fs::write(root.join("config.json"), changed.to_string()).unwrap();
     assert_denied("MODEL_RESULT:Err(\"agent_steps\")");
