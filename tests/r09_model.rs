@@ -492,5 +492,8 @@ fn pinned_model_role_bench() {
         .chain(paired)
         .map(|c| c["input_tokens"].as_u64().unwrap() + c["output_tokens"].as_u64().unwrap())
         .sum();
-    assert_eq!(f.charges(), ((cases.len() + paired.len()) as i64, total as i64));
+    assert_eq!(
+        f.charges(),
+        ((cases.len() + paired.len()) as i64, total as i64)
+    );
 }

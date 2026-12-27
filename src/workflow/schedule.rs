@@ -67,10 +67,18 @@ impl Workflow {
     }
 
     fn wave(&self, store: &mut SqliteStore, ready: &[&Node]) -> Result<()> {
-        // Claim the batch before entering any agent runtime. A conflict never
-        // authorizes dispatch; independent claims can still make progress.
-        let mut claims = Vec::new();
+        // Opening a store takes an immediate transaction for schema and integrity checks.
+        // Finish that work before any sibling can have a broker intent in flight.
+        let mut connections = Vec::new();
         for node in ready {
+            let stores = (0..1 + 2 * (1 + node.retries))
+                .map(|_| SqliteStore::open(&self.owner.store))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| STORAGE)?;
+            connections.push(stores.into_iter());
+        }
+        let mut claims = Vec::new();
+        for (node, stores) in ready.iter().zip(connections) {
             if self.stopped(store)? {
                 return Err(UNKNOWN);
             }
@@ -81,14 +89,16 @@ impl Workflow {
                     .map_err(|_| UNKNOWN)?;
             }
             if let Some(claim) = store.claim_task_identity(&task).map_err(|_| STORAGE)? {
-                claims.push((*node, claim));
+                claims.push((*node, claim, stores));
             }
         }
         let complete = claims.len() == ready.len();
         std::thread::scope(|scope| -> Result<()> {
             let handles: Vec<_> = claims
                 .into_iter()
-                .map(|(node, claim)| scope.spawn(move || self.observe(node, claim)))
+                .map(|(node, claim, stores)| {
+                    scope.spawn(move || self.observe(node, claim, stores))
+                })
                 .collect();
             for handle in handles {
                 handle.join().map_err(|_| UNKNOWN)??;

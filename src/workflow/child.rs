@@ -26,10 +26,11 @@ impl Workflow {
         task: &str,
         claim: &WorkerClaim,
         attempt: u32,
+        stores: &mut impl Iterator<Item = SqliteStore>,
     ) -> Result<Check> {
         let scope = self.scope(node)?;
-        let call = |phase: &str| {
-            let db = SqliteStore::open(&self.owner.store).map_err(|_| STORAGE)?;
+        let mut call = |phase: &str| {
+            let db = stores.next().ok_or(STORAGE)?;
             if self.stopped(store)? {
                 return Err(UNKNOWN);
             }
@@ -79,9 +80,14 @@ impl Workflow {
         })
     }
 
-    pub(super) fn observe(&self, node: &Node, claim: WorkerClaim) -> Result<()> {
+    pub(super) fn observe(
+        &self,
+        node: &Node,
+        claim: WorkerClaim,
+        mut stores: impl Iterator<Item = SqliteStore>,
+    ) -> Result<()> {
         let task = self.task(&node.id);
-        let mut store = SqliteStore::open(&self.owner.store).map_err(|_| STORAGE)?;
+        let mut store = stores.next().ok_or(STORAGE)?;
         let attempts = 1 + node.retries;
         if self.stopped(&store)?
             || !store
@@ -94,7 +100,7 @@ impl Workflow {
             return Err(UNKNOWN);
         }
         for attempt in 1..=attempts {
-            let check = self.check(&store, node, &task, &claim, attempt)?;
+            let check = self.check(&store, node, &task, &claim, attempt, &mut stores)?;
             if self.stopped(&store)? {
                 return Err(UNKNOWN);
             }
