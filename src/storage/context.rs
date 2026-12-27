@@ -217,7 +217,7 @@ impl Reads<'_> {
                value=excluded.value, live_token=?5, consumed=0, authorized=0,
                budget_used=NULL,budget_limit=NULL,budget_event=NULL
              WHERE consumed=1 AND live_token=X'01' AND ?6>1",
-            params![self.task, self.revision, &binding[..], raw, &proof[..], count,
+            params![self.task, self.revision, &binding[..], raw, &proof[..], count as i64,
                 self.resource, value],
         )?;
         if changed != 1 || !self.current(&tx)? {

@@ -56,7 +56,11 @@ pub(super) fn read_version() -> Result<String, &'static str> {
         .ok_or("agent_tool")
 }
 
-pub(super) fn attach(owner: &Owner, prompt: &mut Value, history: &History) -> Result<(), &'static str> {
+pub(super) fn attach(
+    owner: &Owner,
+    prompt: &mut Value,
+    history: &History,
+) -> Result<(), &'static str> {
     if prompt.get("value").is_some() {
         let last = prompt["observation_views"]
             .as_array()
@@ -92,8 +96,12 @@ fn retrieve(owner: &Owner, history: &History) -> Option<Value> {
     if history.values.len() < 2 {
         return None;
     }
-    let terms: Vec<_> = owner.context.split(|ch: char| !ch.is_alphanumeric())
-        .filter(|s| (4..=64).contains(&s.len())).take(32).collect();
+    let terms: Vec<_> = owner
+        .context
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|s| (4..=64).contains(&s.len()))
+        .take(32)
+        .collect();
     for (value, id) in history.values.iter().zip(&history.outcomes).rev().skip(1) {
         if let Some(at) = terms.iter().find_map(|term| value.find(*term)) {
             let mut start = at.saturating_sub(32);
@@ -114,7 +122,12 @@ fn retrieve(owner: &Owner, history: &History) -> Option<Value> {
     None
 }
 
-pub(super) fn compact(owner: &Owner, mut prompt: Value, final_step: bool, history: &History) -> String {
+pub(super) fn compact(
+    owner: &Owner,
+    mut prompt: Value,
+    final_step: bool,
+    history: &History,
+) -> String {
     let fields = prompt.as_object_mut().unwrap();
     fields.remove("observations_untrusted");
     if final_step {
@@ -132,7 +145,8 @@ pub(super) fn compact(owner: &Owner, mut prompt: Value, final_step: bool, histor
             "request":prompt["completed_actions_untrusted"][0]["request"],
             "count":history.values.len(),"latest_observation_index":0
         }]);
-        prompt["observation_views"] = json!([prompt["observation_views"][history.values.len() - 1]]);
+        prompt["observation_views"] =
+            json!([prompt["observation_views"][history.values.len() - 1]]);
         return prompt.to_string();
     }
     let actions = prompt["completed_actions_untrusted"]

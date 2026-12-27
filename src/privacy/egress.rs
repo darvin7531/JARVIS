@@ -70,7 +70,7 @@ fn approved(db: &Connection, r: &Request, grant:&Grant) -> Result<Envelope> {
          WHERE scope=?1 AND request=?2 AND expires>unixepoch() AND revoked=0
            AND NOT EXISTS(SELECT 1 FROM dispatch WHERE request=p.request)
            AND (SELECT count(*) FROM mapping m WHERE m.scope=p.scope AND m.request=p.request)=?3",
-        params![namespace(r),grant.request,r.observations.len()], |row|Ok((row.get(0)?,row.get(1)?)),
+        params![namespace(r),grant.request,r.observations.len() as i64], |row|Ok((row.get(0)?,row.get(1)?)),
     ).map_err(|_| BLOCK)?;
     let mut observations=Vec::new();
     for o in &r.observations {
