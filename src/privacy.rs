@@ -207,7 +207,7 @@ fn alias(salt: &str, host: &str) -> Result<String> {
     Ok(format!("{kind}_{:.32}", format!("{key:x}")))
 }
 
-fn project(db: &mut Connection, r: &Request) -> Result<Envelope> {
+fn project(root: &Path, db: &mut Connection, r: &Request) -> Result<Envelope> {
     if !r.admissible() {
         return Err(BLOCK);
     }
@@ -257,23 +257,42 @@ fn project(db: &mut Connection, r: &Request) -> Result<Envelope> {
         formula: r.formula,
         audit: r.audit,
     };
+    let intent = r.formula.map(|f| owner_spec(root, f)).transpose()?;
     tx.execute(
         "INSERT INTO projection VALUES(?1,?2,?3)",
-        params![envelope.request, scope, binding(r, &envelope)?],
+        params![
+            envelope.request,
+            scope,
+            binding(r, &envelope, intent.as_deref())?
+        ],
     )
     .map_err(|_| BLOCK)?;
     tx.commit().map_err(|_| BLOCK)?;
     Ok(envelope)
 }
 
-fn binding(r: &Request, envelope: &Envelope) -> Result<Vec<u8>> {
+fn owner_spec(root: &Path, formula: Formula) -> Result<String> {
+    let text = crate::memory::delegated_spec(&root.join("formula-owner.json"))?;
+    let spec: Value = serde_json::from_str(&text).map_err(|_| BLOCK)?;
+    if spec["operation"] != json!(formula.operation) || spec["amount"] != formula.amount {
+        return Err(BLOCK);
+    }
+    Ok(text)
+}
+
+fn binding(r: &Request, envelope: &Envelope, intent: Option<&str>) -> Result<Vec<u8>> {
     let evidence: Vec<_> = r
         .observations
         .iter()
         .map(|o| (&o.evidence, o.class))
         .collect();
     let data = serde_json::to_vec(&(envelope, evidence)).map_err(|_| BLOCK)?;
-    Ok(Sha256::digest(data).to_vec())
+    let mut hash = Sha256::new();
+    hash.update(data);
+    if let Some(spec) = intent {
+        hash.update(spec.as_bytes());
+    }
+    Ok(hash.finalize().to_vec())
 }
 
 fn resolve(db: &Connection, r: &Request) -> Result<Value> {
@@ -339,7 +358,7 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
     }
     let mut db = database(root)?;
     let result = match op.to_str() {
-        Some("preview") => json!(project(&mut db, &r)?),
+        Some("preview") => json!(project(root, &mut db, &r)?),
         Some("resolve") => resolve(&db, &r)?,
         Some("revoke") => revoke(&mut db, &r)?,
         Some("send") if r.formula.is_none() => egress::send(root, &mut store, &mut db, r)?,

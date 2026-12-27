@@ -22,6 +22,10 @@ mod skills;
 
 pub(crate) use formula::delegated::stage_delegated;
 
+pub(crate) fn delegated_spec(path: &Path) -> std::result::Result<String, &'static str> {
+    formula::delegated::read(path).map_err(|e| e.code())
+}
+
 type Result<T> = std::result::Result<T, Error>;
 const DENIED: Error = Error::Chat("memory_denied");
 
@@ -354,8 +358,8 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     }
     if let ("stage", [host, proposal, owner]) = (action, args) {
         let proposal = formula::delegated::read(Path::new(proposal))?;
-        let spec = Path::new(owner);
-        let staged = stage_delegated(root, host, &proposal, spec).map_err(Error::Chat)?;
+        let spec = formula::delegated::read(Path::new(owner))?;
+        let staged = stage_delegated(root, host, &proposal, &spec).map_err(Error::Chat)?;
         return output(&staged);
     }
     let mut db = open(root, false)?;

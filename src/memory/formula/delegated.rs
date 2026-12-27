@@ -118,14 +118,14 @@ pub(crate) fn stage_delegated(
     root: &Path,
     host: &str,
     proposal: &str,
-    owner_spec: &Path,
+    owner_spec: &str,
 ) -> std::result::Result<Value, &'static str> {
     stage(root, host, proposal, owner_spec).map_err(|e| e.code())
 }
 
-fn stage(root: &Path, alias: &str, proposal: &str, owner_spec: &Path) -> Result<Value> {
+fn stage(root: &Path, alias: &str, proposal: &str, owner_spec: &str) -> Result<Value> {
     let Proposal { code } = object(proposal)?;
-    let spec: Owner = object(&read(owner_spec)?)?;
+    let spec: Owner = object(owner_spec)?;
     let (purpose, opcode) = manifest::operation(&spec.operation)?;
     if !skills::valid_name(&spec.name) || code != format!("x {} {opcode}", spec.amount) {
         return Err(Error::Chat("factory_spec_mismatch"));

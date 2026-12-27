@@ -154,6 +154,11 @@ fn delegated(mode: &'static str) {
     fs::write(root.join("local-only"), "").unwrap();
     assert!(!run(op).status.success());
     fs::remove_file(root.join("local-only")).unwrap();
+    std::os::unix::fs::symlink("missing", root.join("local-only")).unwrap();
+    assert!(!run(op).status.success());
+    local.set_nonblocking(true).unwrap();
+    assert!(local.accept().is_err());
+    fs::remove_file(root.join("local-only")).unwrap();
     permit["max_microusd"] = json!(12287);
     fs::write(&grant, permit.to_string()).unwrap();
     assert!(!run(op).status.success());

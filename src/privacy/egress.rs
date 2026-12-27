@@ -80,7 +80,12 @@ fn live(db: &Connection, r: &Request, grant: &Grant) -> Result<()> {
     Ok(())
 }
 
-fn approved(db: &Connection, r: &Request, grant: &Grant) -> Result<Envelope> {
+fn approved(
+    db: &Connection,
+    r: &Request,
+    grant: &Grant,
+    intent: Option<&str>,
+) -> Result<Envelope> {
     if grant.task != r.task
         || grant.revision != r.revision
         || grant.session != r.session
@@ -116,7 +121,7 @@ fn approved(db: &Connection, r: &Request, grant: &Grant) -> Result<Envelope> {
         formula: r.formula,
         audit: r.audit,
     };
-    if binding(r, &envelope)? != signature {
+    if binding(r, &envelope, intent)? != signature {
         return Err(BLOCK);
     }
     Ok(envelope)
@@ -257,16 +262,6 @@ struct Review {
     verdict: String,
 }
 
-fn stage(root: &Path, formula: Formula, raw: &str) -> Result<Value> {
-    let path = root.join("formula-owner.json");
-    let spec: Value = read(&path)?;
-    if spec["operation"] != json!(formula.operation) || spec["amount"] != formula.amount {
-        return Err(BLOCK);
-    }
-    let host = spec["host"].as_str().ok_or(BLOCK)?;
-    crate::memory::stage_delegated(root, host, raw, &path)
-}
-
 pub(super) fn send(
     root: &Path,
     store: &mut SqliteStore,
@@ -274,7 +269,8 @@ pub(super) fn send(
     mut r: Request,
 ) -> Result<Value> {
     let grant = permit(root)?;
-    let envelope = approved(db, &r, &grant)?;
+    let intent = r.formula.map(|f| owner_spec(root, f)).transpose()?;
+    let envelope = approved(db, &r, &grant, intent.as_deref())?;
     let local = crate::chat::agent_config(root.join("privacy-model.json").as_os_str())?;
     if !local.budget_is_in(root) {
         return Err(BLOCK);
@@ -289,7 +285,10 @@ pub(super) fn send(
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|_| BLOCK)?;
     authorized(store, &r)?;
-    if grant != permit(root)? || approved(&tx, &r, &grant)? != envelope {
+    if grant != permit(root)?
+        || r.formula.map(|f| owner_spec(root, f)).transpose()? != intent
+        || approved(&tx, &r, &grant, intent.as_deref())? != envelope
+    {
         return Err(BLOCK);
     }
     tx.execute(
@@ -356,8 +355,13 @@ pub(super) fn send(
     live(db, &r, &grant)?;
     let mut report =
         json!({"tokens":counts.total_tokens,"microusd":charged,"request":grant.request});
-    if let Some(formula) = envelope.formula {
-        report["stage"] = stage(root, formula, raw)?;
+    if let Some(spec) = intent {
+        if crate::memory::delegated_spec(&root.join("formula-owner.json"))? != spec {
+            return Err(BLOCK);
+        }
+        let owner: Value = serde_json::from_str(&spec).map_err(|_| BLOCK)?;
+        let host = owner["host"].as_str().ok_or(BLOCK)?;
+        report["stage"] = crate::memory::stage_delegated(root, host, raw, &spec)?;
         return Ok(report);
     }
     let first = &envelope.observations[0];
