@@ -185,11 +185,14 @@ fn read_monitor(root: &Path, config: &Inventory) -> Result<Vec<(usize, Sample)>>
             return Err(DENIED);
         }
         seen[i] = true;
-        batch.push((i, Sample {
-            state: record.state,
-            observed_ms: record.observed_ms,
-            metric: record.metric,
-        }));
+        batch.push((
+            i,
+            Sample {
+                state: record.state,
+                observed_ms: record.observed_ms,
+                metric: record.metric,
+            },
+        ));
     }
     Ok(batch)
 }
@@ -202,7 +205,8 @@ fn sample(root: &Path, config: &Inventory) -> Result<Vec<(usize, Sample)>> {
             Source::Linux {} => probe::linux(),
             Source::Http { port } => probe::http(port),
             Source::Docker {} | Source::Pve {} => {
-                let ready = crate::diagnostics::watch(root, matches!(entity.source, Source::Docker {}))?;
+                let ready =
+                    crate::diagnostics::watch(root, matches!(entity.source, Source::Docker {}))?;
                 Reading {
                     state: match ready {
                         Some(true) => State::Up,
@@ -213,11 +217,14 @@ fn sample(root: &Path, config: &Inventory) -> Result<Vec<(usize, Sample)>> {
                 }
             }
         };
-        batch.push((i, Sample {
-            observed_ms: now()?,
-            state: reading.state,
-            metric: reading.metric,
-        }));
+        batch.push((
+            i,
+            Sample {
+                observed_ms: now()?,
+                state: reading.state,
+                metric: reading.metric,
+            },
+        ));
     }
     Ok(batch)
 }

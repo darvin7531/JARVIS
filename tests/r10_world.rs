@@ -58,8 +58,9 @@ fn correlated_outage_survives_reopen_without_duplicate_events() {
         ]}),
     );
     assert_eq!(w.run("show", true)["entities"][0]["state"], "unknown");
-    for i in 0..24 {
-        let ts = now();
+    let first_ms = now() - 1000;
+    for i in 0_u128..24 {
+        let ts = first_ms + i;
         w.write(
             "monitor.json",
             json!([
@@ -74,6 +75,7 @@ fn correlated_outage_survives_reopen_without_duplicate_events() {
     let snapshot = w.run("show", true);
     let event = &snapshot["events"][0];
     assert_eq!(event["entity"], "db");
+    assert_eq!(snapshot["entities"][1]["observed_ms"], json!(first_ms + 23));
     assert_eq!(event["transition"], "opened");
     assert_eq!(event["source"], "monitor");
     assert_eq!(event["schema_version"], 1);
@@ -105,7 +107,7 @@ fn bad_batches_are_atomic_stale_is_not_failure_and_writers_back_off() {
     let ts = now() - 3000;
     let a = json!({"id":"a","observed_ms":ts,"state":"up","metric":9});
     let b = json!({"id":"b","observed_ms":ts-61000,"state":"down"});
-    w.write("monitor.json", json!([a,b]));
+    w.write("monitor.json", json!([a, b]));
     let snapshot = w.run("ingest", true);
     assert_eq!(snapshot["entities"][1]["state"], "stale");
     assert_eq!(snapshot["events"], json!([]));
@@ -113,7 +115,7 @@ fn bad_batches_are_atomic_stale_is_not_failure_and_writers_back_off() {
     for batch in [
         json!([down, {"id":"b","observed_ms":ts-62000,"state":"up"}]),
         json!([down, {"id":"b","observed_ms":ts+60000,"state":"up"}]),
-        json!([down,down]),
+        json!([down, down]),
         json!([{"id":"a","observed_ms":ts,"state":"down"}]),
         json!([{"id":"a","observed_ms":ts+2,"state":"down","raw":"blocked"}]),
         json!(vec![down.clone(); 65]),
@@ -219,4 +221,52 @@ fn debounce_cooldown_and_history_bound_follow_observation_time() {
     assert_eq!(events.len(), 128);
     assert_eq!(events[0]["observed_ms"], json!(base + 210));
     assert_eq!(events[127]["transition"], "recovered");
+}
+
+#[test]
+fn a_stopped_health_service_is_one_outage_until_a_confirmed_recovery() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") {
+        return;
+    }
+    let w = World::new("health");
+    let service = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = service.local_addr().unwrap();
+    w.write(
+        "world.json",
+        json!({"entities":[{"id":"api","source":{"kind":"http","port":addr.port()},"ttl_ms":60000}]}),
+    );
+    let live = |listener: TcpListener| {
+        let worker = std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let request = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            let mut actual = vec![0; request.len()];
+            client.read_exact(&mut actual).unwrap();
+            assert_eq!(actual, request.as_bytes());
+            client.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            // Client closes first so the same port can be rebound for recovery.
+            assert_eq!(client.read(&mut [0]).unwrap(), 0);
+        });
+        let report = w.run("sample", true);
+        worker.join().unwrap();
+        assert_eq!(report["entities"][0]["state"], "up");
+        report
+    };
+    assert_eq!(live(service)["events"], json!([]));
+    let down = w.run("sample", true);
+    assert_eq!(down["entities"][0]["state"], "down");
+    assert_eq!(down["events"][0]["transition"], "opened");
+    assert_eq!(w.run("sample", true)["events"], down["events"]);
+    let recovered = live(TcpListener::bind(addr).unwrap());
+    assert_eq!(recovered["events"][1]["transition"], "recovered");
+    assert_eq!(
+        recovered["events"][1]["correlation_id"],
+        down["events"][0]["correlation_id"]
+    );
 }

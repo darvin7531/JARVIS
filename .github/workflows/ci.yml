@@ -14,6 +14,7 @@ jobs:
           components: rustfmt, clippy
       - name: Check R10 perception and incident correlation
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
           cargo test --locked --no-fail-fast --test r10_world --test r10_probes -- --nocapture
           cargo test --locked --bin jarvis world:: -- --nocapture
       - name: Check R09 integration and report workflow measurements

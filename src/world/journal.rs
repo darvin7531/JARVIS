@@ -72,7 +72,12 @@ struct World {
 
 pub(super) fn open(root: &Path) -> Result<Connection> {
     let path = root.join("world.sqlite3");
-    match File::options().create_new(true).write(true).mode(0o600).open(&path) {
+    match File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+    {
         Ok(_) => (),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             owner_file(&path)?;
@@ -135,11 +140,13 @@ impl World {
                 (true, State::Up, _) => "recovered",
                 (true, State::Down, Some(j)) if j != i => "merged",
                 (false, State::Down, Some(j)) if j == i => {
-                    let elapsed = sample.observed_ms.saturating_sub(slot.down_since.ok_or(IO)?);
+                    let elapsed = sample
+                        .observed_ms
+                        .saturating_sub(slot.down_since.ok_or(IO)?);
                     if elapsed < config.debounce_ms
-                        || slot
-                            .closed_ms
-                            .is_some_and(|t| sample.observed_ms.saturating_sub(t) < config.cooldown_ms)
+                        || slot.closed_ms.is_some_and(|t| {
+                            sample.observed_ms.saturating_sub(t) < config.cooldown_ms
+                        })
                     {
                         continue;
                     }
@@ -172,7 +179,12 @@ impl World {
                 entity: entity.id.clone(),
                 observed_ms: sample.observed_ms,
                 received_ms: now,
-                severity: if transition == "opened" { "error" } else { "info" }.into(),
+                severity: if transition == "opened" {
+                    "error"
+                } else {
+                    "info"
+                }
+                .into(),
                 classification: if public { "public" } else { "internal" }.into(),
                 correlation_id,
                 transition: transition.into(),
@@ -231,21 +243,31 @@ pub(super) fn update(
         .map_err(|_| IO)?;
     }
     tx.commit().map_err(|_| BUSY)?;
-    let entities: Vec<_> = config.entities.iter().enumerate().map(|(i, e)| {
-        let slot = &world.slots[i];
-        json!({
-            "id":e.id,"source":e.source.name(),"state":states[i],"ttl_ms":e.ttl_ms,
-            "depends_on":e.depends_on,"observed_ms":slot.last.map(|s| s.observed_ms),
-            "expires_ms":slot.last.map(|s| s.observed_ms.saturating_add(e.ttl_ms)),
-            "metric":slot.last.and_then(|s| s.metric),
-            "cause":causes[i].map(|j| &config.entities[j].id),
-            "correlation_id":causes[i].and_then(|j| world.slots[j].incident.as_ref())
+    let entities: Vec<_> = config
+        .entities
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let slot = &world.slots[i];
+            json!({
+                "id":e.id,"source":e.source.name(),"state":states[i],"ttl_ms":e.ttl_ms,
+                "depends_on":e.depends_on,"observed_ms":slot.last.map(|s| s.observed_ms),
+                "expires_ms":slot.last.map(|s| s.observed_ms.saturating_add(e.ttl_ms)),
+                "metric":slot.last.and_then(|s| s.metric),
+                "cause":causes[i].map(|j| &config.entities[j].id),
+                "correlation_id":causes[i].and_then(|j| world.slots[j].incident.as_ref())
+            })
         })
-    }).collect();
+        .collect();
     Ok(json!({"as_of_ms":at,"entities":entities,"events":world.events}))
 }
 
-pub(super) fn remember(db: &mut Connection, config: &Inventory, root: &Path, id: &str) -> Result<i64> {
+pub(super) fn remember(
+    db: &mut Connection,
+    config: &Inventory,
+    root: &Path,
+    id: &str,
+) -> Result<i64> {
     let (_, world) = load(db, config)?;
     let event = world.events.iter().find(|e| e.id == id).ok_or(DENIED)?;
     if event.transition != "opened" || event.classification != "public" {
