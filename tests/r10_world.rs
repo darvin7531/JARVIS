@@ -245,7 +245,8 @@ fn a_stopped_health_service_is_one_outage_until_a_confirmed_recovery() {
             client
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
-            let request = format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
+            let request =
+                format!("GET /health HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
             let mut actual = vec![0; request.len()];
             client.read_exact(&mut actual).unwrap();
             assert_eq!(actual, request.as_bytes());
