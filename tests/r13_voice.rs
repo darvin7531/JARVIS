@@ -199,6 +199,57 @@ fn pause_resume_and_stale_cancel_are_scoped_to_the_active_turn() {
 }
 
 #[test]
+fn cancel_stops_speech_even_when_the_audio_pipe_is_full() {
+    let lab = Lab::new("blocked", 1, true);
+    save(
+        &lab.0.join("bin/jarvis-listen"),
+        r#"#!/usr/bin/python3
+print('{"text":"ping","samples":512,"stt_ms":1}')
+"#,
+        0o700,
+    );
+    save(
+        &lab.0.join("bin/jarvis-speak"),
+        r#"#!/usr/bin/python3
+import json,sys
+assert json.loads(sys.stdin.readline())['text']=='pong'
+frame = bytes([7,0]) * 1000000
+sys.stdout.buffer.write(len(frame).to_bytes(4, 'little') + frame)
+"#,
+        0o700,
+    );
+    let mut child = lab.command("pipe").spawn().unwrap();
+    drop(child.stdin.take());
+    let mut events = BufReader::new(child.stderr.take().unwrap()).lines();
+    let mut speaking = false;
+    for event in &mut events {
+        let msg: Value = serde_json::from_str(&event.unwrap()).unwrap();
+        if msg["voice"] == "speaking" {
+            let id = msg["turn_id"].as_str().unwrap();
+            assert!(lab
+                .command("cancel")
+                .arg(id)
+                .output()
+                .unwrap()
+                .status
+                .success());
+            speaking = true;
+            break;
+        }
+    }
+    assert!(speaking);
+    let end = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(!out.stdout.is_empty() && out.stdout.len() < 2_000_000);
+    assert!(events.any(|event| event.unwrap().contains("cancelled")));
+}
+
+#[test]
 fn release_closes_capture_and_pause_holds_audio_until_resumed() {
     let lab = Lab::new("ptt", 1, true);
     save(

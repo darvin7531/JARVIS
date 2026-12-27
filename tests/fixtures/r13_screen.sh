@@ -4,7 +4,8 @@ set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]
 sudo apt-get update -qq
 sudo apt-get install -y --no-install-recommends sway grim wtype python3-gi python3-gi-cairo \
-    gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 fonts-dejavu-core
+    gir1.2-gtk-3.0 gir1.2-gtklayershell-0.1 fonts-dejavu-core \
+    pipewire-bin pipewire wireplumber mako-notifier libnotify-bin dbus-daemon
 umask 077
 export XDG_RUNTIME_DIR
 XDG_RUNTIME_DIR=$(mktemp -d "${RUNNER_TEMP:?}/r13.XXXXXXXX")
@@ -147,3 +148,4 @@ for case in ('ok', 'changed', 'replay', 'malformed'):
         assert len(events) == {'ok':4, 'changed':5, 'replay':3, 'malformed':3}[case], events
         print('headless screen:', case, flush=True)
 PY
+dbus-run-session -- bash tests/fixtures/r13_pipewire.sh

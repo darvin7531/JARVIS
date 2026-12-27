@@ -218,9 +218,11 @@ fn capture(turn: &Turn<'_>, listener: &mut Process, source: &mut dyn Read) -> Re
         let limit = CHUNK.min(960_000 - sent);
         let Some(n) = progress(turn, || source.read(&mut buffer[..limit]))? else {
             continue;
-
+        };
         if n == 0 {
-            if turn.live { return Err(DEVICE); }
+            if turn.live {
+                return Err(DEVICE);
+            }
             break;
         }
         let mut bytes = &buffer[..n];
@@ -231,7 +233,10 @@ fn capture(turn: &Turn<'_>, listener: &mut Process, source: &mut dyn Read) -> Re
             }
             match input.write(bytes) {
                 Ok(0) => return Err(ENGINE),
-                Ok(n) => { bytes = &bytes[n..]; sent += n; }
+                Ok(n) => {
+                    bytes = &bytes[n..];
+                    sent += n;
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => tick(turn)?,
                 Err(e) if e.kind() == io::ErrorKind::BrokenPipe => return Ok(()),
                 Err(_) => return Err(IO),
@@ -244,10 +249,16 @@ fn capture(turn: &Turn<'_>, listener: &mut Process, source: &mut dyn Read) -> Re
 pub(super) fn listen(turn: &Turn<'_>) -> Result<Transcript> {
     let mut listener = engine(turn, "jarvis-listen")?;
     if turn.live {
-        let id = indicator(turn, "Микрофон включён · отпустите клавишу для завершения", None)?;
+        let id = indicator(
+            turn,
+            "Микрофон включён · отпустите клавишу для завершения",
+            None,
+        )?;
         let result = (|| {
             turn.check()?;
-            if turn.released.load(Ordering::Acquire) { return Err("voice_no_speech"); }
+            if turn.released.load(Ordering::Acquire) {
+                return Err("voice_no_speech");
+            }
             let mut mic = pipewire(true)?;
             capture(turn, &mut listener, mic.0.stdout.as_mut().ok_or(DEVICE)?)
         })();
@@ -294,7 +305,9 @@ fn read(turn: &Turn<'_>, input: &mut impl Read, mut bytes: &mut [u8]) -> Result<
 
 fn write(turn: &Turn<'_>, out: &mut dyn Write, mut bytes: &[u8]) -> Result<()> {
     while !bytes.is_empty() {
-        while turn.paused.load(Ordering::Acquire) { tick(turn)?; }
+        while turn.paused.load(Ordering::Acquire) {
+            tick(turn)?;
+        }
         match progress(turn, || out.write(bytes))? {
             Some(0) => return Err(DEVICE),
             Some(n) => bytes = &bytes[n..],
@@ -305,12 +318,22 @@ fn write(turn: &Turn<'_>, out: &mut dyn Write, mut bytes: &[u8]) -> Result<()> {
 }
 
 pub(super) fn play(turn: &Turn<'_>, receive: mpsc::Receiver<String>) -> Result<Playback> {
-    let first = receive.recv().map_err(|_| if turn.cancelled.load(Ordering::Acquire) { CANCEL } else { "voice_empty_reply" })?;
+    let first = receive.recv().map_err(|_| {
+        if turn.cancelled.load(Ordering::Acquire) {
+            CANCEL
+        } else {
+            "voice_empty_reply"
+        }
+    })?;
     turn.check()?;
     let mut speaker = engine(turn, "jarvis-speak")?;
     let mut input = speaker.0.stdin.take().ok_or(IO)?;
     let mut output = speaker.0.stdout.take().ok_or(IO)?;
-    let mut device = if turn.live { Some(pipewire(false)?) } else { None };
+    let mut device = if turn.live {
+        Some(pipewire(false)?)
+    } else {
+        None
+    };
     let mut sink: Box<dyn Write> = match device.as_mut() {
         Some(proc) => Box::new(proc.0.stdin.take().ok_or(DEVICE)?),
         None => Box::new(pipe(false)?),
