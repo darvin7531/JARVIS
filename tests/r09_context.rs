@@ -599,6 +599,10 @@ fn side_questions_have_no_tools_history_or_main_authority() {
 #[test]
 fn same_model_restart_rechecks_displayed_budget_and_consumes_each_pause_once() {
     let f = Fixture::new("resume");
+    let mut profile = f.config.clone();
+    profile["models"][0]["context"]["prefer_compact"] = json!(true);
+    profile["models"][0]["context"]["preferred_input_tokens"] = json!(5000);
+    fs::write(f.root.join("old"), profile.to_string()).unwrap();
     let mut owner = f.owner.clone();
     owner["checkpoint_after_reads"] = json!([1, 2]);
     owner["max_steps"] = json!(3);
@@ -655,6 +659,13 @@ fn same_model_restart_rechecks_displayed_budget_and_consumes_each_pause_once() {
         1
     );
     assert_eq!(f.scalar("SELECT count(*) FROM tool_executions"), 3);
+    let inspect = f.run(&["context", "inspect", "."], b"");
+    let report: Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    let last = &report["samples"][0];
+    assert_eq!(last["compaction_reason"], "owner");
+    assert_eq!(last["preferred_input_tokens"], 5000);
+    assert_eq!(last["tool_context"], "claim_only");
+    assert!(last["sections_bytes"]["retrieval"].as_u64().unwrap() > 0);
     assert!(!run().status.success());
 }
 

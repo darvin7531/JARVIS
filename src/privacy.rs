@@ -131,9 +131,7 @@ fn id(text: &str) -> bool {
 
 fn read<T: serde::de::DeserializeOwned>(file: std::fs::File) -> Result<T> {
     let mut buf = Vec::new();
-    file.take(65537)
-        .read_to_end(&mut buf)
-        .map_err(|_| BLOCK)?;
+    file.take(65537).read_to_end(&mut buf).map_err(|_| BLOCK)?;
     if buf.len() > 65536 || buf.iter().find(|c| !c.is_ascii_whitespace()) != Some(&b'{') {
         return Err(BLOCK);
     }
