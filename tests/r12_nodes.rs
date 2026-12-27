@@ -77,11 +77,27 @@ fn two_nodes_reconnect_without_crossing_scopes_and_revocation_drops_pending_work
     let offline = w.call("status", &["desk"], true);
     assert_eq!(offline["connected"], false);
     assert_eq!(offline["commands"][0]["state"], "queued");
+    private(
+        &w.0.join("world.json"),
+        &json!({"entities":[{"id":"desk","source":{"kind":"node","capability":"heartbeat"},"ttl_ms":60000}]}),
+    );
+    let view = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["world", "show"])
+            .arg(&w.0)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["entities"][0].clone()
+    };
+    assert_eq!(view()["state"], "unknown");
     w.sync("srv");
     w.sync("desk");
     let server = w.call("status", &["srv"], true);
     let desk = w.call("status", &["desk"], true);
     assert_eq!(desk["connected"], true);
+    assert_eq!(view()["state"], "up");
+    assert_eq!(view()["observed_ms"], desk["commands"][0]["observed_ms"]);
     assert_eq!(desk["commands"][0]["value"], 1);
     assert_eq!(server["commands"][0]["state"], "done");
     assert!(server["commands"][0]["value"].is_u64());
@@ -92,6 +108,7 @@ fn two_nodes_reconnect_without_crossing_scopes_and_revocation_drops_pending_work
     w.call("queue", &["desk", "heartbeat", "30000"], false);
     let revoked = w.call("status", &["desk"], true);
     assert_eq!(revoked["revoked"], true);
+    assert!(view()["metric"].is_null());
     assert_eq!(revoked["connected"], false);
     assert_eq!(revoked["commands"][1]["state"], "revoked");
     w.call("enroll", &["desk"], true);
@@ -100,4 +117,88 @@ fn two_nodes_reconnect_without_crossing_scopes_and_revocation_drops_pending_work
     let again = w.call("status", &["desk"], true);
     assert_eq!(again["commands"].as_array().unwrap().len(), 1);
     assert_eq!(again["commands"][0]["state"], "done");
+}
+
+#[test]
+fn queue_is_bounded_expired_and_pinned_to_the_reviewed_profile() {
+    let w = Lab::new("bounds");
+    w.add("desk", "desktop", "heartbeat");
+    w.call("queue", &["desk", "heartbeat", "60001"], false);
+    w.call("queue", &["desk", "heartbeat", "1"], true);
+    std::thread::sleep(Duration::from_millis(5));
+    w.call("sync", &["desk"], false);
+    let state = w.call("status", &["desk"], true);
+    assert_eq!(state["commands"][0]["state"], "expired");
+    for _ in 0..16 {
+        w.call("queue", &["desk", "heartbeat", "30000"], true);
+    }
+    w.call("queue", &["desk", "heartbeat", "30000"], false);
+    w.call("cancel", &["desk", "2"], true);
+    w.call("queue", &["desk", "heartbeat", "30000"], true);
+    let path = w.0.join("desk.json");
+    let mut profile: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    profile["role"] = json!("server");
+    private(&path, &profile);
+    w.call("enroll", &["desk"], false);
+    w.call("sync", &["desk"], false);
+    let state = w.call("status", &["desk"], true);
+    assert_eq!(state["commands"][1]["state"], "cancelled");
+    assert!(state["error"].is_null());
+}
+
+#[test]
+fn lost_reply_reuses_the_original_event_and_revocation_fences_a_late_reply() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::process::Stdio;
+
+    let w = Lab::new("loss");
+    w.add("desk", "desktop", "heartbeat");
+    let path = w.0.join("desk/node.sock");
+    let interrupt = |revoke: bool| {
+        w.call("queue", &["desk", "heartbeat", "30000"], true);
+        let listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut sync = cli().arg("sync").arg(&w.0).arg("desk").spawn().unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut socket = loop {
+            if let Ok((socket, _)) = listener.accept() {
+                break socket;
+            }
+            assert!(sync.try_wait().unwrap().is_none() && Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut bytes = Vec::new();
+        BufReader::new(&socket).read_until(b'\n', &mut bytes).unwrap();
+        let mut endpoint = cli()
+            .arg("stdio")
+            .arg(w.0.join("desk"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        endpoint.stdin.take().unwrap().write_all(&bytes).unwrap();
+        let reply = endpoint.wait_with_output().unwrap();
+        assert!(reply.status.success());
+        let event: Value = serde_json::from_slice(&reply.stdout).unwrap();
+        if revoke {
+            w.call("revoke", &["desk"], true);
+            socket.write_all(&reply.stdout).unwrap();
+        }
+        drop(socket);
+        assert!(!sync.wait().unwrap().success());
+        fs::remove_file(&path).unwrap();
+        event
+    };
+    let first = interrupt(false);
+    w.sync("desk");
+    let events = w.call("status", &["desk"], true)["commands"].clone();
+    assert_eq!(events.as_array().unwrap().len(), 1);
+    assert_eq!(events[0]["observed_ms"], first["observed_ms"]);
+    assert_eq!(events[0]["sequence"], first["request"]["sequence"]);
+    interrupt(true);
+    let events = w.call("status", &["desk"], true)["commands"].clone();
+    assert_eq!(events[1]["state"], "revoked");
+    assert!(events[1]["value"].is_null());
 }

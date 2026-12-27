@@ -13,7 +13,10 @@ jobs:
           toolchain: 1.89.0
           components: rustfmt, clippy
       - name: Check R12 node enrollment and reconnect
-        run: cargo test --locked --test r12_nodes -- --nocapture
+        run: |
+          cargo test --locked --no-fail-fast --test r12_nodes --test r12_endpoint --test r12_ipc -- --nocapture
+          cargo build --locked
+          bash tests/fixtures/nodes_ssh.sh
       - name: Check R11 scheduling and notification delivery
         run: |
           cargo test --locked --no-fail-fast --test r11_proactive --test r11_incidents --test r11_idle --test r11_runbook -- --nocapture

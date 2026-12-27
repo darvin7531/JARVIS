@@ -283,6 +283,23 @@ pub(super) fn update(
         .map_err(|_| IO)?;
     }
     tx.commit().map_err(|_| BUSY)?;
+    // Never persist remote values twice. Revocation must hide them on the next view,
+    // including `show`, without an extra poll or a cross-database cleanup job.
+    let mut states = states;
+    for (i, entity) in config.entities.iter().enumerate() {
+        if let Source::Node { capability } = entity.source {
+            let slot = &mut world.slots[i];
+            slot.last = crate::nodes::observation(root, &entity.id, capability)
+                .ok()
+                .flatten()
+                .map(|(observed_ms, value)| Sample {
+                    observed_ms,
+                    state: State::Up,
+                    metric: Some(value),
+                });
+            states[i] = slot.state(entity, at);
+        }
+    }
     let entities: Vec<_> = config
         .entities
         .iter()

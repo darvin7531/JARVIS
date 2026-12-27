@@ -19,6 +19,10 @@ const DENIED: Error = Error::Chat("world_denied");
 const BUSY: Error = Error::Chat("world_busy");
 const MAX_ENTITIES: usize = 64;
 
+pub(crate) fn available_kib() -> Option<u64> {
+    probe::linux().metric
+}
+
 pub(crate) struct Incident {
     pub(crate) entity: String,
     pub(crate) id: String,
@@ -31,6 +35,7 @@ enum Source {
     Linux {},
     Http { port: u16 },
     Monitor {},
+    Node { capability: crate::nodes::Capability },
     Docker {},
     Pve {},
 }
@@ -41,6 +46,7 @@ impl Source {
             Self::Linux {} => "linux",
             Self::Http { .. } => "http",
             Self::Monitor {} => "monitor",
+            Self::Node { .. } => "node",
             Self::Docker {} => "docker",
             Self::Pve {} => "pve",
         }
@@ -208,7 +214,7 @@ fn sample(root: &Path, config: &Inventory) -> Result<Vec<(usize, Sample)>> {
     let mut batch = Vec::new();
     for (i, entity) in config.entities.iter().enumerate() {
         let reading = match entity.source {
-            Source::Monitor {} => continue,
+            Source::Monitor {} | Source::Node { .. } => continue,
             Source::Linux {} => probe::linux(),
             Source::Http { port } => probe::http(port),
             Source::Docker {} | Source::Pve {} => {
