@@ -12,6 +12,8 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Check R13 voice turns
+        run: cargo test --locked --test r13_voice -- --nocapture
       - name: Check R12 node enrollment and reconnect
         run: |
           cargo test --locked --no-fail-fast --test r12_nodes --test r12_endpoint --test r12_ipc -- --nocapture
