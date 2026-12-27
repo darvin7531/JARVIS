@@ -139,7 +139,9 @@ fn pinned_ollama_model_loop_completes_and_verifies() {
 #[test]
 fn configured_model_decides_again_using_untrusted_observation() {
     let long: &'static str = Box::leak("x".repeat(8000).into_boxed_str());
+    let repeated: &'static str = Box::leak("repeat-".repeat(200).into_boxed_str());
     for (case, value) in [
+        ("compact", repeated),
         ("repeat", "repeat"),
         ("finish", "finish"),
         ("revoked", "finish"),
@@ -245,7 +247,8 @@ fn configured_model_decides_again_using_untrusted_observation() {
                 "v1_drop" | "v1_array" => 4,
                 "v1_changed" => 2,
                 _ if case.starts_with("v1") => 3,
-                "repeat" | "two_tools" | "inert_first" | "write_sequence" | "write_replay" => 3,
+                "compact" | "repeat" | "two_tools" | "inert_first" | "write_sequence"
+                | "write_replay" => 3,
                 _ => 2,
             };
             let mut prompts = Vec::new();
@@ -449,6 +452,9 @@ fn configured_model_decides_again_using_untrusted_observation() {
             owner["inert_text"] = json!("repeat");
         }
         let mut config = json!({"models":[{"name":"model","tier":"t1","capabilities":["text"],"allowed_data":["public"],"trusted_no_truncation":true,"port":port}],"limits":{"max_tokens":100},"budget":{"workspace":root,"limit_tokens":50000,"max_input_tokens":12000}});
+        if case == "compact" {
+            config["models"][0]["context"] = json!({"window_tokens":4600,"template_tokens":64});
+        }
         if case.starts_with("v1") {
             config["models"][0]["trusted_local"] = json!(true);
             owner["review_expected"] = json!("ready");
@@ -530,6 +536,7 @@ fn configured_model_decides_again_using_untrusted_observation() {
             matches!(
                 case,
                 "repeat"
+                    | "compact"
                     | "finish"
                     | "v1"
                     | "v1_fix"
@@ -609,6 +616,43 @@ fn configured_model_decides_again_using_untrusted_observation() {
         assert_eq!(first_prompt["resource"], "mock/item");
         assert_eq!(first_prompt["completed_actions_untrusted"], json!([]));
         let next_prompt: Value = serde_json::from_str(&prompts[1]).unwrap();
+        if case == "compact" {
+            let final_prompt: Value = serde_json::from_str(&prompts[2]).unwrap();
+            for (step, prompt) in [(1, &next_prompt), (2, &final_prompt)] {
+                assert_eq!(prompt["objective"], "Observe the item.");
+                assert_eq!(prompt["resource"], "mock/item");
+                assert_eq!(prompt["data_class"], "public");
+                assert_eq!(prompt.to_string().matches(value).count(), step);
+                assert_eq!(prompt["observation_views"][step - 1]["text"], value);
+                assert_eq!(prompt["observation_views"][step - 1]["untrusted"], true);
+                let actions = prompt["completed_actions_untrusted"].as_array().unwrap();
+                assert_eq!(actions.len(), step);
+                for (i, action) in actions.iter().enumerate() {
+                    assert_eq!(action["observation_index"], i);
+                    assert_eq!(action["request"]["resource"], "mock/item");
+                }
+            }
+            assert!(final_prompt.get("tools").is_none());
+            let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+            let raw: String = db.query_row(
+                "SELECT event FROM events WHERE task_id='task' AND revision=1 AND event LIKE '%mock_decision%' ORDER BY id DESC LIMIT 1",
+                [], |r| r.get(0),
+            ).unwrap();
+            let event: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(event["step"], 3);
+            assert_eq!(event["context"]["version"], 1);
+            assert_eq!(event["context"]["revision"], 1);
+            let outcomes: String = db.query_row(
+                "SELECT json_group_array(id) FROM (SELECT id FROM events WHERE task_id='task' AND revision=1 AND event LIKE '%tool_execution_outcome%' ORDER BY id LIMIT 2)",
+                [], |r| r.get(0),
+            ).unwrap();
+            assert_eq!(event["context"]["outcomes"].to_string(), outcomes);
+            assert!(!raw.contains("approval") && !raw.contains("repeat-"));
+            let used: i64 = db.query_row("SELECT used FROM tool_budget", [], |r| r.get(0)).unwrap();
+            assert_eq!(used, 3);
+            std::fs::remove_dir_all(root).unwrap();
+            continue;
+        }
         let shown = next_prompt["observations_untrusted"][0].as_str().unwrap();
         assert_eq!(
             next_prompt["observation_views"][0]["classification"],
