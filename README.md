@@ -4,6 +4,10 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
+### Proactive rules (R11)
+
+`jarvis proactive tick ROOT` evaluates one due rule. `jarvis proactive inbox ROOT` lists its durable notices. [Schedules, incident rules and opt-in idle workers](docs/R11.md).
+
 ### Perception (R10)
 
 `jarvis world show ROOT` reports the latest observations without probing. Use `world sample` for local checks or `world ingest` for an existing monitor. [Inventory, freshness and incident correlation](docs/R10.md).

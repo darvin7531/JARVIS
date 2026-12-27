@@ -87,4 +87,96 @@ fn scheduled_notice_survives_restart_yields_to_foreground_and_is_delivered_once(
     w.call("ack", &[&id], true);
     w.run("tick");
     assert_eq!(w.run("inbox")["notifications"], json!([]));
+    fs::remove_file(w.0.join("proactive.sqlite3")).unwrap();
+    w.call("tick", &[], false);
+    assert!(!w.0.join("proactive.sqlite3").exists());
+}
+
+#[test]
+fn policy_controls_do_not_reset_dedup_or_authorize_a_write() {
+    let w = Workspace::new("controls");
+    let mut rule = reminder();
+    w.config(json!({"rules":[rule],"disabled":true}));
+    assert_eq!(w.run("tick")["status"], "paused");
+    w.config(json!({"rules":[rule]}));
+    w.run("pause");
+    assert_eq!(w.run("tick")["status"], "paused");
+    w.run("resume");
+    let mut bad = reminder();
+    bad["action"] = json!({"kind":"write","command":"touch"});
+    w.config(json!({"rules":[bad]}));
+    w.call("tick", &[], false);
+    w.config(json!({"rules":[rule, rule]}));
+    w.call("tick", &[], false);
+    w.config(json!({"rules":[rule]}));
+    let lock = fs::File::open(w.0.join("proactive.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(w.run("tick")["status"], "busy");
+    drop(lock);
+    assert_eq!(w.run("inbox")["notifications"], json!([]));
+    assert_eq!(w.run("tick")["status"], "notified");
+    rule["budget"] = json!(4);
+    w.config(json!({"rules":[rule]}));
+    w.call("tick", &[], false);
+    assert_eq!(w.run("inbox")["notifications"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn daemon_handles_an_empty_queue_and_persists_delivery_across_restart() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    struct Guard(std::process::Child);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let w = Workspace::new("daemon");
+    let cfg = w.0.join("worker.json");
+    let socket = w.0.join("daemon.sock");
+    let worker = json!({"store":w.0,"owners":[],"proactive":true});
+    fs::write(&cfg, worker.to_string()).unwrap();
+    let mut second = reminder();
+    second["id"] = json!("second");
+    w.config(json!({"rules":[reminder(), second]}));
+    for expected in ["review", "second"] {
+        let mut daemon = Guard(
+            Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["daemon", "--config"])
+                .arg(&cfg)
+                .arg("--socket")
+                .arg(&socket)
+                .stdin(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            assert!(daemon.0.try_wait().unwrap().is_none());
+            assert!(Instant::now() < deadline, "missing notice for {expected}");
+            if socket.exists() {
+                let notices = w.run("inbox");
+                if notices["notifications"]
+                    .as_array()
+                    .unwrap()
+                    .last()
+                    .is_some_and(|n| n["rule"] == expected)
+                {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert_eq!(unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) }, 0);
+        while daemon.0.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(daemon.0.wait().unwrap().success());
+    }
+    let inbox = w.run("inbox");
+    assert_eq!(inbox["notifications"].as_array().unwrap().len(), 2);
 }

@@ -13,7 +13,9 @@ jobs:
           toolchain: 1.89.0
           components: rustfmt, clippy
       - name: Check R11 scheduling and notification delivery
-        run: cargo test --locked --test r11_proactive -- --nocapture
+        run: |
+          cargo test --locked --no-fail-fast --test r11_proactive --test r11_incidents --test r11_idle --test r11_runbook -- --nocapture
+          cargo test --locked --bin jarvis proactive:: -- --nocapture
       - name: Check R10 perception and incident correlation
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted

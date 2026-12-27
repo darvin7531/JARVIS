@@ -74,6 +74,44 @@ pub(super) fn summary(config: &Config, model: &Model) -> Result<Value, &'static 
     )
 }
 
+pub(crate) fn scheduled_stats(root: &std::path::Path, model: &str) -> Result<Value, &'static str> {
+    use std::os::unix::fs::MetadataExt;
+
+    let path = root.join("models.json");
+    let file = crate::world::owner_file(&path).map_err(|_| "invalid_config")?;
+    if file.metadata().map_err(|_| "invalid_config")?.mode() & 0o7777 != 0o600 {
+        return Err("invalid_config");
+    }
+    let config = super::read_config(file)?;
+    if !config.budget_is_in(root) {
+        return Err("invalid_config");
+    }
+    let mut matching = config.models.iter().filter(|m| m.name == model);
+    let selected = matching.next().ok_or("model_unavailable")?;
+    if matching.next().is_some() || model.is_empty() {
+        return Err("model_unavailable");
+    }
+    if selected.port == 0
+        || super::tier(&selected.tier).is_none()
+        || selected
+            .capabilities
+            .iter()
+            .any(|c| super::capability(c).is_none())
+    {
+        return Err("invalid_config");
+    }
+    let report = summary(&config, selected)?;
+    let groups = report["groups"].as_array().ok_or(STORAGE)?;
+    // Role and peak are the only fields that can carry raw text from the sidecar.
+    for group in groups {
+        serde_json::from_value::<Role>(group["role"].clone()).map_err(|_| STORAGE)?;
+        if !group["core_peak_kib"].is_null() && !group["core_peak_kib"].is_u64() {
+            return Err(STORAGE);
+        }
+    }
+    Ok(json!({"groups":groups}))
+}
+
 // A role participates once per revision. Include all inference for that revision in
 // its cost, including failed attempts and reviewers. Groups therefore overlap.
 const SUMMARY: &str = "
@@ -137,3 +175,60 @@ SELECT json_group_array(json_object(
     'input_tokens',input,'output_tokens',output,'missing_usage',missing,'latency_ms',latency,
     'mean_ms_to_verified',verified_ms,'tokens_per_verified',1.0*tokens/nullif(verified,0),
     'usd_per_verified',usd/nullif(verified,0),'retries',retries,'escalations',escalations)) FROM totals";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn scheduled_report_requires_private_local_config_and_only_exposes_groups() {
+        let root = std::env::temp_dir().join(format!("scheduled-stats-{}", std::process::id()));
+        let mut store = jarvis::storage::SqliteStore::create(&root).unwrap();
+        let id = store.reserve_tokens(1000, 100).unwrap().unwrap();
+        store.settle_tokens(id, 12).unwrap();
+        let config: Config = serde_json::from_value(json!({
+            "models":[{"name":"small","tier":"t1","port":1,"trusted_local":true,
+                "trusted_no_truncation":true,"allowed_data":["public"],"capabilities":["text"],
+                "roles":["conversation"],"context":{"window_tokens":1024,"template_tokens":32},
+                "calibration":{"revision":"r1","backend":"private-backend","template":"v1",
+                    "quantization":"q4","mode":"structured_json","run":1}}],
+            "budget":{"workspace":root,"max_input_tokens":512,"limit_tokens":1000}
+        }))
+        .unwrap();
+        let db = profile::open(&config, true).unwrap();
+        let evidence = json!({"suite":profile::SUITE,
+            "fingerprint":profile::fingerprint(&config, &config.models[0], false)});
+        db.execute("INSERT INTO runs VALUES(1,?)", [evidence.to_string()])
+            .unwrap();
+        db.execute_batch("CREATE TABLE context_log(id INTEGER PRIMARY KEY, sample TEXT NOT NULL)")
+            .unwrap();
+        db.execute(
+            "INSERT INTO calls VALUES(?,1,'conversation',1,5,1,10,2,NULL)",
+            [id],
+        )
+        .unwrap();
+        let path = root.join("models.json");
+        fs::write(&path, serde_json::to_vec(&config).unwrap()).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let report = scheduled_stats(&root, "small").unwrap();
+        assert_eq!(report["groups"][0]["calls"], 1);
+        assert_eq!(report["groups"][0]["input_tokens"], 10);
+        assert_eq!(report.as_object().unwrap().len(), 1);
+        assert!(!report.to_string().contains("private-backend"));
+        assert!(scheduled_stats(&root, "other").is_err());
+        let other = root.join("other");
+        fs::create_dir(&other).unwrap();
+        fs::copy(&path, other.join("models.json")).unwrap();
+        assert!(scheduled_stats(&other, "small").is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(scheduled_stats(&root, "small").is_err());
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        db.execute("UPDATE calls SET role='bad'", []).unwrap();
+        assert!(scheduled_stats(&root, "small").is_err());
+        drop(db);
+        drop(store);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

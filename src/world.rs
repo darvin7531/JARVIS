@@ -4,6 +4,7 @@ mod journal;
 mod probe;
 
 use crate::Error;
+pub(crate) use journal::incidents;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::ffi::OsString;
@@ -17,6 +18,12 @@ type Result<T> = std::result::Result<T, Error>;
 const DENIED: Error = Error::Chat("world_denied");
 const BUSY: Error = Error::Chat("world_busy");
 const MAX_ENTITIES: usize = 64;
+
+pub(crate) struct Incident {
+    pub(crate) entity: String,
+    pub(crate) id: String,
+    pub(crate) observed_ms: u64,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -229,17 +236,22 @@ fn sample(root: &Path, config: &Inventory) -> Result<Vec<(usize, Sample)>> {
     Ok(batch)
 }
 
-pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
-    let [action, dir, tail @ ..] = args.as_slice() else {
-        return Err(Error::InvalidArguments);
-    };
-    let root = Path::new(dir);
+fn inventory(root: &Path) -> Result<(Inventory, Vec<Vec<usize>>)> {
     let meta = root.symlink_metadata().map_err(|_| DENIED)?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
         return Err(DENIED);
     }
     let mut config: Inventory = input(&root.join("world.json"))?;
     let edges = config.validate()?;
+    Ok((config, edges))
+}
+
+pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
+    let [action, dir, tail @ ..] = args.as_slice() else {
+        return Err(Error::InvalidArguments);
+    };
+    let root = Path::new(dir);
+    let (config, edges) = inventory(root)?;
     let mut db = journal::open(root)?;
     let output = match (action.to_str(), tail) {
         (Some("remember"), [id]) => {

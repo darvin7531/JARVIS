@@ -113,7 +113,7 @@ impl Workflow {
         &self,
         store: &mut SqliteStore,
         nodes: &mut Results,
-        step: bool,
+        action: &str,
         finished: bool,
     ) -> Result<&'static str> {
         let mut previous_failed = false;
@@ -121,6 +121,9 @@ impl Workflow {
         let mut failed = false;
         let mut passed = false;
         for wave in &self.plan.waves {
+            if action == "runbook" && store.foreground_pending().map_err(|_| STORAGE)? {
+                return Err("foreground_pending");
+            }
             let mut ready = Vec::new();
             for node in wave {
                 let task = self.task(&node.id);
@@ -151,7 +154,7 @@ impl Workflow {
                 }
             }
             if !ready.is_empty() {
-                if advanced && step {
+                if advanced && action == "step" {
                     return Ok("paused");
                 }
                 for node in &ready {

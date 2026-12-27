@@ -70,6 +70,16 @@ struct World {
     events: VecDeque<Event>,
 }
 
+fn connect(path: &Path, mode: OpenFlags) -> Result<Connection> {
+    owner_file(path)?;
+    let flags = mode | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let db = Connection::open_with_flags(path, flags).map_err(|_| IO)?;
+    db.busy_timeout(std::time::Duration::ZERO).map_err(|_| IO)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")
+        .map_err(|_| IO)?;
+    Ok(db)
+}
+
 pub(super) fn open(root: &Path) -> Result<Connection> {
     let path = root.join("world.sqlite3");
     match File::options()
@@ -79,19 +89,12 @@ pub(super) fn open(root: &Path) -> Result<Connection> {
         .open(&path)
     {
         Ok(_) => (),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            owner_file(&path)?;
-        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
         Err(_) => return Err(DENIED),
     }
-    let db = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )
-    .map_err(|_| IO)?;
-    db.busy_timeout(std::time::Duration::ZERO).map_err(|_| IO)?;
+    let db = connect(&path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch(
-        "PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;
+        "PRAGMA secure_delete=ON;
          CREATE TABLE IF NOT EXISTS world_v1 (
            single INTEGER PRIMARY KEY CHECK(single=1), inventory TEXT NOT NULL, snapshot TEXT NOT NULL
          );",
@@ -125,6 +128,22 @@ fn load(db: &Connection, config: &Inventory) -> Result<(String, World)> {
 }
 
 impl World {
+    fn projection(
+        &self,
+        config: &Inventory,
+        edges: &[Vec<usize>],
+        at: u64,
+    ) -> (Vec<State>, Vec<Option<usize>>) {
+        let states: Vec<_> = self
+            .slots
+            .iter()
+            .zip(&config.entities)
+            .map(|(slot, e)| slot.state(e, at))
+            .collect();
+        let causes = graph::causes(edges, &states);
+        (states, causes)
+    }
+
     fn correlate(
         &mut self,
         db: &Connection,
@@ -198,6 +217,30 @@ impl World {
     }
 }
 
+pub(crate) fn incidents(root: &Path) -> Result<Vec<Incident>> {
+    let (config, edges) = inventory(root)?;
+    let db = connect(&root.join("world.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let (_, world) = load(&db, &config)?;
+    let (_, causes) = world.projection(&config, &edges, now()?);
+    let mut active = Vec::new();
+    // The opening event can expire from history while its slot remains open.
+    for (i, slot) in world.slots.into_iter().enumerate() {
+        if causes[i] != Some(i) {
+            continue;
+        }
+        let Some(id) = slot.incident else { continue };
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(IO);
+        }
+        active.push(Incident {
+            entity: config.entities[i].id.clone(),
+            id,
+            observed_ms: slot.last.ok_or(IO)?.observed_ms,
+        });
+    }
+    Ok(active)
+}
+
 pub(super) fn update(
     db: &mut Connection,
     config: &Inventory,
@@ -223,13 +266,7 @@ pub(super) fn update(
     for (i, observation) in batch {
         changed |= world.slots[i].apply(observation, &config.entities[i], at)?;
     }
-    let states: Vec<_> = world
-        .slots
-        .iter()
-        .zip(&config.entities)
-        .map(|(slot, e)| slot.state(e, at))
-        .collect();
-    let causes = graph::causes(edges, &states);
+    let (states, causes) = world.projection(config, edges, at);
     if changed {
         world.correlate(&tx, config, &states, &causes, at)?;
         let snapshot = serde_json::to_string(&world).map_err(|_| IO)?;

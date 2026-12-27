@@ -10,6 +10,8 @@ pub(crate) struct Config {
     #[serde(default)]
     consolidate: Vec<String>,
     reflection_model: Option<PathBuf>,
+    #[serde(default)]
+    pub(crate) proactive: bool,
 }
 
 #[derive(Deserialize)]
@@ -31,7 +33,8 @@ pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
         return Err("invalid_config");
     }
     let config: Config = serde_json::from_slice(&data).map_err(|_| "invalid_config")?;
-    if config.consolidate.len() > 32
+    if (config.proactive && (!config.consolidate.is_empty() || config.reflection_model.is_some()))
+        || config.consolidate.len() > 32
         || config
             .owners
             .iter()
@@ -110,6 +113,11 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
                 Err("invalid_config")
             };
         }
+    }
+    if first_error.is_none() && config.proactive {
+        return crate::proactive::tick(&config.store, &mut store)
+            .map(|_| ())
+            .map_err(|e| e.code());
     }
     match first_error {
         Some(error) => Err(error),
