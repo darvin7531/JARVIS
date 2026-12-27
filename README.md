@@ -6,7 +6,7 @@ Optional `--config path.json` accepts an empty JSON object (`{}`); there are cur
 
 ### Desktop and voice (R13)
 
-[Push-to-talk and local speech](docs/R13.md) are opt-in. The ordinary service does not start a microphone, load speech models or capture a screen.
+[Push-to-talk and local speech](docs/R13.md) and [one-shot Hyprland highlights](docs/R13-screen.md) are opt-in. The ordinary service does not start a microphone, load speech models or capture a screen.
 
 ### Optional nodes (R12)
 

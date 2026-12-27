@@ -82,7 +82,20 @@ fn engine(turn: &Turn<'_>, name: &str) -> Result<Process> {
 }
 
 fn pipewire(record: bool) -> Result<Process> {
-    let mut cmd = Command::new("/usr/bin/pw-cat");
+    const PW_CAT: &str = "/usr/bin/pw-cat";
+    // Legacy pw-cat treats '-' as raw PCM. Newer builds require --raw instead.
+    let help = Command::new(PW_CAT)
+        .arg("--help")
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|_| DEVICE)?;
+    if !help.status.success() {
+        return Err(DEVICE);
+    }
+    let mut cmd = Command::new(PW_CAT);
+    if String::from_utf8_lossy(&help.stdout).contains("--raw") {
+        cmd.arg("--raw");
+    }
     if record {
         cmd.args(["--record", "--rate=16000"])
             .stdin(Stdio::null())
@@ -92,7 +105,7 @@ fn pipewire(record: bool) -> Result<Process> {
             .stdin(Stdio::piped())
             .stdout(Stdio::null());
     }
-    cmd.args(["--raw", "--channels=1", "--format=s16", "-"]);
+    cmd.args(["--channels=1", "--format=s16", "-"]);
     launch(cmd).map_err(|_| DEVICE)
 }
 
