@@ -107,7 +107,7 @@ pub fn decide_proposal(
 }
 
 // Same UID is a transport check only; it cannot authenticate the trusted owner.
-fn peer_is_owner(stream: &UnixStream) -> bool {
+pub(crate) fn peer_is_owner(stream: &UnixStream) -> bool {
     let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     unsafe {

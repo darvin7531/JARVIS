@@ -3,6 +3,7 @@ mod chat;
 mod daemon;
 mod diagnostics;
 mod memory;
+mod nodes;
 mod privacy;
 mod proactive;
 #[allow(dead_code)]
@@ -79,6 +80,9 @@ fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--formula-worker") {
         memory::formula::worker();
+    }
+    if args.peek().is_some_and(|arg| arg == "nodes") {
+        return nodes::run(args.skip(1).collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "diagnose") {
         return diagnostics::run(args.skip(1).collect());
