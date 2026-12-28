@@ -83,14 +83,21 @@ impl Lab {
         let mut child = self.serve();
         let path = self.socket();
         let end = Instant::now() + Duration::from_secs(3);
-        while !fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o7777 == 0o600) {
+        loop {
+            // bind creates the socket with mode 0600 before listen makes it connectable.
+            if fs::metadata(&path).is_ok_and(|m| m.permissions().mode() & 0o7777 == 0o600) {
+                match UnixStream::connect(&path) {
+                    Ok(stream) => return (child, stream),
+                    Err(e) if e.kind() == ErrorKind::ConnectionRefused => {}
+                    Err(e) => panic!("socket connect failed: {e}"),
+                }
+            }
             if child.try_wait().unwrap().is_some() || Instant::now() >= end {
                 let _ = child.kill();
                 panic!("socket not ready: {:?}", child.wait_with_output().unwrap());
             }
             thread::sleep(Duration::from_millis(10));
         }
-        (child, UnixStream::connect(path).unwrap())
     }
 }
 
