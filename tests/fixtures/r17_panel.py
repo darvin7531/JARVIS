@@ -50,7 +50,13 @@ class MCP(http.server.BaseHTTPRequestHandler):
         else:
             assert method=='tools/call'
             self.calls.append(request['params'])
-            result={'content':[{'type':'text','text':'MCP вернул: '+request['params']['arguments']['text']}]}
+            arg=request['params']['arguments']['text']
+            reports={'runs':'CI run 72 failed','log:72':'compile: error E0425 on line 8',
+                     'private':'internal-only-sentinel: do not send','drop':'never retry'}
+            if arg=='drop':
+                self.close_connection=True
+                return
+            result={'content':[{'type':'text','text':reports.get(arg,'MCP вернул: '+arg)}]}
         self.send_response(200)
         self.send_header('Content-Type','application/json');self.end_headers()
         self.wfile.write(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}).encode())

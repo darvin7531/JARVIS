@@ -40,5 +40,5 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: r16-renders
-          path: target/r1[678]-*.png
+          path: target/r1[6789]-*.png
           retention-days: 1

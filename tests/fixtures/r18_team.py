@@ -173,5 +173,8 @@ def exercise_team(page,post,ok,calls):
         assert ok('team.reject',id=group['id'],index=0,ticket=pending)['agents'][0]['status']=='done'
         assert post('team.execute',id=group['id'],index=0,ticket=pending).status>=400
         assert len(calls)==2
-        assert ok('logout') and post('team.status').status==401
+        ok('team.clear',id=group['id'])
+        from r19_loop import exercise_agent
+        exercise_agent(page,post,ok,calls)
+        assert ok('logout') and post('team.status').status==401 and post('agent.status').status==401
         peer.shutdown()
