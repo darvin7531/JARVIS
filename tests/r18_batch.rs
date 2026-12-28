@@ -161,7 +161,8 @@ fn pinned_team() {
     let second = lab.turn("t2", "Name one way to test a backup in one sentence.", 128);
     // Give real inference its transport deadline plus process overhead. Fixture peers
     // still have the short timeout used by the concurrency and admission checks.
-    let infer = |data: Value| finish_within(lab.start("panel.batch", &data), Duration::from_secs(70));
+    let infer =
+        |data: Value| finish_within(lab.start("panel.batch", &data), Duration::from_secs(70));
     let batch = infer(json!({"calls":[first,second]}));
     let replies = batch["ok"].as_array().unwrap();
     assert_eq!(replies.len(), 2);

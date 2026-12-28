@@ -34,6 +34,15 @@ class Model(http.server.BaseHTTPRequestHandler):
                 answer='Принято [1]'
         elif 'lost-case' in goal:
             arg='drop'
+        elif 'correction-case' in goal:
+            if not results:
+                arg='bad-log'
+            elif len(results)==1:
+                assert results==['Tool reported an error. Choose a different request.']
+                arg='runs'
+            else:
+                assert results[1]=='CI run 72 failed'
+                answer='Сбой [2]' if 'INVALID_CITATIONS' in goal else 'Сбой [1]'
         elif 'repeat-case' in goal:
             arg='runs'
         elif not results:
@@ -158,4 +167,11 @@ def exercise_agent(page,post,ok,calls):
         assert post('agent.start',**task).status>=400
         ok('agent.cancel',id=g['id']);Model.release.set()
         clear(wait('cancelled'));assert len(calls)==initial+8
+        count=len(Model.seen)
+        repair=[dict(index=0,arguments={'text':'bad-log'}), grants[0]]
+        ok('agent.start',**dict(task,goal='correction-case',grants=repair))
+        g=wait('done')
+        assert g['answer']=='Сбой [2]' and g['events'][0]['error']=='tool_reported_error'
+        assert len(Model.seen)==count+4 and len(calls)==initial+10
+        clear(g)
         peer.shutdown()

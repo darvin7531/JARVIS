@@ -57,6 +57,8 @@ class MCP(http.server.BaseHTTPRequestHandler):
                 self.close_connection=True
                 return
             result={'content':[{'type':'text','text':reports.get(arg,'MCP вернул: '+arg)}]}
+            if arg=='bad-log':
+                result={'isError':True,'content':[{'type':'text','text':'internal-only-sentinel'}]}
         self.send_response(200)
         self.send_header('Content-Type','application/json');self.end_headers()
         self.wfile.write(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}).encode())
