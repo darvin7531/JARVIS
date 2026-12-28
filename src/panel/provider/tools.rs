@@ -49,6 +49,49 @@ pub(super) fn attach<'a>(
     Ok(names)
 }
 
+fn encoded_arguments(arguments: &Value) -> Option<String> {
+    arguments.as_object()?;
+    let encoded = arguments.to_string();
+    (encoded.len() <= MAX_ARGS).then_some(encoded)
+}
+
+pub(super) fn replay(
+    body: &mut Value,
+    items: &Value,
+    names: &[&str],
+    anthropic: bool,
+) -> Result<()> {
+    let list = items.as_array().ok_or(INVALID)?;
+    if !(1..=8).contains(&list.len()) || items.to_string().len() > 64 * 1024 {
+        return Err(INVALID);
+    }
+    let messages = body["messages"].as_array_mut().ok_or(INVALID)?;
+    for (index, item) in list.iter().enumerate() {
+        let name = item["name"].as_str().ok_or(INVALID)?;
+        let result = item["result"].as_str().ok_or(INVALID)?;
+        let arguments = &item["arguments"];
+        let encoded = encoded_arguments(arguments).ok_or(INVALID)?;
+        if item.as_object().ok_or(INVALID)?.len() != 3
+            || !names.contains(&name)
+            || !(1..=16 * 1024).contains(&result.len())
+        {
+            return Err(INVALID);
+        }
+        let id = format!("call_{}", index + 1);
+        if anthropic {
+            messages.push(json!({"role":"assistant","content":[{
+                "type":"tool_use","id":id,"name":name,"input":arguments}]}));
+            messages.push(json!({"role":"user","content":[{
+                "type":"tool_result","tool_use_id":id,"content":result}]}));
+        } else {
+            messages.push(json!({"role":"assistant","tool_calls":[{
+                "id":id,"type":"function","function":{"name":name,"arguments":encoded}}]}));
+            messages.push(json!({"role":"tool","tool_call_id":id,"content":result}));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Call {
     name: String,
@@ -123,10 +166,7 @@ impl Call {
         } else {
             serde_json::from_str(&self.arguments).map_err(|_| FAILED)?
         };
-        let encoded = arguments.to_string();
-        if !arguments.is_object() || encoded.len() > MAX_ARGS {
-            return Err(FAILED);
-        }
+        let encoded = encoded_arguments(&arguments).ok_or(FAILED)?;
         // Check decoded JSON too: the provider can split or escape a reflected key.
         if key.is_some_and(|k| {
             self.name.contains(k) || self.arguments.contains(k) || encoded.contains(k)

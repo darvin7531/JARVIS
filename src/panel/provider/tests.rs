@@ -176,3 +176,30 @@ fn anthropic_tool_use_requires_one_closed_block_and_matching_stop() {
     assert!(read(&wrong, b"other").unwrap().content.is_err());
     assert!(stream::read(response.as_bytes(), "example", true, None, &[], false).is_err());
 }
+
+#[test]
+fn anthropic_replays_observations_as_paired_content_blocks() {
+    let config: Settings = serde_json::from_value(json!({
+        "kind":"anthropic","base_url":"https://api.anthropic.com/v1","allow_public":true,
+        "models":{"t1":"one","t2":"two","t3":"three"},"limit":100000,"max_output":64
+    }))
+    .unwrap();
+    let data = json!({"tier":"t1","class":"public","text":"Cite [1]","max_output":32,
+        "destination":{"kind":"anthropic","base_url":config.base_url,"model":"one"},
+        "tools":[{"name":"lookup","description":"find","inputSchema":{"type":"object"}}],
+        "observations":[{"name":"lookup","arguments":{"q":"A"},"result":"untrusted"}]});
+    let turn = prepare(&config, &data, true).unwrap();
+    let body: Value = serde_json::from_str(&turn.body).unwrap();
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"user","content":"Cite [1]"},
+            {"role":"assistant","content":[{"type":"tool_use","id":"call_1",
+                "name":"lookup","input":{"q":"A"}}]},
+            {"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1",
+                "content":"untrusted"}]}
+        ])
+    );
+    assert_eq!(body["tools"][0]["name"], "lookup");
+    assert_eq!(turn.input, turn.body.len() as u64 + 256);
+}

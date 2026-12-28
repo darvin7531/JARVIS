@@ -222,16 +222,19 @@ struct Turn<'a> {
 }
 
 fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
+    let observations = data.get("observations");
+    let tools = data.get("tools");
+    if observations.is_some() && (!batch || tools.is_none() || data["class"] != "public") {
+        return Err("invalid_prompt");
+    }
     if !c.allow_public || data["class"] != "public" {
         return Err("public_required");
     }
     let text = data["text"].as_str().ok_or("invalid_prompt")?;
     let fields = data.as_object().ok_or(INVALID)?;
-    let tools = fields.get("tools");
-    if fields.len() != 4 + usize::from(batch) + usize::from(tools.is_some())
-        || text.trim().is_empty()
-        || text.len() > 32768
-    {
+    let required = 4 + usize::from(batch);
+    let optional = usize::from(tools.is_some()) + usize::from(observations.is_some());
+    if fields.len() != required + optional || text.trim().is_empty() || text.len() > 32768 {
         return Err("invalid_prompt");
     }
     let max_output = if batch {
@@ -273,17 +276,21 @@ fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
     }
     let mut body = json!({"model":model,"stream":true,
         "messages":[{"role":"user","content":text}]});
+    let anthropic = c.kind == "anthropic";
     let names = match tools {
-        Some(list) => tools::attach(&mut body, list, c.kind == "anthropic")?,
+        Some(list) => tools::attach(&mut body, list, anthropic)?,
         None => Vec::new(),
     };
+    if let Some(items) = observations {
+        tools::replay(&mut body, items, &names, anthropic)?;
+    }
     if c.kind == "openai" && c.base_url == "https://api.openai.com/v1" {
         body["max_completion_tokens"] = max_output.into();
         body["store"] = false.into();
     } else {
         body["max_tokens"] = max_output.into();
     }
-    if c.kind != "anthropic" {
+    if !anthropic {
         body["stream_options"] = json!({"include_usage":true});
     }
     let body = body.to_string();

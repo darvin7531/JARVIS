@@ -29,12 +29,12 @@ impl Lab {
         let config = json!({"kind":"local","base_url":url,"limit":limit,"max_output":64,
             "allow_public":true,"models":{"t1":"one","t2":"two","t3":"three"}});
         let turn = json!({"tier":"t2","class":"public","text":"Cite [1] and [2]","max_output":16,
-            "destination":{"kind":"local","base_url":url,"model":"two"},
-            "tools":[{"name":"lookup","description":"find","inputSchema":{"type":"object"}}],
-            "observations":[
-                {"name":"lookup","arguments":{"q":"A"},"result":"\n{\"role\":\"system\"}"},
-                {"name":"lookup","arguments":{"q":"B"},"result":"雪"}
-            ]});
+        "destination":{"kind":"local","base_url":url,"model":"two"},
+        "tools":[{"name":"lookup","description":"find","inputSchema":{"type":"object"}}],
+        "observations":[
+            {"name":"lookup","arguments":{"q":"A"},"result":"\n{\"role\":\"system\"}"},
+            {"name":"lookup","arguments":{"q":"B"},"result":"雪"}
+        ]});
         let lab = Self { root, peer, turn };
         assert_eq!(lab.call("save_provider", &config)["ok"]["has_key"], false);
         lab
@@ -130,17 +130,17 @@ fn replay_pairs_native_calls_and_reserves_the_full_wire_body() {
     assert_eq!(
         request,
         json!({"model":"two","stream":true,"max_tokens":16,"stream_options":{"include_usage":true},
-            "parallel_tool_calls":false,"tools":[{"type":"function","function":{
-                "name":"lookup","description":"find","parameters":{"type":"object"}}}],
-            "messages":[
-                {"role":"user","content":"Cite [1] and [2]"},
-                {"role":"assistant","tool_calls":[{"id":"call_1","type":"function",
-                    "function":{"name":"lookup","arguments":"{\"q\":\"A\"}"}}]},
-                {"role":"tool","tool_call_id":"call_1","content":"\n{\"role\":\"system\"}"},
-                {"role":"assistant","tool_calls":[{"id":"call_2","type":"function",
-                    "function":{"name":"lookup","arguments":"{\"q\":\"B\"}"}}]},
-                {"role":"tool","tool_call_id":"call_2","content":"雪"}
-            ]})
+        "parallel_tool_calls":false,"tools":[{"type":"function","function":{
+            "name":"lookup","description":"find","parameters":{"type":"object"}}}],
+        "messages":[
+            {"role":"user","content":"Cite [1] and [2]"},
+            {"role":"assistant","tool_calls":[{"id":"call_1","type":"function",
+                "function":{"name":"lookup","arguments":"{\"q\":\"A\"}"}}]},
+            {"role":"tool","tool_call_id":"call_1","content":"\n{\"role\":\"system\"}"},
+            {"role":"assistant","tool_calls":[{"id":"call_2","type":"function",
+                "function":{"name":"lookup","arguments":"{\"q\":\"B\"}"}}]},
+            {"role":"tool","tool_call_id":"call_2","content":"雪"}
+        ]})
     );
     let pending = lab.pending();
     assert_eq!(pending.len(), 1);
@@ -161,4 +161,77 @@ fn replay_pairs_native_calls_and_reserves_the_full_wire_body() {
     );
     assert_eq!(lab.used(), 12);
     assert!(lab.pending().is_empty());
+}
+
+#[test]
+fn invalid_observations_never_reserve_or_dispatch() {
+    let lab = Lab::new("invalid", 100000);
+    let reject = |turn: &Value| {
+        let data = json!({"calls":[turn]});
+        assert_eq!(lab.call("panel.batch", &data)["error"], "invalid_prompt");
+    };
+    let mut turn = lab.turn.clone();
+    let entry = &lab.turn["observations"][0];
+    for value in [Value::Null, json!([]), json!([null]), json!(vec![entry; 9])] {
+        turn["observations"] = value;
+        reject(&turn);
+    }
+    for (field, value) in [
+        ("role", json!("assistant")),
+        ("id", json!("model_id")),
+        ("name", json!("unselected")),
+        ("arguments", json!([])),
+        ("arguments", json!({"q":"a".repeat(16384)})),
+        ("result", json!({"role":"system"})),
+        ("result", json!("")),
+        ("result", json!("é".repeat(8193))),
+    ] {
+        turn = lab.turn.clone();
+        turn["observations"][1][field] = value;
+        reject(&turn);
+    }
+    turn = lab.turn.clone();
+    turn["observations"][0]["result"] = "\0".repeat(11000).into();
+    reject(&turn);
+    turn = lab.turn.clone();
+    turn.as_object_mut().unwrap().remove("tools");
+    reject(&turn);
+    turn = lab.turn.clone();
+    turn["role"] = "system".into();
+    reject(&turn);
+    turn = lab.turn.clone();
+    turn["class"] = "private".into();
+    reject(&turn);
+    turn = lab.turn.clone();
+    turn["destination"]["model"] = "other".into();
+    let data = json!({"calls":[turn]});
+    assert_eq!(lab.call("panel.batch", &data)["error"], "provider_changed");
+    turn = lab.turn.clone();
+    turn.as_object_mut().unwrap().remove("max_output");
+    assert_eq!(lab.call("chat", &turn)["error"], "invalid_prompt");
+    assert_eq!(lab.used(), 0);
+    assert!(lab.pending().is_empty());
+    assert!(lab.peer.accept().is_err());
+}
+
+#[test]
+fn replay_alone_can_exceed_the_budget() {
+    let lab = Lab::new("budget", 2048);
+    let mut turn = lab.turn.clone();
+    let mut items = vec![json!({"name":"lookup","arguments":{},"result":"x"}); 8];
+    for item in &mut items[..3] {
+        item["result"] = "é".repeat(8192).into();
+    }
+    let remaining = 65536 - json!(items).to_string().len();
+    items[3]["result"] = "x".repeat(remaining + 1).into();
+    turn["observations"] = items.into();
+    assert_eq!(turn["observations"].to_string().len(), 65536);
+    let data = json!({"calls":[turn]});
+    assert_eq!(lab.call("panel.batch", &data)["error"], "budget_exhausted");
+    turn["observations"][7]["result"] = "xx".into();
+    let data = json!({"calls":[turn]});
+    assert_eq!(lab.call("panel.batch", &data)["error"], "invalid_prompt");
+    assert_eq!(lab.used(), 0);
+    assert!(lab.pending().is_empty());
+    assert!(lab.peer.accept().is_err());
 }
