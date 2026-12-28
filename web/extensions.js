@@ -46,7 +46,7 @@ export function extensionUI({api,el,row,div,stack,panel,button,field,input,selec
     const sheet=stack();
     const toggle=action('Инструменты',async()=>{
       if(sheet.childElementCount){sheet.replaceChildren();return}
-      const {servers}=await api('ext.list');
+      const {servers,project}=await api('ext.list');
       const host=scope(),choices=[];
       const form=stack(h('Что предложить модели'),muted('Выбор действует на одно сообщение. Каждый вызов потребует отдельного подтверждения.'));
       function add(item,label,id){
@@ -55,6 +55,7 @@ export function extensionUI({api,el,row,div,stack,panel,button,field,input,selec
       add({builtin:'memory'},'Найти публичную заметку','use-memory');
       add({builtin:'tasks'},'Посмотреть задачи Core','use-tasks');
       add({builtin:'start'},'Запустить задачу по готовому плану','use-start');
+      for(const entry of project)add(entry.item,entry.label,'use-'+entry.item.tool);
       for(const s of servers.filter(s=>s.enabled))for(const t of s.tools){
         add({name:s.name,revision:s.revision,tool:t.name},`${s.name} / ${t.name} · ${t.description.slice(0,128)}`,'');
       }

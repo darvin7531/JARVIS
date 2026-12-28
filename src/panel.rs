@@ -11,13 +11,38 @@ use std::path::Path;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Request {
+struct Request<T> {
     op: String,
-    data: Value,
+    data: T,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NodeRead {
+    id: String,
+    capability: String,
 }
 
 const BAD: &str = "invalid_request";
 const MAX: u64 = 2_100_000;
+
+fn ready(root: &Path) -> Result<(), &'static str> {
+    if SqliteStore::inspect(root)
+        .and_then(|db| db.restore_pending())
+        .map_err(|_| "storage_failed")?
+    {
+        return Err("restore_pending");
+    }
+    Ok(())
+}
+
+pub(crate) fn node_allowed(root: &Path) -> Result<(), &'static str> {
+    ready(root)?;
+    if provider::local_only(root) {
+        return Err("local_only");
+    }
+    Ok(())
+}
 
 fn dispatch(args: &[OsString]) -> Result<Value, &'static str> {
     let [root, secrets] = args else {
@@ -37,16 +62,18 @@ fn dispatch(args: &[OsString]) -> Result<Value, &'static str> {
     if bytes.len() as u64 > MAX {
         return Err(BAD);
     }
-    let Request { op, data } = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+    let Request { op, data }: Request<Value> = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
     if !data.is_object() {
         return Err(BAD);
     }
-    if op != "ctl.summary"
-        && SqliteStore::inspect(&root)
-            .and_then(|db| db.restore_pending())
-            .map_err(|_| "storage_failed")?
-    {
-        return Err("restore_pending");
+    if op == "panel.node" {
+        // Decode from the original bytes so duplicate fields cannot change the target.
+        let request: Request<NodeRead> = serde_json::from_slice(&bytes).map_err(|_| BAD)?;
+        node_allowed(&root)?;
+        return crate::nodes::panel_read(&root, &request.data.id, &request.data.capability);
+    }
+    if op != "ctl.summary" {
+        ready(&root)?;
     }
     match op.as_str() {
         "provider" | "save_provider" | "chat" | "panel.batch" => {

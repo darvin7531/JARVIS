@@ -25,12 +25,24 @@ for key in host client wrong; do
     ssh-keygen -q -t ed25519 -N '' -f "$root/$key"
 done
 cat > "$root/node.json" <<'EOF'
-{"version":1,"id":"lab","role":"server","capabilities":["heartbeat"]}
+{"version":1,"id":"lab","role":"server","capabilities":["heartbeat","memory_available_kib"]}
 EOF
 nodes() { timeout 15s target/debug/jarvis nodes "$@"; }
+panel() {
+    timeout 15s target/debug/jarvis panel-api "$1" "$root/secrets" \
+        <<< "{\"op\":\"panel.node\",\"data\":$2}"
+}
+heartbeat='{"id":"lab","capability":"heartbeat"}'
+memory='{"id":"lab","capability":"memory_available_kib"}'
+refuse() {
+    local rc=0
+    panel "$1" "$2" > "$root/out" 2> "$root/err" || rc=$?
+    [[ $rc == 1 && ! -s $root/err ]]
+    jq -es --arg error "$3" '. == [{error:$error}]' "$root/out" > /dev/null
+}
 prepare() {
     local core=$root/$1
-    mkdir -m 700 "$core"
+    target/debug/jarvis setup "$core" --panel-public > /dev/null
     install -m 600 "$root/$3" "$core/lab.key"
     jq --arg pin "$(cut -d' ' -f1,2 "$root/$2.pub")" \
         '.transport = {kind:"ssh",address:"127.0.0.1",port:18223,user:"jarvisnode",host_key:$pin}' \
@@ -58,6 +70,10 @@ set -eu
 umask 077
 [ "${SSH_ORIGINAL_COMMAND:-}" = jarvis-node-v1 ] || exit 64
 : > /var/lib/jarvis-r12/node/invoked
+if [ -f /var/lib/jarvis-r12/node/drop ]; then
+    /var/lib/jarvis-r12/jarvis nodes stdio /var/lib/jarvis-r12/node > /var/lib/jarvis-r12/node/lost
+    exit 1
+fi
 exec /var/lib/jarvis-r12/jarvis nodes stdio /var/lib/jarvis-r12/node
 EOF
 sudo install -o root -m 755 "$root/dispatch" "$peer/dispatch"
@@ -94,8 +110,16 @@ for core in "$root/bad-pin" "$root/bad-client"; do
     nodes status "$core" lab | jq -e '
         .connected == false and .error == "node_offline" and (.commands | length == 1) and
         .commands[0].state == "queued" and .commands[0].value == null' > /dev/null
+    nodes cancel "$core" lab 1 > /dev/null
+    refuse "$core" "$heartbeat" node_offline
     sudo test ! -e "$peer/node/invoked"
 done
+core=$root/valid
+refuse "$core" "$memory" node_busy
+nodes status "$core" lab | jq -e '
+    (.commands | length == 1) and .commands[0].state == "queued" and
+    .commands[0].capability == "heartbeat"' > /dev/null
+sudo test ! -e "$peer/node/invoked"
 mv "$root/valid/lab.key" "$root/valid/original"
 ln -s original "$root/valid/lab.key"
 if nodes sync "$root/valid" lab > "$root/out" 2> "$root/err"; then exit 1; fi
@@ -110,6 +134,48 @@ sudo test -s "$peer/node/endpoint.sqlite3"
 nodes status "$root/valid" lab | jq -e '
     .connected == true and (.commands | length == 1) and
     .commands[0].state == "done" and .commands[0].value == 1'
+
+# Only the trusted gateway invokes this Core operation, after approval and charge.
+sudo rm "$peer/node/invoked"
+touch "$core/local-only"
+refuse "$core" "$heartbeat" local_only
+rm "$core/local-only"
+target/debug/jarvis backup "$core" "$root/snapshot" > /dev/null
+refuse "$root/snapshot" "$heartbeat" restore_pending
+refuse "$core" '{"id":"lab","capability":"heartbeat","command":"id"}' invalid_request
+refuse "$core" '{"id":"lab","capability":1}' invalid_request
+refuse "$core" '{"id":"desk","id":"lab","capability":"heartbeat"}' invalid_request
+refuse "$core" '{"id":"lab","capability":"shell"}' node_denied
+refuse "$core" '{"id":"../valid/lab","capability":"heartbeat"}' node_denied
+jq '.id="desk" | .transport={kind:"unix",path:"/unused"}' "$core/lab.json" > "$core/desk.json"
+nodes enroll "$core" desk > /dev/null
+refuse "$core" '{"id":"desk","capability":"heartbeat"}' node_denied
+nodes status "$core" desk | jq -e '.commands == []' > /dev/null
+(
+    flock -n 9
+    refuse "$core" "$heartbeat" node_busy
+) 9<"$core/lab.sync.lock"
+nodes status "$core" lab | jq -e '.commands | length == 1' > /dev/null
+sudo test ! -e "$peer/node/invoked"
+panel "$core" "$heartbeat" | jq -es '. == [{ok:{id:"lab",capability:"heartbeat",value:1}}]'
+sudo test -f "$peer/node/invoked"
+panel "$core" "$memory" > "$root/sample"
+nodes status "$core" lab | jq -e --slurpfile sample "$root/sample" '
+    .commands[2] as $c | $c.state == "done" and ($c.value | type == "number") and
+    $sample == [{ok:{id:"lab",capability:"memory_available_kib",value:$c.value}}]'
+
+# Drop a real committed response. Only explicit CLI sync may recover that same read.
+sudo touch "$peer/node/drop"
+refuse "$core" "$heartbeat" node_offline
+sudo test -s "$peer/node/lost"
+sudo rm "$peer/node/drop" "$peer/node/invoked"
+refuse "$core" "$heartbeat" node_busy
+sudo test ! -e "$peer/node/invoked"
+nodes sync "$core" lab > /dev/null
+sudo cat "$peer/node/lost" > "$root/lost"
+nodes status "$core" lab | jq -e --slurpfile lost "$root/lost" '
+    (.commands | length == 4) and (.commands[3] | .state == "done" and
+    .sequence == $lost[0].request.sequence and .observed_ms == $lost[0].observed_ms)'
 
 # A listening socket without an SSH banner must not strand the client.
 sudo kill -STOP "$(sudo cat "$root/pid")"

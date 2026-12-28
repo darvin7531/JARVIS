@@ -16,7 +16,7 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
     tool_reported_error:'Инструмент сообщил об ошибке. Диагностика скрыта. Этот шаг нельзя использовать как подтверждение.',
     uncertain_result:'Вызов мог выполниться. Проверьте результат у исполнителя, прежде чем повторять действие.',
     agent_failed:'Не удалось завершить задание. Проверьте ход работы.',
-    disabled:'Инструмент отключён. Проверьте раздел «Расширения».',
+    disabled:'Инструмент отключён. Проверьте доступ в проекте или расширениях.',
     too_large:'Сократите текст или число инструментов.'};
   const error=code=>messages[code]||explain(Error(code));
   const labels={running:'В работе',review:'Подтвердите вызов',share:'Проверьте результат',done:'Готово',
@@ -57,15 +57,15 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
     const consent=checkbox('agent-consent'),statement=el('span'),permit=check(consent,statement);
     const itemFor=({item})=>item.builtin==='memory'?{...item,host:host.value}:item;
     let selected=[];
-    function add(item,label,source){
+    function add(item,label,source,allowGrant=true){
       const box=checkbox(),extra=div('agent-extra stack');
       extra.hidden=true;
       if(source)extra.append(muted(source));
       if(item.builtin==='memory')extra.append(field('Хост памяти',host));
       let auto;
-      if(local&&(!item.builtin||item.builtin==='memory')){
+      if(local&&allowGrant&&(!item.builtin||item.builtin==='memory')){
         auto=el('textarea',{className:'agent-auto',rows:2,spellcheck:false,autocomplete:'off',
-          placeholder:item.builtin?'[{"query":"релиз"}]':'[{"text":"runs"},{"text":"logs"}]'});
+          placeholder:item.project?(item.tool==='file_search'?'[{"query":"TODO"}]':item.tool.startsWith('git_')?'[{}]':'[{"path":"README.md"}]'):item.builtin?'[{"query":"релиз"}]':'[{"text":"runs"},{"text":"logs"}]'});
         extra.append(field('Без подтверждения · точные аргументы в массиве JSON',auto),
           muted('Пусто — спрашивать каждый раз. До 8 наборов на задание, без шаблонов. Локальная модель получит результаты целиком.'));
       }
@@ -77,7 +77,8 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
       };
       tools.append(div('agent-tool stack',check(box,label),extra));
     }
-    const {servers}=await api('ext.list');
+    const {servers,project}=await api('ext.list');
+    for(const entry of project)add(entry.item,entry.label,'',entry.auto);
     add({builtin:'memory'},'Найти публичную заметку');
     add({builtin:'tasks'},'Посмотреть задачи Core');
     add({builtin:'start'},'Запустить задачу по готовому плану');

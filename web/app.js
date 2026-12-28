@@ -1,3 +1,4 @@
+import {renderProject} from './project.js';
 import {sessions} from './sessions.js';
 import {renderAgent} from './agent.js';
 import {renderTeam} from './team.js';
@@ -11,6 +12,7 @@ const pages = {
   chat:['Чат','M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2 M8 10h8 M8 14h5'],
   agent:['Агент','M12 3v4 M9 3h6 M4 8h16v12H4z M8 12v2 M16 12v2 M9 17h6 M2 13h2 M20 13h2'],
   team:['Команда','M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4a3.5 3.5 0 0 1 0 7 M18 14a5 5 0 0 1 4 5'],
+  project:['Проект','M3 5h7l2 3h9v12H3z M7 12l3 2-3 2 M13 16h4'],
   tasks:['Задачи','M9 5h12 M9 12h12 M9 19h12 M2 5l1 1 3-3 M2 12l1 1 3-3 M2 19h3'],
   memory:['Память','M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0'],
   skills:['Навыки','M11 3l2.3 6.7L20 12l-6.7 2.3L11 21l-2.3-6.7L2 12l6.7-2.3z M19 2v5 M16.5 4.5h5'],
@@ -55,7 +57,14 @@ function orbit(){
 }
 let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
-const messages={session_stale:'Диалог изменён или удалён в другой вкладке. Откройте его заново.',
+const messages={
+  invalid_project:'Проверьте параметры действия, репозиторий и идентификатор узла.',
+  project_failed:'Проверьте путь, параметры и состояние проекта. Перед повтором проверьте результат.',
+  project_unknown:'Связь с исполнителем прервалась. Проверьте результат, прежде чем повторить действие.',
+  project_offline:'Исполнитель проекта недоступен. Проверьте сервис project.',
+  node_busy:'На узле есть незавершённый запрос. Проверьте очередь узла.',
+  node_denied:'Узел или операция не разрешены.',node_offline:'Нет связи с узлом.',node_timeout:'Узел не ответил вовремя.',
+  session_stale:'Диалог изменён или удалён в другой вкладке. Откройте его заново.',
   sessions_full:'Недостаточно места в истории. Начните новый диалог или удалите ненужные беседы.',
   session_storage:'Не удалось открыть историю. Проверьте место на диске и права панели.',
   team_exists:'Сначала завершите текущую команду.',team_failed:'Не удалось получить ответ команды.',
@@ -138,6 +147,7 @@ async function go(key,link){
       await render(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }
     else if(key==='extensions')await extensions.render(view,link);
+    else if(key==='project')await renderProject(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,approval:extensions.approval});
     else if(key==='voice'){
       await renderVoice(view,helpers);
       const state=await api('speech.status');

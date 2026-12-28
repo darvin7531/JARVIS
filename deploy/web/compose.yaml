@@ -38,9 +38,23 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
+  project:
+    <<: *runtime
+    entrypoint: ["/usr/bin/python3", "-I", "/opt/web/project_worker.py"]
+    volumes: [workspace:/project, project_socket:/run/project]
+    network_mode: none
+    mem_limit: 320m
+    memswap_limit: 320m
+    cpus: 0.75
+    pids_limit: 48
+    healthcheck:
+      test: [CMD, /usr/bin/python3, -I, /opt/web/project_worker.py, health]
+      interval: 10s
+      timeout: 5s
+      retries: 5
   panel:
     <<: *runtime
-    volumes: [state:/data, stdio:/run/stdio:ro]
+    volumes: [state:/data, stdio:/run/stdio:ro, project_socket:/run/project:ro]
     depends_on:
       stdio:
         condition: service_healthy
@@ -55,3 +69,5 @@ services:
 volumes:
   state:
   stdio:
+  workspace:
+  project_socket:

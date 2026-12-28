@@ -96,6 +96,24 @@ async def test(state):
         assert 'rotated' not in str(review)
         loaded=x.Extensions(state,'https://panel.example.org')
         assert loaded.servers['account']['credential']==updated
+    policy = await run('ext.policy',revision='',allow=['github_runs','github_issue','ssh_read'],
+                       repo='lab/demo',node='lab-node')
+    registry = await run('ext.list')
+    assert all(not entry['auto'] for entry in registry['project'])
+    reloaded = x.Extensions(state,'https://panel.example.org')
+    assert reloaded.project.policy['revision']==policy['revision']
+    project = dict(project=policy['revision'])
+    for tool, invalid in [('github_runs',{'repo':'other/demo'}),('github_issue',{'number':True}),
+                          ('ssh_read',{'capability':'shell'}),('ssh_read',{'id':'other','capability':'heartbeat'})]:
+        await denied(run('ext.propose',**project,tool=tool,arguments=invalid))
+    enabled=False
+    before=budget
+    for tool, target, args in [('github_runs','lab/demo',{}),('ssh_read','lab-node',{'capability':'heartbeat'})]:
+        proposal=await run('ext.propose',**project,tool=tool,arguments=args)
+        assert target in proposal['label']
+        await denied(run('ext.execute',ticket=proposal['ticket']))
+        assert budget==before
+    enabled=True
     source='https://github.com/example/server'
     with patch('packages.fetch',return_value=b'print(1)') as fetch, patch('extensions.stdio',return_value=[schema]) as worker:
         source_review=await run('ext.prepare',name='lab',url=source,transport='stdio')

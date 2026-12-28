@@ -85,7 +85,8 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
       shown.replaceChildren(preview({skill,specs}));sheet.open=false;
     });
     const open=action('Инструменты и навык',async()=>{
-      const {servers}=await api('ext.list');
+      const {servers,project}=await api('ext.list');
+      for(const entry of project)add(entry.item,entry.label);
       add({builtin:'memory'},'Найти публичную заметку');
       add({builtin:'tasks'},'Посмотреть задачи Core');
       add({builtin:'start'},'Запустить задачу по готовому плану');

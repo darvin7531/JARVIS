@@ -1,0 +1,9 @@
+.project-permissions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:26px 22px}
+.project-permissions>.stack{gap:10px}
+.project-permissions h3{margin-bottom:4px}
+.project-permissions .check:has(:disabled){opacity:.6}
+.project-work{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:18px;align-items:start}
+.project-work textarea{font:14px/1.6 ui-monospace,monospace}
+.project-work .review{margin:0}
+.project-work:has(#project-result:empty){grid-template-columns:minmax(0,680px)}
+@media(max-width:1050px){.project-work{grid-template-columns:minmax(0,1fr)}}

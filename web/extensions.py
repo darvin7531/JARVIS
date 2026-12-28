@@ -8,6 +8,7 @@ from copy import deepcopy
 import mcp_oauth
 from mcp_remote import remote, validate_url
 from owner import atomic
+from project_tools import Project, remote as network_tool
 from packages import package
 from skill_import import skill
 from stdio_bridge import stdio
@@ -44,6 +45,7 @@ class Extensions:
         self.origin = origin
         self.path = state / 'extensions.json'
         self.servers = json.loads(self.path.read_bytes()) if self.path.exists() else {}
+        self.project = Project(state, schema)
         self.pending = {}
 
     def issue(self,session,op,value):
@@ -120,7 +122,9 @@ class Extensions:
         require(type(items) is list and 1 <= len(items) <= 32)
         catalog = {}
         for item in items:
-            if 'builtin' in item:
+            if 'project' in item:
+                spec = self.project.spec(item)
+            elif 'builtin' in item:
                 spec = BUILTINS[item['builtin']]
                 require(set(item)==({'builtin','host'} if spec['name']=='memory' else {'builtin'}))
             else:
@@ -137,7 +141,9 @@ class Extensions:
         require(type(args) is dict)
         bounded(args,16384)
         plan = None
-        if 'builtin' in item:
+        if 'project' in item:
+            label = self.project.review(item,args)
+        elif 'builtin' in item:
             action = item['builtin']
             require(set(args)==set(BUILTINS[action]['inputSchema']['properties']))
             if action=='start':
@@ -157,13 +163,19 @@ class Extensions:
 
     async def execute(self,core,session,data,*,purpose='ext.execute'):
         item,args,plan = self.take(session,purpose,data)
-        if 'builtin' not in item:
+        if 'project' in item:
+            self.project.review(item,args)
+            if network_tool(item['tool']):
+                await self.online(core)
+        elif 'builtin' not in item:
             spec = self.tool(item)
             require(spec,'disabled')
             server = self.current(item)
             if server['transport']!='stdio':
                 await self.online(core)
         require(await core('panel.charge',{}),'tool_budget')
+        if 'project' in item:
+            return await self.project.execute(core,item,args)
         if 'builtin' not in item:
             return await self.dispatch(server,dict(tool=spec,name=item['tool'],arguments=args))
         if item['builtin']=='memory':
@@ -175,8 +187,13 @@ class Extensions:
         return json.dumps(result,ensure_ascii=False,indent=2)
 
     async def handle(self,core,session,op,data):
+        if op=='ext.project':
+            require(not data)
+            return self.project.settings()
+        if op=='ext.policy':
+            return self.project.save(data)
         if op=='ext.list':
-            return {'servers':[dict(describe(s),rollback='previous' in s) for s in self.servers.values()]}
+            return {'project':self.project.choices(),'servers':[dict(describe(s),rollback='previous' in s) for s in self.servers.values()]}
         if op=='ext.catalog':
             return [spec for spec,_ in self.catalog(data['items']).values()]
         if op=='ext.propose':

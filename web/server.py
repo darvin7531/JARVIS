@@ -236,7 +236,8 @@ async def api(request):
                        'offline_required','tool_budget','local_only','stale_review','invalid_extension',
                        'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',
                        'invalid_skill_metadata','skill_too_large','oauth_login_required','registry_full',
-                       'bad_package','invalid_skill_host','invalid_skill_encoding','bad_source'}
+                       'bad_package','invalid_skill_host','invalid_skill_encoding','bad_source','project_unknown','project_failed',
+                       'project_offline','invalid_project','node_denied','node_busy','node_offline','node_timeout'}
             code = str(error) if isinstance(error,ValueError) else ''
             return fail(code if code in allowed else 'extension_failed',409)
 
@@ -273,7 +274,8 @@ def run():
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
-                 'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css']:
+                 'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css',
+                 'project.js', 'project.css']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,

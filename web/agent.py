@@ -7,6 +7,7 @@ import time
 
 from extensions import require
 from mcp_remote import ToolReportedError
+from project_tools import READS
 from team import code, turn
 
 
@@ -30,6 +31,8 @@ def permissions(grants, items, local):
         i, args = grant['index'], grant['arguments']
         require(type(i) is int and 0 <= i < len(items) and type(args) is dict, 'invalid_grant')
         require(items[i].get('builtin') in (None, 'memory'), 'invalid_grant')
+        if 'project' in items[i]:
+            require(items[i]['tool'] in READS, 'invalid_grant')
         raw = encoded(args)
         require(len(raw) <= 16384 and b'*' not in raw, 'invalid_grant')
         allowed.add(encoded([items[i], args]))
