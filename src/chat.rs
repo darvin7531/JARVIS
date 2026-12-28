@@ -393,6 +393,42 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     )
 }
 
+pub(crate) fn voice_config(root: &std::path::Path) -> Result<Config, &'static str> {
+    let file = crate::world::owner_file(&root.join("models.json")).map_err(|_| "voice_denied")?;
+    let config = read_config(file)?;
+    if !config.local_only() || !config.budget_is_in(root) {
+        return Err("voice_denied");
+    }
+    Ok(config)
+}
+
+pub(crate) fn voice_reply(
+    config: &Config,
+    prompt: &str,
+    persona: Option<(&str, Option<&str>)>,
+    cancelled: &Arc<AtomicBool>,
+    emit: &mut dyn FnMut(&str) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    configured_inference(
+        config,
+        prompt,
+        persona,
+        None,
+        None,
+        Role::Conversation,
+        None,
+        DataClass::Sensitive,
+        cancelled,
+        Instant::now(),
+        None,
+        None,
+        None,
+        &mut false,
+        None,
+        emit,
+    )
+}
+
 pub fn agent_config(path: &std::ffi::OsStr) -> Result<Config, &'static str> {
     load_config(path)
 }

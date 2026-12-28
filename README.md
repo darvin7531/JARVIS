@@ -4,6 +4,10 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
+### Desktop and voice (R13)
+
+[Push-to-talk and local speech](docs/R13.md) and [one-shot Hyprland highlights](docs/R13-screen.md) are opt-in. The ordinary service does not start a microphone, load speech models or capture a screen.
+
 ### Optional nodes (R12)
 
 `jarvis nodes status ROOT desk` shows recent contact, requests and delivery errors for an enrolled desktop. [Set up a local socket or a pinned SSH connection](docs/R12.md). Standalone operation needs neither.

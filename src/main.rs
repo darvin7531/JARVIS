@@ -8,7 +8,9 @@ mod privacy;
 mod proactive;
 #[allow(dead_code)]
 mod provider;
+mod screen;
 mod verification;
+mod voice;
 mod worker;
 mod workflow;
 mod world;
@@ -80,6 +82,12 @@ fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--formula-worker") {
         memory::formula::worker();
+    }
+    if args.peek().is_some_and(|arg| arg == "screen") {
+        return screen::run(args.skip(1).collect()).map_err(Error::Chat);
+    }
+    if args.peek().is_some_and(|arg| arg == "voice") {
+        return voice::run(args.skip(1).collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "nodes") {
         return nodes::run(args.skip(1).collect()).map_err(Error::Chat);

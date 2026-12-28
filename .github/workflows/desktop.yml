@@ -1,0 +1,41 @@
+name: Desktop and speech
+on:
+  push:
+    paths: ['native/**', 'src/voice*', 'src/storage/foreground.rs', 'src/voice/**', 'src/screen*', 'src/screen/**', 'tests/fixtures/r13_*', '.github/workflows/desktop.yml']
+  pull_request:
+    paths: ['native/**', 'src/voice*', 'src/storage/foreground.rs', 'src/voice/**', 'src/screen*', 'src/screen/**', 'tests/fixtures/r13_*', '.github/workflows/desktop.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - run: cargo build --locked
+      - name: Check GTK layer, focus and capture on headless Wayland
+        run: bash tests/fixtures/r13_screen.sh
+  speech:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthesize RU, EN and mixed speech with Supertonic 3
+        run: bash tests/fixtures/r13_speak.sh
+      - name: Check Silero endpoints and Parakeet Ultra Q4_K_M decoding
+        if: ${{ !cancelled() }}
+        run: bash tests/fixtures/r13_listen.sh
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - run: cargo build --locked
+      - name: Exercise voice pipe with both native engines and a local text fixture
+        run: bash tests/fixtures/r13_turn.sh
