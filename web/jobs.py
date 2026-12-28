@@ -32,6 +32,8 @@ class Jobs:
         self.extensions = copy.copy(extensions)
         self.extensions.pending = {}
         self.wake = asyncio.Event()
+        self.lanes = []
+        self.last_lane = object()
         self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS agent_jobs(
@@ -156,7 +158,11 @@ class Jobs:
                     delay = min(delay,row['expires']-now)
             if not self.active():
                 states = dict(self.db.execute('SELECT id,status FROM agent_jobs'))
-                for row in self.db.execute("SELECT * FROM agent_jobs WHERE status='queued' ORDER BY at,rowid").fetchall():
+                # FIFO within each ready lane, round robin between specialists and ordinary work.
+                ready = {}
+                queued = self.db.execute("""SELECT j.*,a.specialist FROM agent_jobs j
+                    LEFT JOIN assignments a ON a.job=j.id WHERE status='queued' ORDER BY at,j.rowid""")
+                for row in queued.fetchall():
                     parents = [states[i] for i in json.loads(row['parents'])]
                     if any(s in ('failed','cancelled','blocked') for s in parents):
                         self.finish(row,'blocked','dependency_failed')
@@ -165,11 +171,18 @@ class Jobs:
                         delay = min(delay,row['at']-now)
                         break
                     if all(s=='done' for s in parents):
-                        if self.idle():
-                            self.claim(row)
-                        else:
-                            delay = 1
-                        break
+                        ready.setdefault(row['specialist'],row)
+                if ready and self.idle():
+                    self.lanes = [key for key in self.lanes if key in ready]
+                    for key in ready:
+                        if key not in self.lanes and key != self.last_lane:
+                            self.lanes.append(key)
+                    if self.last_lane in ready:
+                        self.lanes.append(self.last_lane)
+                    self.last_lane = self.lanes.pop(0)
+                    self.claim(ready[self.last_lane])
+                elif ready:
+                    delay = 1
             try:
                 await asyncio.wait_for(self.wake.wait(), delay)
             except TimeoutError:

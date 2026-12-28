@@ -1,5 +1,10 @@
 """Hosted specialist chain on the R22 gateway, not an alternative task runner."""
 import json
+import threading
+
+
+started = threading.Event()
+release = threading.Event()
 
 
 def specialist_reply(data):
@@ -20,6 +25,9 @@ def specialist_reply(data):
         assert data['max_tokens']==210
         return {'content':'review complete'},'stop'
     assert 'writer-only' in prompt and 'reviewer-only' not in prompt
+    if 'hold lane' in prompt:
+        started.set()
+        assert release.wait(12)
     if 'manual handoff' in prompt:
         assert 'edited summary' in prompt and 'review complete' not in prompt
     if 'third step' in prompt:
@@ -90,4 +98,21 @@ def exercise(ok, request, wait, ref, restart, config, seen):
     assert wait(two,'blocked')['error']=='dependency_failed'
     assert len(seen)==7 and ok('ctl.summary')['usage']['tool']['used']==1
     assert not ok('session.list',query='writer')
+    # Queue two ready lanes behind a live request. A backlog cannot monopolise the worker.
+    left=save('left',instructions='writer-only',capacity=3)
+    right=save('right',instructions='writer-only',capacity=1)
+    def start(p, goal):
+        job,=ok('jobs.assign',**(submit|dict(goal=goal,route=route(p))))
+        return job
+    start(left,'hold lane')
+    assert started.wait(10)
+    try:
+        start(left,'left second')
+        last=start(left,'left third')
+        right_job=start(right,'right first')
+    finally:
+        release.set()
+    wait(last,'done');wait(right_job,'done')
+    assert [json.loads(prompt.split('\n')[-1])['goal'] for prompt,_,_ in seen[-4:]]==[
+        'hold lane','right first','left second','left third']
     print('R23: persistent roles, independent capacity, restart, reviewed delegation, filtered exchange and blocked descendants OK')

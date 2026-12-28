@@ -147,18 +147,22 @@ async function go(key,link){
   if(pending)return toast('Дождитесь ответа перед переходом.');
   clearInterval(refresh);section=key;
   $('shell').classList.remove('open');$('title').textContent=pages[key][0];
-  $('mode').classList.toggle('off',!ready());
-  $('mode').replaceChildren(div('dot'),ready()?mode():'Модель не активна');
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('selected',b.dataset.page===key));
   const view=div('stack');view.id='content';view.setAttribute('aria-busy','true');$('content').replaceWith(view);
   window.scrollTo(0,0);
   try{
+    if(['models','team','agent','specialists'].includes(key)){
+      const current=await api('provider');
+      if(!view.isConnected)return;
+      config=current;
+    }
+    $('mode').classList.toggle('off',!ready());
+    $('mode').replaceChildren(div('dot'),ready()?mode():'Модель не активна');
     if(key==='home')await home(view);
-    else if(key==='models'){config=await api('provider');models(view)}
+    else if(key==='models')models(view);
     else if(key==='chat')await chat(view,link);
     else if(['team','agent','specialists'].includes(key)){
       $('toast').hidden=true;
-      config=await api('provider');
       const render={agent:renderAgent,team:renderTeam,specialists:renderSpecialists}[key];
       await render(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }

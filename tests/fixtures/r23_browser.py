@@ -80,6 +80,7 @@ def exercise(state, peer):
             page.get_by_role('button',name='Добавить: '+name,exact=True).wait_for()
 
         create('Черновик',ANALYSIS,'t1')
+        expect(page.locator('#mode')).to_have_text('Локальная')
         page.get_by_role('button',name='Изменить: Черновик').click()
         page.get_by_label('Поиск в публичной памяти').check()
         expect(page.locator('#profile-host')).to_have_value('web')
