@@ -107,6 +107,7 @@ export async function renderJobs(view,ui,id){
       handoff.id='job-handoff';
       controls.prepend(handoff);
     }
+    if(!active(job))controls.prepend(button('Разобрать опыт',()=>go('experience',request())));
     if(!plan)for(const dependency of job.after){
       const parent=items.find(item=>item.id===dependency);
       if(parent)settings.append(muted(`После: ${assigned(parent)} · ${parent.goal} · ${jobTime(parent.at)}`));

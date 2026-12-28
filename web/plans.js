@@ -29,7 +29,13 @@ export async function renderPlans(view,ui,link){
   }
   const consent=checkbox('plan-consent'),statement=el('span');
   const build=button('Составить план',prepare,'primary');build.id='plan-build';
-  const form=panel(h('Новый план'),field('Публичная цель',goal),
+  let guide;
+  const host=input('plan-host','text','web'),matches=stack(),review=stack();
+  const suggest=button('Подобрать навык',search);suggest.id='plan-suggest';
+  const experience=el('details',{id:'plan-experience'},el('summary',{},'Опыт прошлых заданий · необязательно'),
+    stack(muted('Поиск по именам и описаниям активных навыков без обращения к модели.'),
+      field('Хост навыков',host),row(suggest),matches));
+  const form=panel(h('Новый план'),field('Публичная цель',goal),experience,review,
     div('two',field('Координатор',tier),field('Токенов на ответ',limit)),roles,
     check(consent,statement),row(build));
   const preview=panel();preview.id='plan-preview';
@@ -40,15 +46,50 @@ export async function renderPlans(view,ui,link){
     for(const {box,profile:p} of choices)box.disabled=p.active>=p.capacity||p.max_output>config.max_output||(!box.checked&&selected.length>=6);
     consent.checked=false;
     consent.disabled=selected.length<2||!goal.value.trim()||!limit.validity.valid;
-    statement.textContent=`Разрешаю отправить публичную цель и названия выбранных ролей модели ${config.models[tier.value]} на ${config.base_url} только для составления плана.`;
+    suggest.disabled=!goal.value.trim()||!host.value.trim();
+    const data=guide?'публичную цель, названия выбранных ролей и проверенный текст навыка':'публичную цель и названия выбранных ролей';
+    statement.textContent=`Разрешаю отправить ${data} координатору ${config.models[tier.value]} на ${config.base_url} только для составления плана.`;
     build.disabled=true;
     preview.replaceChildren(h('Как работает план'),
       muted('Координатор предложит задания и укажет, какие можно выполнять параллельно. Перед запуском вы проверите каждый шаг.'),
       div('notice','Только текст. Память и инструменты отключены даже для профилей с доступом к ним.'));
   }
-  form.oninput=e=>{if(e.target!==consent)reset()};
+  form.oninput=e=>{
+    if(e.target===host||e.target===goal)clearGuide();
+    else if(e.target!==consent)reset();
+  };
   consent.onchange=()=>build.disabled=!consent.checked;
   reset();
+
+  function clearGuide(){
+    guide=undefined;matches.replaceChildren();review.replaceChildren();reset();
+  }
+  async function search(){
+    clearGuide();root.disabled=true;
+    try{
+      const owner=host.value.trim();
+      const list=await api('jobs.suggest',{host:owner,goal:goal.value});
+      for(const {name,description,digest} of list){
+        matches.append(stack(button('Выбрать: '+name,()=>choose({host:owner,digest},name)),muted(description)));
+      }
+      if(!list.length)matches.append(muted('Для этой цели нет подходящих активных навыков.'));
+    }catch(e){if(view.isConnected)toast(explain(e))}
+    finally{root.disabled=false}
+  }
+  async function choose(ref,name){
+    reset();root.disabled=true;
+    try{
+      const text=await api('ext.instructions',ref);
+      guide={...ref,text};
+      matches.replaceChildren();
+      const remove=button('Убрать навык',clearGuide,'ghost');remove.id='plan-remove-guide';
+      review.replaceChildren(div('row spread',el('strong',{},name),remove),
+        el('pre',{className:'review',id:'plan-guide-text',tabIndex:0},text),
+        muted('Проверьте инструкцию. Её получит только координатор при составлении плана. Специалистам передаются задания, но не сам навык.'));
+      reset();
+    }catch(e){if(view.isConnected)toast(explain(e))}
+    finally{root.disabled=false}
+  }
 
   async function prepare(){
     if(!consent.checked||consent.disabled||!limit.reportValidity())return;
@@ -58,6 +99,7 @@ export async function renderPlans(view,ui,link){
     const destination={kind:'local',model:config.models[tier.value],base_url:config.base_url};
     const request={goal:goal.value,class:'public',tier:tier.value,max_output:limit.valueAsNumber,destination,
       profiles:selected.map(({id,revision})=>({id,revision}))};
+    if(guide)request.guide=guide;
     reset();root.disabled=true;
     preview.replaceChildren(el('h2',{role:'status'},'Координатор составляет план…'));
     try{

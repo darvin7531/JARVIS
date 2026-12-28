@@ -1,3 +1,4 @@
+import {renderExperience} from './experience.js';
 import {renderPlans} from './plans.js';
 import {renderSpecialists} from './specialists.js';
 import {renderJobs, monitorJobs} from './jobs.js';
@@ -149,12 +150,13 @@ const extensions=extensionUI({api,el,row,div,stack,panel,button,field,input,sele
 async function go(key,link){
   if(pending)return toast('Дождитесь ответа перед переходом.');
   clearInterval(refresh);section=key;
-  $('shell').classList.remove('open');$('title').textContent=pages[key][0];
-  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('selected',b.dataset.page===key));
+  $('shell').classList.remove('open');$('title').textContent=key==='experience'?'Разбор задания':pages[key][0];
+  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('selected',b.dataset.page===(key==='experience'?'jobs':key)));
   const view=div('stack');view.id='content';view.setAttribute('aria-busy','true');$('content').replaceWith(view);
   window.scrollTo(0,0);
   try{
-    if(['models','team','agent','specialists','plans'].includes(key)){
+    const render={agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
+    if(key==='models'||render){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -164,9 +166,8 @@ async function go(key,link){
     if(key==='home')await home(view);
     else if(key==='models')models(view);
     else if(key==='chat')await chat(view,link);
-    else if(['team','agent','specialists','plans'].includes(key)){
+    else if(render){
       $('toast').hidden=true;
-      const render={agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans}[key];
       await render(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }
     else if(key==='extensions')await extensions.render(view,link);

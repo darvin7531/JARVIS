@@ -34,6 +34,7 @@ jobs:
           python3 tests/fixtures/r22_browser.py
           python3 tests/fixtures/r23_browser.py
           python3 tests/fixtures/r24_browser.py
+          python3 tests/fixtures/r25_browser.py
           python3 tests/fixtures/r16_web.py
           python3 tests/fixtures/r17_panel.py
           python3 tests/fixtures/r20_sessions.py
@@ -52,4 +53,5 @@ jobs:
             target/r22-*.png
             target/r23-*.png
             target/r24-*.png
+            target/r25-*.png
           retention-days: 1

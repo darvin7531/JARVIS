@@ -93,7 +93,7 @@ export function extensionUI({api,el,row,div,stack,panel,button,field,input,selec
     }
     function skillForm(){
       const host=scope(),url=input('skill-url','url',link.skill?link.url:''),name=input('skill-name');
-      const source=el('textarea',{id:'skill-body',rows:5,placeholder:'Вставьте SKILL.md или JSON-пакет'});
+      const source=el('textarea',{id:'skill-body',rows:link.content?12:5,value:link.content||'',placeholder:'Вставьте SKILL.md или JSON-пакет'});
       const file=el('input',{type:'file',accept:'.md,.json'}),review=stack();
       file.onchange=async()=>{
         const f=file.files[0];if(!f)return;
