@@ -140,6 +140,14 @@ fn expired_owner_of_a_closed_task_does_not_block_idle_notifications() {
     pass();
     assert_eq!(w.run("inbox")["notifications"], json!([]));
     w.run("resume");
+    let mut mixed = config.clone();
+    mixed["owners"].as_array_mut().unwrap().push(json!({
+        "owner":w.0.join("missing.json"),"config":w.0.join("models.json")
+    }));
+    fs::write(&path, mixed.to_string()).unwrap();
+    pass();
+    assert_eq!(w.run("inbox")["notifications"], json!([]));
+    fs::write(&path, config.to_string()).unwrap();
     pass();
     pass();
     let inbox = w.run("inbox");

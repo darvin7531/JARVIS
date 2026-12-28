@@ -82,6 +82,18 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
             assert_eq!(crate::worker::run(worker.as_os_str(), false), Ok(()));
         }
         let first = root.join("first-owner.json");
+        if case == "expired_foreground" {
+            std::fs::write(&worker, json!({"store":root,"owners":[entry("first")]}).to_string()).unwrap();
+            let mut stale: serde_json::Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
+            stale["expires_unix"] = json!(1);
+            std::fs::write(root.join("stale.json"), stale.to_string()).unwrap();
+            let other = root.join("other-worker.json");
+            let copy = json!({"owner":root.join("stale.json"),"config":root.join("unused-config.json")});
+            std::fs::write(&other, json!({"store":root,"owners":[entry("second"),copy]}).to_string()).unwrap();
+            assert_eq!(crate::worker::run(other.as_os_str(), false), Err("agent_expired"));
+            let store = SqliteStore::open(&root).unwrap();
+            assert_eq!(store.queue_inspect("second").unwrap().unwrap().0, "queued");
+        }
         if case.starts_with("expired") {
             let mut owner: serde_json::Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
             owner["expires_unix"] = json!(1);
