@@ -116,6 +116,15 @@ pub(crate) fn inspect(root: &Path) -> Result<()> {
     )?;
     if enabled {
         let rescue = read("memory.recovery")?;
+        // Restore uses positional INSERT ... SELECT *, so column order matters too.
+        for (primary, copy) in [
+            ("SELECT * FROM entries", "SELECT * FROM saved"),
+            ("SELECT * FROM hosts", "SELECT * FROM aliases"),
+        ] {
+            if db.prepare(primary)?.column_names() != rescue.prepare(copy)?.column_names() {
+                return Err(DENIED);
+            }
+        }
         let token: String = db.query_row("SELECT token FROM recovery_id", [], |r| r.get(0))?;
         if rescue.query_row("SELECT token FROM anchor", [], |r| r.get::<_, String>(0))? != token {
             return Err(DENIED);
@@ -465,6 +474,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         (root, args.as_slice())
     };
+    if action == "backup" && !args.is_empty() {
+        return Err(Error::InvalidArguments);
+    }
     if let ("restore", [token]) = (action, args) {
         return recovery::restore(root, token);
     }
