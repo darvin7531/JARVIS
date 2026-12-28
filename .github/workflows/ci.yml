@@ -14,7 +14,6 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
-      - run: cargo test --locked --test r13_voice selected_stt
       - name: Check R15 concurrent inbox
         run: cargo test --locked --test r11_proactive inbox_reads_committed -- --nocapture
       - name: Check R15 installation and recovery

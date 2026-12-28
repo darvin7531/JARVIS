@@ -172,8 +172,17 @@ sys.stdout.buffer.write(bytes([2,0,0,0,7,0]))
 "#,
         0o700,
     );
-    let mut child = lab.command("pipe").env("PRIVATE_SENTINEL", "1").spawn().unwrap();
-    child.stdin.take().unwrap().write_all(&[51, 0].repeat(512)).unwrap();
+    let mut child = lab
+        .command("pipe")
+        .env("PRIVATE_SENTINEL", "1")
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&[51, 0].repeat(512))
+        .unwrap();
     let output = child.wait_with_output().unwrap();
     let log = String::from_utf8(output.stderr).unwrap();
     assert!(output.status.success(), "{log}");
@@ -188,13 +197,21 @@ fn unavailable_or_unsafe_stt_never_falls_back_to_the_default() {
     let bin = lab.0.join("bin");
     save(&bin.join("jarvis-listen"), "#!/bin/sh\nexit 1\n", 0o700);
     std::os::unix::fs::symlink("jarvis-listen", bin.join("jarvis-listen-link")).unwrap();
-    save(&bin.join("jarvis-listen-unsafe"), "#!/bin/sh\nexit 1\n", 0o722);
-    for id in ["missing", "link", "unsafe", "", "../speak", "a;echo", "/bin/sh"] {
+    save(
+        &bin.join("jarvis-listen-unsafe"),
+        "#!/bin/sh\nexit 1\n",
+        0o722,
+    );
+    for id in [
+        "missing", "link", "unsafe", "", "../speak", "a;echo", "/bin/sh",
+    ] {
         let config = json!({"threads":2,"microphone":false,"style":"F2","stt":id});
         save(&lab.0.join("voice.json"), &config.to_string(), 0o600);
         let result = lab.command("pipe").output().unwrap();
         assert!(!result.status.success());
-        assert!(String::from_utf8(result.stderr).unwrap().contains("voice_denied"));
+        assert!(String::from_utf8(result.stderr)
+            .unwrap()
+            .contains("voice_denied"));
         assert!(!lab.0.join("voice.sock").exists());
     }
 }
