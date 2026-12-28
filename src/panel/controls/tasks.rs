@@ -2,6 +2,7 @@ use super::{json, number, text, Path, Result, SqliteStore, Value, INVALID, IO, S
 use crate::{agent, worker};
 use jarvis::storage::{Task, ToolProposal};
 use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn review(
     root: &Path,
@@ -11,10 +12,15 @@ fn review(
     key: &str,
 ) -> Result<(ToolProposal, Value)> {
     let p = db.tool_proposal(key).map_err(|_| IO)?.ok_or(STALE)?;
+    let queue = db.queue_inspect(id).map_err(|_| IO)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| IO)?;
     if p.task != id
         || p.revision != revision
         || p.status != "pending"
-        || db.queue_inspect(id).map_err(|_| IO)? != Some(("waiting_approval".into(), Some(revision)))
+        || p.expires <= now.as_secs() as i64
+        || queue != Some(("waiting_approval".into(), Some(revision)))
     {
         return Err(STALE);
     }
@@ -98,7 +104,13 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
             db.enqueue_revision(id, text(&current, "resource")?, Some(revision))
                 .map_err(|_| STALE)?;
         }
-        "ctl.pause" => db.queue_pause(id, revision, "owner").map_err(|_| STALE)?,
+        "ctl.pause" => {
+            let queue = db.queue_inspect(id).map_err(|_| IO)?;
+            if queue != Some(("queued".into(), Some(revision))) {
+                return Err(STALE);
+            }
+            db.queue_pause(id, revision, "owner").map_err(|_| STALE)?;
+        }
         "ctl.resume" => db.queue_resume(id, revision).map_err(|_| STALE)?,
         "ctl.cancel" => db.queue_cancel(id, revision).map_err(|_| STALE)?,
         "ctl.review" | "ctl.decide" => {
@@ -110,7 +122,8 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
                 return Err(STALE);
             }
             let approve = data["approve"].as_bool().ok_or(INVALID)?;
-            db.decide_tool_proposal(&proposal, approve).map_err(|_| STALE)?;
+            db.decide_tool_proposal(&proposal, approve)
+                .map_err(|_| STALE)?;
         }
         "ctl.question" => {
             let snapshot = worker::plan(root, id)?;

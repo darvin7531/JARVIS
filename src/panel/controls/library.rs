@@ -71,11 +71,17 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
         "ctl.profile.consolidate" => profile("consolidate"),
         "ctl.profile.set" | "ctl.profile.forget" => {
             let rev = number(data, "revision")?.to_string();
-            let key = text(data, "key")?;
+            let key = match text(data, "key")? {
+                key @ ("language" | "detail" | "tone") => key,
+                _ => return Err(INVALID),
+            };
             if op == "ctl.profile.forget" {
                 core(&["memory", "persona", dir, name, "forget", &rev, key])
             } else {
-                let value = text(data, "value")?;
+                let value = match text(data, "value")? {
+                    v @ ("ru" | "en" | "brief" | "detailed" | "formal" | "casual") => v,
+                    _ => return Err(INVALID),
+                };
                 core(&["memory", "persona", dir, name, "set", &rev, key, value])
             }
         }
@@ -85,13 +91,18 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
         })),
         "ctl.skill.draft" | "ctl.skill.check" => {
             let draft = op == "ctl.skill.draft";
-            let file = if draft { "panel-skill.json" } else { "panel-checks.json" };
+            let file = if draft {
+                "panel-skill.json"
+            } else {
+                "panel-checks.json"
+            };
             let input = crate::world::owner_file(&root.join(file)).map_err(|_| IO)?;
             let path = format!("/proc/{}/fd/{}", std::process::id(), input.as_raw_fd());
             if draft {
                 core(&["memory", "draft", dir, name, &path])
             } else {
-                core(&["memory", "test", dir, name, digest(data, "digest")?, &path])
+                let pin = digest(data, "digest")?;
+                core(&["memory", "test", dir, name, pin, &path])
             }
         }
         _ => skill(dir, name, op, data),
@@ -103,7 +114,14 @@ fn skill(dir: &str, host: &str, op: &str, data: &Value) -> Result<Value> {
     let apply = |action| core(&["memory", action, dir, host, pin]);
     match op {
         "ctl.skill.show" => apply("show"),
-        "ctl.skill.manifest" => apply("manifest"),
+        "ctl.skill.manifest" => {
+            let mut manifest = apply("manifest")?;
+            // JSON numbers can round i64 test vectors in a browser before approval.
+            if let Some(checks) = manifest.get_mut("checks") {
+                *checks = Value::String(checks.to_string());
+            }
+            Ok(manifest)
+        }
         "ctl.skill.test" => apply("test"),
         "ctl.skill.approve" => apply("approve"),
         "ctl.skill.activate" => apply("activate"),
@@ -124,7 +142,8 @@ fn skill(dir: &str, host: &str, op: &str, data: &Value) -> Result<Value> {
             let input = text(data, "input")?;
             input.parse::<i64>().map_err(|_| INVALID)?;
             let value = core(&["memory", "run", dir, host, pin, input])?;
-            Ok(Value::String(value["value"].as_i64().ok_or(IO)?.to_string()))
+            let result = value["value"].as_i64().ok_or(IO)?;
+            Ok(Value::String(result.to_string()))
         }
         _ => Err(INVALID),
     }

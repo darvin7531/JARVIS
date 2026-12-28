@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -84,8 +85,11 @@ fn cloud_keys_are_write_only_rotatable_and_bound_to_the_exact_endpoint() {
     assert_eq!(saved["ok"]["configured"], true);
     assert!(saved["ok"].get("key").is_none());
     assert_eq!(lab.call("provider", &json!({})), saved);
+    let path = lab.0.join("provider.json");
+    let first = fs::read_to_string(&path).unwrap();
     c["key"] = format!("{KEY}-rotated").into();
     assert_eq!(lab.call("save_provider", &c), saved);
+    assert_ne!(first, fs::read_to_string(&path).unwrap());
     c.as_object_mut().unwrap().remove("key");
     c["models"]["t1"] = "new".into();
     assert_eq!(lab.call("save_provider", &c)["ok"]["models"]["t1"], "new");
@@ -94,15 +98,15 @@ fn cloud_keys_are_write_only_rotatable_and_bound_to_the_exact_endpoint() {
         ("openai", "https://other.example.org/v1"),
         ("openai", "https://api.example.org/other/v1"),
     ] {
-        assert!(lab.call("save_provider", &config(kind, url))["error"].is_string());
+        let response = lab.call("save_provider", &config(kind, url));
+        assert!(response["error"].is_string());
     }
-    let path = lab.0.join("provider.json");
     let file = fs::read_to_string(&path).unwrap();
     assert!(!file.contains(KEY));
     let updated = file.replace("api.example.org", "other.example.org");
     fs::write(&path, updated).unwrap();
-    assert!(lab.call("save_provider", &config("openai", "https://other.example.org/v1"))["error"]
-        .is_string());
+    let changed = config("openai", "https://other.example.org/v1");
+    assert!(lab.call("save_provider", &changed)["error"].is_string());
 }
 
 #[test]
@@ -112,6 +116,14 @@ fn blocked_or_ambiguous_submissions_do_not_reserve_or_dispatch() {
     c["key"] = KEY.into();
     assert_eq!(lab.call("save_provider", &c)["ok"]["has_key"], true);
     let chat = json!({"tier":"t1","class":"public","text":"test"});
+    assert_eq!(lab.call("chat", &chat)["error"], "local_only");
+    fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(lab.0.join("panel-public"))
+        .unwrap();
+    assert_eq!(lab.call("provider", &json!({}))["ok"]["blocked"], false);
     std::os::unix::fs::symlink("missing", lab.0.join("local-only")).unwrap();
     assert_eq!(lab.call("provider", &json!({}))["ok"]["blocked"], true);
     assert_eq!(lab.call("chat", &chat)["error"], "local_only");
@@ -135,6 +147,7 @@ fn blocked_or_ambiguous_submissions_do_not_reserve_or_dispatch() {
         "https://localhost/v1",
         "https://[::1]/v1",
         "https://127.0.0.1/v1",
+        "https://0x7f.0x0.0x0.0x1a/v1",
         "https://169.254.169.254/v1",
         "https://user@api.example.org/v1",
         "https://api.example.org/%2e%2e/v1",
@@ -147,10 +160,16 @@ fn blocked_or_ambiguous_submissions_do_not_reserve_or_dispatch() {
     }
     let mut local = config("local", "http://127.0.0.1:12345/v1");
     local["key"] = KEY.into();
-    assert_eq!(lab.call("save_provider", &local)["error"], "invalid_provider");
+    assert_eq!(
+        lab.call("save_provider", &local)["error"],
+        "invalid_provider"
+    );
     local.as_object_mut().unwrap().remove("key");
     local["base_url"] = "http://127.0.0.1.example.org:12345/v1".into();
-    assert_eq!(lab.call("save_provider", &local)["error"], "invalid_provider");
+    assert_eq!(
+        lab.call("save_provider", &local)["error"],
+        "invalid_provider"
+    );
 }
 
 fn request(peer: &TcpListener) -> TcpStream {
@@ -162,7 +181,9 @@ fn request(peer: &TcpListener) -> TcpStream {
         assert!(Instant::now() < deadline, "no provider request");
         std::thread::sleep(Duration::from_millis(10));
     };
-    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let mut reader = BufReader::new(&stream);
     let mut len = None;
     for line in reader.by_ref().lines() {
@@ -186,7 +207,9 @@ fn request(peer: &TcpListener) -> TcpStream {
             "stream":true,"stream_options":{"include_usage":true},"max_tokens":64})
     );
     stream
-        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        )
         .unwrap();
     stream
 }
@@ -211,8 +234,10 @@ fn loopback_stream_is_incremental_and_charged_once_even_with_local_only() {
     let mut next = || serde_json::from_str::<Value>(&lines.next().unwrap().unwrap()).unwrap();
     assert_eq!(next(), json!({"delta":"Привет"}));
     let stop = json!({"choices":[{"index":0,"delta":{"content":"!"},"finish_reason":"stop"}]});
-    let counts = json!({"choices":[],"usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}});
-    write!(stream, "data: {stop}\n\ndata: {counts}\n\ndata: [DONE]\n\n").unwrap();
+    let counts = json!({"choices":[],"usage":{
+        "prompt_tokens":8,"completion_tokens":2,"total_tokens":10}});
+    let end = format!("data: {stop}\n\ndata: {counts}\n\ndata: [DONE]\n\n");
+    stream.write_all(end.as_bytes()).unwrap();
     drop(stream);
     assert_eq!(next(), json!({"delta":"!"}));
     assert_eq!(next(), json!({"ok":{"tokens":10}}));

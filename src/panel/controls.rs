@@ -57,10 +57,12 @@ fn core(args: &[&str]) -> Result<Value> {
 fn offline(root: &Path, data: &Value) -> Result<()> {
     // Custom socket paths and external clients still require owner confirmation.
     let db = SqliteStore::inspect(root).map_err(|_| IO)?;
+    let socket = root.join("daemon.sock").symlink_metadata();
+    let queue = db.queue_status().map_err(|_| IO)?;
     if data["offline"] != true
-        || !matches!(root.join("daemon.sock").symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        || !matches!(socket, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
         || db.foreground_pending().map_err(|_| IO)?
-        || db.queue_status().map_err(|_| IO)?.iter().any(|(state, _)| state == "running")
+        || queue.iter().any(|(state, _)| state == "running")
     {
         return Err("offline_required");
     }
@@ -108,10 +110,16 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
             }))
         }
         "ctl.context" => core(&["context", "inspect", dir]),
-        "ctl.world" => core(&["world", "show", dir]),
+        "ctl.world" => match root.join("world.json").symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+            _ => core(&["world", "show", dir]),
+        },
         "ctl.node" => core(&["nodes", "status", dir, text(data, "id")?]),
         "ctl.inbox" => core(&["proactive", "inbox", dir]),
-        "ctl.ack" => core(&["proactive", "ack", dir, &number(data, "id")?.to_string()]),
+        "ctl.ack" => {
+            let id = number(data, "id")?.to_string();
+            core(&["proactive", "ack", dir, &id])
+        }
         "ctl.rules.pause" => core(&["proactive", "pause", dir]),
         "ctl.rules.resume" => core(&["proactive", "resume", dir]),
         "ctl.tasks" | "ctl.detail" | "ctl.plan" | "ctl.create" | "ctl.start" | "ctl.pause"

@@ -2,6 +2,24 @@ use super::{Result, FAILED};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
+fn matches_model(requested: &str, returned: &str) -> bool {
+    let Some(suffix) = returned.strip_prefix(requested) else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return true;
+    }
+    // Providers can resolve an alias to a dated model snapshot.
+    match suffix.as_bytes() {
+        [b'-', y @ ..] if y.len() == 8 => y.iter().all(u8::is_ascii_digit),
+        bytes if bytes.len() == 11 => bytes.iter().enumerate().all(|(i, b)| match i {
+            0 | 5 | 8 => *b == b'-',
+            _ => b.is_ascii_digit(),
+        }),
+        _ => false,
+    }
+}
+
 pub(super) struct Decoder<'a> {
     model: &'a str,
     anthropic: bool,
@@ -34,7 +52,13 @@ impl<'a> Decoder<'a> {
         if self.anthropic {
             return self.message(value);
         }
-        if value.get("model").is_some_and(|model| model != self.model) || self.output.is_some() {
+        if self.output.is_some() {
+            return Err(FAILED);
+        }
+        if value
+            .get("model")
+            .is_some_and(|id| id.as_str().is_none_or(|s| !matches_model(self.model, s)))
+        {
             return Err(FAILED);
         }
         let choices = value["choices"].as_array().ok_or(FAILED)?;
@@ -42,10 +66,8 @@ impl<'a> Decoder<'a> {
         if !usage.is_null() {
             let input = usage["prompt_tokens"].as_u64().ok_or(FAILED)?;
             let output = usage["completion_tokens"].as_u64().ok_or(FAILED)?;
-            if self.complete.is_none()
-                || !choices.is_empty()
-                || input.checked_add(output).ok_or(FAILED)? != usage["total_tokens"]
-            {
+            let total = input.checked_add(output).ok_or(FAILED)?;
+            if self.complete.is_none() || !choices.is_empty() || usage["total_tokens"] != total {
                 return Err(FAILED);
             }
             self.input = Some(input);
@@ -88,14 +110,18 @@ impl<'a> Decoder<'a> {
             "ping" => (),
             "message_start" if self.input.is_none() => {
                 let m = &value["message"];
-                if m["model"] != self.model || m["role"] != "assistant" {
+                if m["role"] != "assistant"
+                    || !matches_model(self.model, m["model"].as_str().ok_or(FAILED)?)
+                {
                     return Err(FAILED);
                 }
                 let usage = &m["usage"];
                 let mut input = usage["input_tokens"].as_u64().ok_or(FAILED)?;
                 for name in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
                     if let Some(count) = usage.get(name) {
-                        input = input.checked_add(count.as_u64().ok_or(FAILED)?).ok_or(FAILED)?;
+                        input = input
+                            .checked_add(count.as_u64().ok_or(FAILED)?)
+                            .ok_or(FAILED)?;
                     }
                 }
                 self.input = Some(input);
@@ -174,7 +200,10 @@ pub(super) fn read(
     let mut event = None;
     let mut total = 0;
     let mut pending = String::new();
-    let key = key.map(std::str::from_utf8).transpose().map_err(|_| FAILED)?;
+    let key = key
+        .map(std::str::from_utf8)
+        .transpose()
+        .map_err(|_| FAILED)?;
     loop {
         line.clear();
         let n = reader.read_line(&mut line).map_err(|_| FAILED)?;

@@ -16,18 +16,21 @@ pub(super) fn endpoint(c: &Settings) -> Result<&str> {
             .ok_or(INVALID)?;
         let (host, port) = authority.rsplit_once(':').ok_or(INVALID)?;
         let n = port.parse::<u16>().map_err(|_| INVALID)?;
-        if !matches!(host, "127.0.0.1" | "localhost" | "[::1]") || n == 0 || port != n.to_string() {
+        let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+        if !loopback || n == 0 || port != n.to_string() {
             return Err(INVALID);
         }
         return Ok(host);
     }
     let base = c.base_url.strip_prefix("https://").ok_or(INVALID)?;
     let (host, path) = base.split_once('/').ok_or(INVALID)?;
+    let tld = host.rsplit('.').next().ok_or(INVALID)?;
     if !matches!(c.kind.as_str(), "openai" | "anthropic")
         || host.len() > 253
         || !host.contains('.')
         || host.ends_with(".localhost")
-        || !host.ends_with(|ch: char| ch.is_ascii_lowercase())
+        || tld.len() < 2
+        || !tld.bytes().all(|b| b.is_ascii_lowercase())
         || host.split('.').any(|label| {
             label.is_empty()
                 || label.len() > 63
@@ -178,7 +181,11 @@ pub(super) fn send(
         config.extend_from_slice(key);
         config.extend_from_slice(b"\"\n");
     }
-    let path = if anthropic { "messages" } else { "chat/completions" };
+    let path = if anthropic {
+        "messages"
+    } else {
+        "chat/completions"
+    };
     let base = c.base_url.replace("http://localhost:", "http://127.0.0.1:");
     writeln!(config, "data-binary = {}", json!(body)).map_err(|_| FAILED)?;
     writeln!(config, "url = \"{base}/{path}\"").map_err(|_| FAILED)?;
@@ -186,7 +193,8 @@ pub(super) fn send(
     let sent = curl.0.stdin.take().ok_or(FAILED)?.write_all(&config);
     config.fill(0);
     sent.map_err(|_| FAILED)?;
-    let reader = BufReader::new(curl.0.stdout.take().ok_or(FAILED)?.take(4 * 1024 * 1024 + 1));
+    let output = curl.0.stdout.take().ok_or(FAILED)?;
+    let reader = BufReader::new(output.take(4 * 1024 * 1024 + 1));
     let result = stream::read(reader, model, anthropic, key)?;
     if !curl.0.wait().map_err(|_| FAILED)?.success() {
         return Err(FAILED);

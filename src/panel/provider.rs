@@ -48,13 +48,14 @@ struct Saved {
 
 fn local_only(root: &Path) -> bool {
     !matches!(root.join("local-only").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
+        || crate::world::owner_file(&root.join("panel-public")).is_err()
 }
 
 impl Settings {
     fn validate(&self) -> Result<()> {
         transport::endpoint(self)?;
         let models = &self.models;
-        if !(1..=i64::MAX as u64).contains(&self.limit)
+        if !(1..=9_007_199_254_740_991).contains(&self.limit)
             || !(1..=32768).contains(&self.max_output)
             || [&models.t1, &models.t2, &models.t3].iter().any(|name| {
                 name.is_empty()
@@ -89,7 +90,7 @@ impl Settings {
 
 fn check_key(key: &[u8]) -> Result<()> {
     if !(1..=1024).contains(&key.len())
-        || !key.iter().all(|b| {
+        || !key.iter().all(|&b| {
             b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'=')
         })
     {
@@ -168,7 +169,6 @@ fn save(root: &Path, secrets: &Path, data: &Value) -> Result<Value> {
             if old.settings.binding() != settings.binding() {
                 return Err(INVALID);
             }
-            old.secret(secrets)?;
             old.reference
         }
         (_, Some(key)) => {
@@ -221,7 +221,8 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
         return Err("public_required");
     }
     let text = data["text"].as_str().ok_or("invalid_prompt")?;
-    if data.as_object().ok_or(INVALID)?.len() != 3 || text.trim().is_empty() || text.len() > 32768 {
+    let fields = data.as_object().ok_or(INVALID)?;
+    if fields.len() != 3 || text.trim().is_empty() || text.len() > 32768 {
         return Err("invalid_prompt");
     }
     let tier = match data["tier"].as_str() {
@@ -244,7 +245,8 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
     let model = route(&models, tier, None, Capability::Text, DataClass::Public)
         .map_err(|_| INVALID)?
         .name;
-    let mut body = json!({"model":model,"stream":true,"messages":[{"role":"user","content":text}]});
+    let mut body = json!({"model":model,"stream":true,
+        "messages":[{"role":"user","content":text}]});
     if c.kind == "openai" && c.base_url == "https://api.openai.com/v1" {
         body["max_completion_tokens"] = c.max_output.into();
         body["store"] = false.into();
@@ -269,10 +271,11 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
         .map_err(|_| BUDGET)?
         .ok_or(BUDGET)?;
     // Admission may wait for a writer. Recheck both the selected destination and policy.
-    let current = load(root);
-    if current.as_ref().ok().and_then(Option::as_ref) != Some(&saved) || c.blocked(root) {
+    let unchanged = matches!(load(root), Ok(Some(current)) if current == saved);
+    let blocked = c.blocked(root);
+    if !unchanged || blocked {
         ledger.settle_tokens(id, 0).map_err(|_| BUDGET)?;
-        return Err(if c.blocked(root) { "local_only" } else { INVALID });
+        return Err(if blocked { "local_only" } else { INVALID });
     }
     let (prompt, output, complete) = transport::send(&mut command, c, model, key, &body)?;
     let tokens = prompt.checked_add(output).ok_or(FAILED)?;
@@ -292,7 +295,7 @@ pub(super) fn handle(root: &Path, secrets: &Path, op: &str, data: &Value) -> Res
             Some(saved) => saved.view(root, secrets),
             None => Ok(json!({
                 "kind":"openai","base_url":"https://api.openai.com/v1",
-                "models":{"t1":"gpt-4.1-mini","t2":"gpt-4.1","t3":"gpt-4.1"},
+                "models":{"t1":"gpt-4.1-nano","t2":"gpt-4.1-mini","t3":"gpt-4.1"},
                 "limit":100000,"max_output":1024,"allow_public":false,
                 "configured":false,"has_key":false,"blocked":local_only(root)
             })),

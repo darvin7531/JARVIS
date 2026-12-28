@@ -48,7 +48,9 @@ impl Lab {
         let output = child.wait_with_output().unwrap();
         let log = String::from_utf8(output.stderr).unwrap();
         assert!(!log.contains("PRIVATE_SENTINEL") && !log.contains("Привет"));
-        serde_json::from_slice(&output.stdout).unwrap()
+        let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.success(), response.get("ok").is_some());
+        response
     }
 }
 
@@ -94,7 +96,10 @@ sys.stdout.buffer.write(bytes([4,0,0,0,1,0,255,255]))
     assert_eq!(heard["ok"]["text"], "Привет");
     let speech = lab.call("voice.speak", json!({"text":"Привет","style":"M3"}));
     assert_eq!(speech["ok"]["pcm"], "0100ffff");
-    assert_eq!(fs::read_to_string(lab.0.join("voice.json")).unwrap(), config);
+    assert_eq!(
+        fs::read_to_string(lab.0.join("voice.json")).unwrap(),
+        config
+    );
 }
 
 #[test]
@@ -130,4 +135,30 @@ fn reject_unsafe_selections_and_bad_audio_before_execution() {
     }
     assert!(!bin.join("ran").exists());
     assert!(!lab.0.join("voice.json").exists());
+}
+
+#[test]
+fn invalid_or_incomplete_helper_replies_never_reach_the_browser() {
+    let lab = Lab::new("protocol");
+    let input = json!({"stt":"","pcm":"3300"});
+    lab.save(
+        "bin/jarvis-listen",
+        r#"#!/usr/bin/python3
+import sys
+sys.stdin.buffer.read()
+print('{"text":"PRIVATE_SENTINEL","samples":2,"stt_ms":1}')
+"#,
+        0o700,
+    );
+    let bad = lab.call("voice.transcribe", input);
+    assert_eq!(bad, json!({"error":"voice_engine"}));
+    lab.save("models/voice_styles/F1.json", "{}", 0o600);
+    for frame in ["4,0,0,0,1,2", "2,0,0,0,1,2,3", "0,0,0,1"] {
+        let peer = format!(
+            "#!/usr/bin/python3\nimport sys\nsys.stdin.readline()\nsys.stdout.buffer.write(bytes([{frame}]))\n"
+        );
+        lab.save("bin/jarvis-speak", &peer, 0o700);
+        let bad = lab.call("voice.speak", json!({"style":"F1","text":"hi"}));
+        assert_eq!(bad, json!({"error":"voice_engine"}));
+    }
 }

@@ -71,17 +71,28 @@ impl Drop for Workspace {
 fn new_workspace_summary_and_offline_maintenance() {
     let ws = Workspace::new("summary");
     let summary = || ws.ok("ctl.summary", json!({}));
-    assert_eq!(summary(), json!({"tasks":[],"queue":[],"usage":{
+    let expected = json!({"tasks":[],"queue":[],"usage":{
         "tool":{"used":0,"limit":0},"inference":{"used":0,"limit":null}
-    }}));
+    }});
+    assert_eq!(summary(), expected);
+    let system = ws.ok("ctl.system", json!({}));
+    assert_eq!(system["doctor"]["status"], "ok");
+    assert_eq!(system["local_only"], true);
+    assert!(!system["tools"].as_array().unwrap().is_empty());
     let mut budget = json!({"kind":"tool","expected":0,"limit":3});
     ws.call("ctl.budget", budget.clone(), false);
     budget["offline"] = json!(true);
     ws.ok("ctl.budget", budget.clone());
-    ws.call("ctl.budget", json!({"limit":4,"kind":"tool","expected":0,"offline":true}), false);
+    budget["limit"] = json!(4);
+    ws.call("ctl.budget", budget, false);
     assert_eq!(summary()["usage"]["tool"]["limit"], 3);
-    ws.call("ctl.backup", json!({"offline":true,"path":"../PRIVATE"}), false);
+    let redirect = json!({"offline":true,"path":"../PRIVATE"});
+    ws.call("ctl.backup", redirect, false);
     assert!(!ws.0.join("PRIVATE").exists());
+    let socket = ws.root().join("daemon.sock");
+    fs::write(&socket, b"").unwrap();
+    ws.call("ctl.backup", json!({"offline":true}), false);
+    fs::remove_file(socket).unwrap();
     ws.ok("ctl.backup", json!({"offline":true}));
     let snapshot = SqliteStore::inspect(&ws.root().join("panel-backup")).unwrap();
     assert!(snapshot.restore_pending().unwrap());
@@ -112,7 +123,8 @@ fn reviewed_plan_and_public_proposal_are_exact_and_one_shot() {
     fs::write(root.join("worker.json"), worker.to_string()).unwrap();
     let key = json!({"id":"job","revision":1});
     let plan = ws.ok("ctl.plan", key.clone());
-    ws.ok("ctl.create", json!({"id":"job","title":"Job","plan":plan}));
+    let create = json!({"id":"job","title":"Job","plan":plan});
+    ws.ok("ctl.create", create);
     let start = json!({"id":"job","revision":1,"plan":plan});
     owner["expected"] = json!("changed");
     fs::write(&file, owner.to_string()).unwrap();
@@ -125,7 +137,9 @@ fn reviewed_plan_and_public_proposal_are_exact_and_one_shot() {
     ws.ok("ctl.resume", key);
     let mut db = SqliteStore::open(&root).unwrap();
     let claim = db.claim_task_identity("job").unwrap().unwrap();
-    assert!(db.agent_step_with_claim("job", 1, 3, 1, Some(&claim)).unwrap());
+    assert!(db
+        .agent_step_with_claim("job", 1, 3, 1, Some(&claim))
+        .unwrap());
     let request = ToolRequest {
         tool: "write".into(),
         action: "write".into(),
@@ -163,6 +177,11 @@ fn reviewed_plan_and_public_proposal_are_exact_and_one_shot() {
     let mut forged = decision.clone();
     forged["review"]["request"] = json!("altered");
     ws.call("ctl.decide", forged, false);
+    owner["context"] = json!("changed");
+    fs::write(&file, owner.to_string()).unwrap();
+    ws.call("ctl.decide", decision.clone(), false);
+    owner["context"] = json!("Write ok");
+    fs::write(&file, owner.to_string()).unwrap();
     assert_eq!(db.tool_proposal("p").unwrap().unwrap().status, "pending");
     ws.ok("ctl.decide", decision.clone());
     ws.call("ctl.decide", decision, false);
@@ -174,14 +193,34 @@ fn scoped_notes_notifications_and_fixed_operations() {
     let ws = Workspace::new("controls");
     let host = json!({"host":"alpha"});
     ws.ok("ctl.register", host.clone());
-    ws.ok("ctl.note.add", json!({"host":"alpha","text":"Caddy","public":true}));
+    let add = json!({"host":"alpha","text":"Caddy","public":true});
+    ws.ok("ctl.note.add", add);
     let mut note = ws.ok("ctl.notes", host.clone())[0].clone();
     note["text"] = json!("Traefik");
     note["public"] = json!(true);
     ws.ok("ctl.note.edit", note.clone());
     ws.call("ctl.note.delete", note, false);
     assert_eq!(ws.ok("ctl.notes", host.clone())[0]["text"], "Traefik");
-    assert_eq!(ws.ok("ctl.skills", host)["skills"], json!([]));
+    let skills = ws.ok("ctl.skills", host.clone());
+    assert_eq!(skills["skills"], json!([]));
+    let guide = json!({
+        "plugin":"recall","SKILL.md":"---\nname: lookup\ndescription: Find\n---\nReview notes"
+    });
+    let file = fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(ws.root().join("panel-skill.json"))
+        .unwrap();
+    serde_json::to_writer(file, &guide).unwrap();
+    let draft = ws.ok("ctl.skill.draft", host.clone());
+    let key = json!({"host":"alpha","digest":draft["digest"]});
+    ws.call("ctl.skill.activate", key.clone(), false);
+    for action in ["show", "test", "approve", "activate"] {
+        ws.ok(&format!("ctl.skill.{action}"), key.clone());
+    }
+    assert_eq!(ws.ok("ctl.audit", host)[2]["event"], "activated");
+    ws.call("ctl.skill.run", key, false);
     ws.call("ctl.skill.run", json!({"host":"--project"}), false);
     ws.call("ctl.tick", json!({}), false);
     ws.ok("ctl.rules.pause", json!({}));
