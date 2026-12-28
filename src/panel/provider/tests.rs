@@ -258,10 +258,16 @@ fn r20_history_requires_public_streaming_chat_at_the_saved_local_destination() {
     assert_eq!(prepare(&config, &data, true).err(), Some("invalid_prompt"));
     data.as_object_mut().unwrap().remove("max_output");
     data["class"] = "private".into();
-    assert_eq!(prepare(&config, &data, false).err(), Some("public_required"));
+    assert_eq!(
+        prepare(&config, &data, false).err(),
+        Some("public_required")
+    );
     data["class"] = "public".into();
     data["destination"]["model"] = "two".into();
-    assert_eq!(prepare(&config, &data, false).err(), Some("provider_changed"));
+    assert_eq!(
+        prepare(&config, &data, false).err(),
+        Some("provider_changed")
+    );
 }
 
 #[test]

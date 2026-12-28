@@ -303,7 +303,10 @@ fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
     if data["destination"] != destination {
         return Err("provider_changed");
     }
-    let mut messages = history.map(history_messages).transpose()?.unwrap_or_default();
+    let mut messages = history
+        .map(history_messages)
+        .transpose()?
+        .unwrap_or_default();
     messages.push(json!({"role":"user","content":text}));
     let mut body = json!({"model":model,"stream":true});
     body["messages"] = messages.into();

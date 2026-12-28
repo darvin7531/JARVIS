@@ -267,6 +267,7 @@ async function chat(view,requested){
   }
   view.append(div('chat',saved.bar,thread,
     div('panel compose stack',saved.context,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
+  if(saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
 }
 function metric(label,value,max,unit,path){
   const n=unit==='%'?value:value/2**30;

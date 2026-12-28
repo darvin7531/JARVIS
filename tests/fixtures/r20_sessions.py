@@ -82,7 +82,9 @@ def exercise(state, peer, start, stop):
         page.fill('#password',login);page.click('#enter');page.click('[data-page=chat]')
         expect(page.locator('.reply .bubble')).to_have_text('1. Сервер 2. Ноутбук')
         assert not page.is_checked('#session-context') and len(Peer.seen)==1
-        page.check('#session-context');send('А второй?')
+        page.check('#session-context');page.select_option('#tier','t1')
+        assert not page.is_checked('#session-context')
+        page.select_option('#tier','t2');page.check('#session-context');send('А второй?')
         assert Peer.seen[-1]['messages']==[dict(role='user',content='Варианты'),
             dict(role='assistant',content='1. Сервер 2. Ноутбук'),dict(role='user',content='А второй?')]
         page.click('#session-rename');page.fill('#session-title','Мои устройства');page.click('#session-save')
@@ -152,6 +154,17 @@ def exercise(state, peer, start, stop):
         assert chats('Варианты')==[] and len(chats())==1
         assert chats('Ноутбук')==[] and chats('Мои устройства')==[]
         assert post('session.open',id=first['id']).status>=400
+        # When pair count, not byte size, drives compaction retain relevant older replies.
+        remaining,=chats()
+        bound.update(id=remaining['id'],revision=remaining['revision'])
+        turn('Срок сдачи: пятница',False)
+        for n in range(16):
+            turn(f'Пункт {n}',False)
+        summary=turn('Когда срок сдачи?',True)
+        sent=Peer.seen[-1]['messages']
+        assert summary['used']==16 and summary['compacted']
+        assert sent[0]['content']=='Другой разговор' and sent[2]['content']=='Срок сдачи: пятница'
+        assert sent[-3]['content']=='Пункт 15' and len(sent)==33
         assert not errors,errors
         assert not any(b'temporary-reply' in f.read_bytes() or b'provisional-only' in f.read_bytes()
                        for f in state.glob('sessions.sqlite3*'))
