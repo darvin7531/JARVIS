@@ -21,6 +21,7 @@
 .plan-tools { padding-inline-start:28px; gap:10px }
 .plan-tools .agent-tool { gap:6px }
 .plan-tools summary { padding-block:2px }
+.plans button.primary:disabled { background:var(--line); color:var(--muted); opacity:1 }
 .plan-step.stack { gap:10px }
 .plan-job.warn { background:var(--soft) }
 .plan-step {

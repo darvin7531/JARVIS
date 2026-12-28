@@ -162,6 +162,8 @@ def exercise(state, peer):
         expect(page.locator('#plan-approve')).not_to_be_checked()
         assert Model.seen==['PLAN','PLAN'] and not ok('jobs.list')
         page.set_viewport_size({'width':390,'height':844})
+        expect(auto).to_have_value('')
+        expect(page.locator('#plan-launch')).to_be_disabled()
         capture('preview-mobile')
         page.check('#plan-approve');page.click('#plan-launch')
         jobs = page.locator('.plan-job')

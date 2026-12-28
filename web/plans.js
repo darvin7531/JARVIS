@@ -39,8 +39,8 @@ export async function renderPlans(view,ui,link){
       if(auto){
         const example=item.builtin||item.tool==='file_search'?'[{"query":"релиз"}]':item.tool.startsWith('git_')?
           '[{}]':item.tool==='file_list'?'[{"path":"."}]':'[{"path":"README.md"}]';
-        args=el('textarea',{className:'agent-auto',rows:2,spellcheck:false,autocomplete:'off',placeholder:example});
-        const extra=field('Без подтверждения · массив JSON. Оставьте пустым, чтобы проверять каждый вызов.',args);
+        args=el('textarea',{className:'agent-auto',rows:2,spellcheck:false,autocomplete:'off',placeholder:'Пример: '+example});
+        const extra=field('Пустое поле — подтверждать каждый вызов. Для автоматического чтения укажите аргументы в массиве JSON.',args);
         extra.hidden=true;
         pick.oninput=()=>{
           extra.hidden=!pick.checked;
