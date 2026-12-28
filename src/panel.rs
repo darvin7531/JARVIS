@@ -50,6 +50,7 @@ fn dispatch(args: &[OsString]) -> Result<Value, &'static str> {
     }
     match op.as_str() {
         "provider" | "save_provider" | "chat" => provider::handle(&root, secrets, &op, &data),
+        "panel.online" => Ok(Value::Bool(!provider::local_only(&root))),
         "panel.charge" if data == json!({}) => SqliteStore::open(&root)
             .and_then(|mut db| db.charge_panel_call())
             .map(Value::Bool)

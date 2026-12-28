@@ -10,11 +10,7 @@ from mcp_remote import remote, validate_url
 from owner import atomic
 from packages import package
 from skill_import import skill
-
-
-async def stdio(server,call=None):
-    from stdio_bridge import stdio as run
-    return await run(server,call)
+from stdio_bridge import stdio
 
 
 def require(ok, code='invalid_extension'):
@@ -82,7 +78,7 @@ class Extensions:
         return True
 
     async def online(self,core):
-        require((await core('provider',{}))['blocked'] is False,'local_only')
+        require(await core('panel.online',{}),'local_only')
 
     async def dispatch(self,server,call=None):
         if server['transport']=='stdio':

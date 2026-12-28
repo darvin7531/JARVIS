@@ -4,9 +4,9 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
-### Server with a browser (R16)
+### Server with a browser (R16–R17)
 
-[Build, start and register the owner](docs/R16.md) for a cloud-first web chat on a small Linux server. Use the same Core for [tasks and memory](docs/R16-controls.md), [voice](docs/R16-voice.md) and [token accounting](docs/R16-providers.md). The web release runs a network-isolated worker and a separate, authenticated panel. The standard CLI and offline deployment below remain local.
+[Build, start and register the owner](docs/R16.md) for a cloud-first web chat on a small Linux server. Use the same Core for [tasks and memory](docs/R16-controls.md), [voice](docs/R16-voice.md) and [token accounting](docs/R16-providers.md). The web release runs a network-isolated worker and a separate, authenticated panel. The standard CLI and offline deployment below remain local. See [R17: connect MCP, import skills and use tools from chat](docs/R17.md) for the separate stdio sandbox and the approval flow.
 
 ### Installation and recovery (R15)
 

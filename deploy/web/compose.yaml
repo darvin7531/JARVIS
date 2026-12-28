@@ -10,8 +10,6 @@ x-runtime: &runtime
   pids_limit: 128
   tmpfs:
     - /tmp:rw,noexec,nosuid,nodev,size=32m
-  volumes:
-    - state:/data
   restart: unless-stopped
 services:
   core:
@@ -19,14 +17,33 @@ services:
     entrypoint: ["/usr/local/bin/jarvis"]
     command: [daemon, --config, /data/private/core/worker.json, --socket, /data/private/core/daemon.sock]
     network_mode: none
+    volumes: [state:/data]
     mem_limit: 768m
     healthcheck:
       test: [CMD, jarvis, client, --socket, /data/private/core/daemon.sock, ping]
       interval: 5s
       timeout: 3s
       retries: 5
+  stdio:
+    <<: *runtime
+    entrypoint: ["/usr/bin/python3", "-I", "/opt/web/stdio_worker.py"]
+    volumes: [stdio:/run/stdio]
+    network_mode: none
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, /usr/bin/python3, -I, /opt/web/stdio_worker.py, health]
+      interval: 5s
+      timeout: 3s
+      retries: 5
   panel:
     <<: *runtime
+    volumes: [state:/data, stdio:/run/stdio:ro]
+    depends_on:
+      stdio:
+        condition: service_healthy
     mem_limit: 2048m
     command: [serve, --origin, "${JARVIS_ORIGIN:-http://127.0.0.1:8787}"]
     ports: ["127.0.0.1:8787:8787"]
@@ -37,3 +54,4 @@ services:
       retries: 5
 volumes:
   state:
+  stdio:

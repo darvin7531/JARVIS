@@ -74,6 +74,12 @@ def exercise(state, peer):
         page.wait_for_selector('#ext-url')
         assert page.input_value('#ext-url')=='https://tools.example.org/mcp'
         assert not Model.seen
+        # A local inference backend is not authorization for remote downloads.
+        marker=state/'core/panel-public'
+        marker.rename(state/'core/local-only')
+        blocked=post('ext.prepare',name='bad',transport='http',url='https://tools.example.org/mcp')
+        assert blocked.json()=={'error':'local_only'}
+        (state/'core/local-only').rename(marker)
         assert post('ext.prepare',name='bad',transport='http',url='https://127.0.0.1/mcp').status>=400
         page.click('[data-page=chat]')
         page.fill('#draft','Установи скилл https://github.com/example/test/blob/main/SKILL.md')
@@ -105,6 +111,8 @@ def exercise(state, peer):
         assert not errors,errors
         page.click('[data-page=extensions]')
         page.wait_for_selector('#ext-url')
+        assert page.locator('nav button.selected').get_attribute('data-page')=='extensions'
+        page.mouse.move(1100,50)
         page.screenshot(path='target/r17-extensions.png')
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

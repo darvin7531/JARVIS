@@ -4,7 +4,7 @@ Single-owner Linux Core. Rust modules share one authority boundary. A model, ski
 
 | Path | Responsibility | Regression entry points in tests/ |
 |---|---|---|
-| `web/`, `src/panel.rs`, `src/panel/`, `src/voice/browser.rs`, `deploy/web/` | Single-owner browser gateway and bounded Core commands. Explicit public-only cloud text or loopback, no tool calls by web chat. Separate daemon with no network. | `r16_*`, `fixtures/r16_*` |
+| `web/`, `src/panel.rs`, `src/panel/`, `src/voice/browser.rs`, `deploy/web/` | Single-owner browser gateway and bounded Core commands. Explicit public-only cloud text or loopback. Owner-selected schemas can produce one inert proposal. The gateway binds approval to the session, exact arguments and approved server version, then charges the Core budget. Offline daemon and stateless stdio container are separate. | `r16_*`, `r17_*`, `fixtures/r16_*`, `fixtures/r17_*` |
 | `src/deployment.rs`, `deploy/` | Offline owner maintenance, package activation and service definitions. Core backup creates quarantined copies; executable rollback never rewinds state. | `r15_deployment`, `fixtures/r15_*` |
 | `src/center.rs`, `center/`, `storage/center.rs` | Single-owner terminal UI and redacted review queries; writes use Core queue, proposal and budget methods | `scheduler_worker`, `r09_context`, `r14_projection`, `r14_models`, `r14_memory` |
 | `src/main.rs`, `daemon.rs`, `worker.rs` | CLI, local IPC and scheduled work; preserve worker identity and cancellation | `cli`, `daemon_active_crash`, `scheduler_worker` |

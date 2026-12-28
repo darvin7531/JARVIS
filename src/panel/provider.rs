@@ -47,7 +47,7 @@ struct Saved {
     reference: Option<String>,
 }
 
-fn local_only(root: &Path) -> bool {
+pub(super) fn local_only(root: &Path) -> bool {
     !matches!(root.join("local-only").symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound)
         || crate::world::owner_file(&root.join("panel-public")).is_err()
 }

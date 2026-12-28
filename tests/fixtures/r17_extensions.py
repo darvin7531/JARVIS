@@ -22,8 +22,8 @@ async def test(state):
     enabled, budget = True, 2
     async def core(op, data):
         nonlocal budget
-        if op=='provider':
-            return {'blocked':not enabled}
+        if op=='panel.online':
+            return enabled
         assert op=='panel.charge'
         budget -= 1
         return budget >= 0
