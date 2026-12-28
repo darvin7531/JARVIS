@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline Linux voice measurements: python3 -I scripts/voice_bench.py ROOT CORPUS.jsonl STYLE"""
+"""Offline Linux voice measurements: python3 -I scripts/voice_bench.py ROOT CORPUS.jsonl STYLE [STT_ID]"""
 from collections import Counter, defaultdict
 from contextlib import contextmanager
 import json
@@ -181,13 +181,13 @@ def peaks(samples):
             else None for key in ('rss', 'pss', 'swap')}
 
 
-def measure(root, manifest, style, threads):
+def measure(root, manifest, style, threads, listener):
     rows, memory = defaultdict(list), defaultdict(list)
     quality = defaultdict(lambda: defaultdict(Counter))
     args = [root / 'models', str(threads)]
     for pcm, lang, reference, terms, request in corpus(manifest):
         for phase in ('stt_cold', 'stt_cache_repeat'):
-            metrics, peak, hypothesis, early = listen([root / 'bin/jarvis-listen', *args], pcm)
+            metrics, peak, hypothesis, early = listen([listener, *args], pcm)
             rows[phase].append(metrics)
             memory[phase].append(peak)
             quality[phase][lang].update(n=1, words=len(reference), errors=distance(reference, hypothesis),
@@ -219,9 +219,18 @@ def timeout(signum, frame):
 def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     signal.signal(signal.SIGALRM, timeout)
-    root, manifest, style = sys.argv[1:]
+    root, manifest, style, *ids = sys.argv[1:]
+    listener = Path(root) / 'bin/jarvis-listen'
+    if ids:
+        require(len(ids) == 1 and re.fullmatch('[a-zA-Z0-9_-]{1,64}', ids[0]))
+        listener = listener.with_name('jarvis-listen-' + ids[0])
+        for path, kind in ((Path(root), stat.S_ISDIR), (listener.parent, stat.S_ISDIR),
+                           (listener, stat.S_ISREG)):
+            info = path.lstat()
+            require(kind(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022)
+        require(info.st_mode & stat.S_IXUSR)
     require(re.fullmatch('[MF][1-5]', style))
-    runs = [measure(Path(root), Path(manifest), style, n) for n in THREADS]
+    runs = [measure(Path(root), Path(manifest), style, n, listener) for n in THREADS]
     print(json.dumps(dict(style=style, sample_ms=SAMPLE_MS, runs=runs), allow_nan=False))
 
 

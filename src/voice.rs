@@ -2,6 +2,7 @@
 mod audio;
 mod control;
 mod phrases;
+mod stt;
 
 use serde::Deserialize;
 use serde_json::json;
@@ -26,6 +27,8 @@ struct Settings {
     style: String,
     steps: Option<u8>,
     vad: Option<[u16; 3]>,
+    #[serde(default)]
+    stt: stt::Listener,
     persona: Option<String>,
     language: Option<String>,
 }

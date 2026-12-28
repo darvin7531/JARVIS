@@ -1,3 +1,4 @@
+use super::stt::Transcript;
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -181,14 +182,6 @@ fn indicator(turn: &Turn<'_>, message: &str, id: Option<u32>) -> Result<u32> {
         .ok_or(DENIED)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Transcript {
-    pub text: String,
-    pub samples: u64,
-    pub stt_ms: u64,
-}
-
 fn progress(turn: &Turn<'_>, op: impl FnOnce() -> io::Result<usize>) -> Result<Option<usize>> {
     turn.check()?;
     match op() {
@@ -260,7 +253,7 @@ fn capture(turn: &Turn<'_>, listener: &mut Process, source: &mut dyn Read) -> Re
 }
 
 pub(super) fn listen(turn: &Turn<'_>) -> Result<Transcript> {
-    let mut listener = engine(turn, "jarvis-listen")?;
+    let mut listener = engine(turn, &turn.settings.stt.0)?;
     if turn.live {
         let id = indicator(
             turn,

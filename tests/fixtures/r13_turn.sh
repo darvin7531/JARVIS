@@ -23,8 +23,13 @@ with socket.socket() as sock:
                  port=sock.getsockname()[1], capabilities=['text'], allowed_data=['sensitive'])
     budget = dict(workspace=str(root), limit_tokens=12000, max_input_tokens=2048)
     (root / 'models.json').write_text(json.dumps(dict(models=[model], budget=budget)))
-    for lang, words, expected in [('en-us', 'Please open the window and turn on the light', ('window','light','open')),
-                                  ('ru', 'Сегодня утром на улице хорошая погода', ('сегодня','утром','улиц','хорош','погод'))]:
+    english = ('en-us', 'Please open the window and turn on the light', ('window','light','open'))
+    russian = ('ru', 'Сегодня утром на улице хорошая погода', ('сегодня','утром','улиц','хорош','погод'))
+    for (lang, words, expected), named in [(english, False), (russian, False), (russian, True)]:
+        if named:
+            # Keep the native runtime in place; only the named listener exists for this turn.
+            (root / 'bin/jarvis-listen').rename(root / 'bin/jarvis-listen-cpu')
+            (root / 'voice.json').write_text(json.dumps(dict(threads=2, style='M1', microphone=False, stt='cpu')))
         wav = sp.check_output(['espeak-ng','-v',lang,'-s','145','-z','--stdout',words])
         pcm = sp.run(['sox','-D','-t','wav','-','-t','raw','-b','16','-e','signed-integer',
                       '-L','-c','1','-r','16000','-'],input=wav,stdout=sp.PIPE,check=True).stdout
@@ -62,5 +67,5 @@ with socket.socket() as sock:
             assert report['voice']=='complete' and report['output_samples']==len(audio)//2
             samples = array.array('h', audio)
             assert len(samples)>22050 and min(samples)<-100 and max(samples)>100
-            print(lang, 'voice turn OK:', len(samples), 'output samples', flush=True)
+            print(lang, 'named' if named else 'default', 'voice turn OK:', len(samples), 'output samples', flush=True)
 PY
