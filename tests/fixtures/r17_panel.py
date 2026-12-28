@@ -1,5 +1,6 @@
 """Disposable browser + real server. Never dispatch a networked provider or a real extension."""
 import http.server
+import ssl
 import json
 import os
 from pathlib import Path
@@ -21,8 +22,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.seen.append(data)
         tool = data['tools'][0]['function']['name']
         assert len(data['tools']) == 1 and 'SECRET' not in str(data)
+        args={'query':'browser-note'} if tool=='memory' else {'text':'вызов'}
         proposal = {'index':0,'id':'call_1','type':'function',
-                    'function':{'name':tool,'arguments':json.dumps({'query':'browser-note'})}}
+                    'function':{'name':tool,'arguments':json.dumps(args)}}
         self.send_response(200)
         self.send_header('Content-Type','text/event-stream')
         self.end_headers()
@@ -33,7 +35,28 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def exercise(state, peer):
+class MCP(http.server.BaseHTTPRequestHandler):
+    calls=[]
+    def do_POST(self):
+        request=json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        assert self.path=='/mcp'
+        method=request['method']
+        if method=='notifications/initialized':
+            self.send_response(202);self.end_headers();return
+        if method=='initialize':
+            result={'protocolVersion':'2025-06-18','capabilities':{'tools':{}}}
+        elif method=='tools/list':
+            result={'tools':[{'name':'echo','description':'Echo text','inputSchema':{'type':'object'}}]}
+        else:
+            assert method=='tools/call'
+            self.calls.append(request['params'])
+            result={'content':[{'type':'text','text':'MCP вернул: '+request['params']['arguments']['text']}]}
+        self.send_response(200)
+        self.send_header('Content-Type','application/json');self.end_headers()
+        self.wfile.write(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':result}).encode())
+
+
+def exercise(state, peer, mcp):
     origin = 'http://127.0.0.1:18168'
     for _ in range(100):
         try:
@@ -95,7 +118,7 @@ def exercise(state, peer):
         page.get_by_text('Навык активирован',exact=True).first.wait_for()
         assert ok('ext.skills',host='web')[0]['name']=='operations'
         ok('ctl.note.add',host='web',text='browser-note: SECRET',public=True)
-        ok('ctl.budget',kind='tool',expected=0,limit=1,offline=True)
+        ok('ctl.budget',kind='tool',expected=0,limit=2,offline=True)
         page.click('[data-page=chat]')
         page.click('#agent-tools')
         page.check('#use-memory')
@@ -117,6 +140,29 @@ def exercise(state, peer):
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r17-mobile.png')
+        page.set_viewport_size({'width':1400,'height':930})
+        page.click('[data-page=chat]')
+        page.fill('#draft',f'Подключи MCP https://peer.example:{mcp.server_port}/mcp')
+        page.click('#send');page.click('#ext-prepare')
+        page.check('#tool-0');page.click('#ext-install')
+        page.get_by_text('Инструменты подключены',exact=True).wait_for()
+        page.get_by_text('Активен',exact=True).first.wait_for()
+        assert len(Model.seen)==1 and not MCP.calls
+        page.click('[data-page=chat]');page.click('#agent-tools')
+        page.get_by_label('peer / echo',exact=False).check()
+        page.click('#apply-tools');page.fill('#draft','Повтори слово вызов');page.click('#send')
+        page.wait_for_selector('#approve-call')
+        assert len(Model.seen)==2 and not MCP.calls
+        assert Model.seen[-1]['tools'][0]['function']['name']=='m0_peer_echo'
+        page.click('#approve-call')
+        page.get_by_text('MCP вернул: вызов', exact=True).wait_for()
+        assert MCP.calls==[{'name':'echo','arguments':{'text':'вызов'}}]
+        assert len(Model.seen)==2
+        srv=ok('ext.list')['servers'][0]
+        proposal=ok('ext.propose',name='peer',revision=srv['revision'],tool='echo',arguments={'text':'retry'})
+        assert post('ext.execute',ticket=proposal['ticket']).json()=={'error':'tool_budget'}
+        assert len(MCP.calls)==1
+        assert post('panel.charge').status==400
         assert not errors,errors
         browser.close()
 
@@ -127,10 +173,29 @@ with tempfile.TemporaryDirectory() as d, http.server.HTTPServer(('127.0.0.1',0),
     run=['/usr/bin/python3','-I','web/server.py','--state',d,'--binary','target/debug/jarvis',
          '--origin','http://127.0.0.1:18168']
     sp.run(run+['init'],check=True)
-    app=sp.Popen(run+['serve'])
-    try:
-        exercise(Path(d),peer)
-    finally:
-        app.terminate()
-        app.wait(timeout=10)
-        peer.shutdown()
+    # Override only name resolution and public-address check for the test peer in this process.
+    bootstrap = """
+import runpy,sys,socket
+sys.path.insert(0,'web')
+import mcp_remote
+async def resolve(self,host,port=0,family=0):
+    if host!='peer.example':
+        raise ValueError('unexpected DNS lookup')
+    return [dict(hostname=host,host='127.0.0.1',port=port,family=socket.AF_INET,proto=6,flags=0)]
+mcp_remote._Pinned.resolve=resolve
+sys.argv=sys.argv[1:]
+runpy.run_path('web/server.py',run_name='__main__')
+"""
+    with http.server.HTTPServer(('127.0.0.1',0),MCP) as mcp:
+        key,cert=Path(d)/'tls.key',Path(d)/'tls.crt'
+        sp.run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:prime256v1',
+                '-nodes','-subj','/CN=peer.example','-addext','subjectAltName=DNS:peer.example',
+                '-keyout',key,'-out',cert],check=True,stderr=sp.DEVNULL)
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key)
+        mcp.socket=tls.wrap_socket(mcp.socket,server_side=True)
+        threading.Thread(target=mcp.serve_forever,daemon=True).start()
+        app=sp.Popen(run[:2]+['-c',bootstrap]+run[2:]+['serve'],env=dict(os.environ,SSL_CERT_FILE=str(cert)))
+        try:
+            exercise(Path(d),peer,mcp)
+        finally:
+            app.terminate();app.wait(timeout=10);mcp.shutdown();peer.shutdown()

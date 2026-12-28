@@ -90,7 +90,9 @@ class Extensions:
             key, refreshed = await mcp_oauth.access(server['credential'],server['url'])
             if refreshed != server['credential']:
                 server['credential'] = refreshed
-                if server.get('revision'):
+                if server.get('reuse_auth') or call is not None:
+                    current = self.servers[server['name']]
+                    current['credential'] = refreshed
                     atomic(self.path,self.servers)
         if auth in ('oauth','bearer'):
             headers['Authorization'] = 'Bearer '+key
@@ -98,7 +100,7 @@ class Extensions:
             headers['X-API-Key'] = key
         result = await remote(server['url'],server['transport'],headers,call)
         if key:
-            require(key not in json.dumps(result,ensure_ascii=False),'credential_reflected')
+            require(json.dumps(key)[1:-1] not in json.dumps(result),'credential_reflected')
         return result
 
     async def review(self,session,server,old):
@@ -204,6 +206,9 @@ class Extensions:
             require(len(tools)==len(allow))
             if old:
                 previous = dict(self.servers[name])
+                if server.pop('reuse_auth',False):
+                    # A call may have rotated the credential while the owner was reviewing.
+                    server['credential'] = previous['credential']
                 previous.pop('previous',None)
                 server['previous'] = previous
             return self.save(name,dict(server,tools=tools,enabled=True))
@@ -217,8 +222,11 @@ class Extensions:
             require(re.fullmatch('[a-zA-Z0-9_-]{1,20}',name))
             old = data.get('revision')
             require(self.servers.get(name,{}).get('revision')==old,'stale_review')
-            if old and set(data)=={'name','revision'}:
+            updating = bool(old) and set(data)=={'name','revision'}
+            if updating:
                 server = deepcopy(self.current(data))
+                if server['auth']=='oauth':
+                    server['reuse_auth'] = True
                 for key in ('previous','tools','revision','enabled'):
                     server.pop(key,None)
             else:

@@ -85,6 +85,17 @@ async def test(state):
             await run(op,name='example',revision=current['revision'])
         assert not (await run('ext.list'))['servers']
         assert 'test-token' not in (state/'extensions.json').read_text()
+    # Refresh must survive declining an update: the old refresh token can be single-use.
+    oauth = dict(name='account',url='https://tools.example.org/mcp',transport='http',auth='oauth',
+                 enabled=True,tools=[schema],credential={'access_token':'before'})
+    service.save('account',oauth)
+    rev=service.servers['account']['revision']
+    updated={'access_token':'after','refresh_token':'rotated'}
+    with patch('mcp_oauth.access',return_value=('after',updated)), patch('extensions.remote',return_value=[schema]):
+        review=await run('ext.prepare',name='account',revision=rev)
+        assert 'rotated' not in str(review)
+        loaded=x.Extensions(state,'https://panel.example.org')
+        assert loaded.servers['account']['credential']==updated
     source='https://github.com/example/server'
     with patch('packages.fetch',return_value=b'print(1)') as fetch, patch('extensions.stdio',return_value=[schema]) as worker:
         source_review=await run('ext.prepare',name='lab',url=source,transport='stdio')

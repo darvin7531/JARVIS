@@ -17,7 +17,6 @@ import seccomp
 
 sys.path.insert(0, '/opt/web')
 from stdio_bridge import LIMIT, REQUEST, SOCKET, encode
-from mcp_remote import _reply, _unique, _VERSIONS
 
 COMMANDS = {
     'server.py': ['/usr/bin/python3', '-SEBu', 'server.py'],
@@ -26,8 +25,8 @@ COMMANDS = {
 
 
 def sandbox():
-    # The server shares a UID with its supervisor. No socket, signal, ptrace,
-    # filesystem mutation, IPC or process creation, including after exec.
+    # Same UID as the supervisor: deny signals, ptrace, socket creation and
+    # filesystem mutation, even across exec. Only threads may be created.
     policy = seccomp.SyscallFilter(defaction=seccomp.ERRNO(errno.EPERM))
     for name in '''read write readv writev pread64 close close_range fstat newfstatat stat lstat
             statx statfs fstatfs access faccessat faccessat2 lseek readlink readlinkat getdents64
@@ -35,7 +34,7 @@ def sandbox():
             epoll_wait epoll_pwait epoll_pwait2 eventfd2 futex set_robust_list set_tid_address
             mmap munmap mprotect mremap madvise brk arch_prctl rseq rt_sigaction rt_sigprocmask
             rt_sigreturn sigaltstack restart_syscall getrandom getcwd chdir fchdir getpid getppid
-            gettid getuid geteuid getgid getegid getgroups getrlimit getrusage uname sysinfo
+            gettid getuid geteuid getgid getegid getresuid getresgid getgroups getrlimit getrusage uname sysinfo
             sched_getaffinity sched_yield clock_gettime clock_getres gettimeofday time nanosleep
             clock_nanosleep execve exit exit_group'''.split():
         policy.add_rule(seccomp.ALLOW, name)
@@ -43,6 +42,8 @@ def sandbox():
         mask = os.O_ACCMODE | os.O_CREAT | os.O_TRUNC | os.O_APPEND
         policy.add_rule(seccomp.ALLOW, name, seccomp.Arg(arg, seccomp.MASKED_EQ, mask, 0))
     policy.add_rule(seccomp.ALLOW, 'prlimit64', seccomp.Arg(0, seccomp.EQ, 0))
+    for operation in (15, 16):  # PR_SET_NAME, PR_GET_NAME
+        policy.add_rule(seccomp.ALLOW, 'prctl', seccomp.Arg(0, seccomp.EQ, operation))
     # Node needs pthreads. Make glibc fall back to clone, where we can check CLONE_THREAD.
     policy.add_rule(seccomp.ERRNO(errno.ENOSYS), 'clone3')
     policy.add_rule(seccomp.ALLOW, 'clone', seccomp.Arg(0, seccomp.MASKED_EQ, 0x10000, 0x10000))
@@ -163,8 +164,12 @@ def serve():
             with conn:
                 try:
                     conn.settimeout(1)
-                    with conn.makefile('rb') as stream:
-                        line = stream.readline(REQUEST + 1)
+                    signal.alarm(2)  # A per-read timeout alone permits an endless trickle.
+                    try:
+                        with conn.makefile('rb') as stream:
+                            line = stream.readline(REQUEST + 1)
+                    finally:
+                        signal.alarm(0)
                     if not line.endswith(b'\n'):
                         continue
                     request = json.loads(line.decode(), object_pairs_hook=_unique)
@@ -184,5 +189,6 @@ if __name__ == '__main__':
             probe.settimeout(1)
             probe.connect(SOCKET)
     else:
+        from mcp_remote import _reply, _unique, _VERSIONS
         policy = sandbox()
         serve()
