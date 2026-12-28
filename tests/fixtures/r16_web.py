@@ -105,7 +105,8 @@ print(json.dumps(dict(text='Диктовка',samples=len(pcm)//2,stt_ms=1)))
             else:
                 page.wait_for_timeout(800)  # supply enough audio for a full Opus frame
                 stop.click()
-                page.wait_for_function("document.querySelector('#draft').value === 'Текст Диктовка'")
+                page.get_by_text('Диктовать',exact=True).wait_for()
+                assert page.input_value('#draft') == 'Текст Диктовка', page.locator('#toast').inner_text()
         assert len(Peer.seen)==1
         page.click('[data-page=memory]')
         page.get_by_label('Хост или псевдоним').fill('webtest')
