@@ -96,6 +96,7 @@ class Agent:
             raise asyncio.CancelledError()
 
     async def check_provider(self, core):
+        self.check_time()
         config = await core('provider', {})
         self.check_time()
         dest = self.state['destination']

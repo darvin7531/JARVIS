@@ -31,7 +31,7 @@ class Jobs:
         self.extensions = copy.copy(extensions)
         self.extensions.pending = {}
         self.wake = asyncio.Event()
-        self.current = self.worker = self.scheduler = None
+        self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS agent_jobs(
                 id TEXT PRIMARY KEY, revision INTEGER NOT NULL, goal TEXT NOT NULL,
@@ -122,11 +122,13 @@ class Jobs:
                 (now,now+900,encoded(progress).decode() if progress else row['progress'],row['id'],row['revision'],now))
             require(changed.rowcount==1, 'stale_review')
         self.current = row['id']
+        self.runner = Agent(self.extensions)
         self.worker = asyncio.create_task(self.run(self.get(row['id']), decision))
+        self.runner.worker = self.worker
         self.worker.add_done_callback(self.release)  # Also runs if cancelled before its first await.
 
     def release(self, worker):
-        self.worker = self.current = None
+        self.worker = self.current = self.runner = None
         self.wake.set()
 
     async def schedule(self):
@@ -134,13 +136,13 @@ class Jobs:
             self.wake.clear()
             now = int(time.time())
             delay = 60  # Recheck wall-clock changes, including while idle.
-            for row in self.db.execute("SELECT * FROM agent_jobs WHERE status IN ('review','share')").fetchall():
+            for row in self.db.execute("SELECT id,expires FROM agent_jobs WHERE status IN ('review','share')").fetchall():
                 if row['expires'] <= now:
-                    self.finish(row,'failed','agent_expired')
+                    self.finish(self.get(row['id']),'failed','agent_expired')
                 else:
                     delay = min(delay,row['expires']-now)
             if not self.active():
-                states = {row['id']:row['status'] for row in self.rows()}
+                states = dict(self.db.execute('SELECT id,status FROM agent_jobs'))
                 for row in self.db.execute("SELECT * FROM agent_jobs WHERE status='queued' ORDER BY at,rowid").fetchall():
                     parents = [states[i] for i in json.loads(row['parents'])]
                     if any(s in ('failed','cancelled','blocked') for s in parents):
@@ -161,7 +163,7 @@ class Jobs:
                 pass
 
     async def run(self, row, decision):
-        agent = Agent(self.extensions)
+        agent = self.runner
         task = json.loads(row['task'])
         progress = json.loads(row['progress'])
         async def core(op, data):
@@ -186,7 +188,9 @@ class Jobs:
                 if 'shared' in event:
                     agent.observations.append(dict(name=event['name'],arguments=args,result=event['shared']))
             if decision == 'approve':
-                review = await self.extensions.propose(core,row['id'],item,args,purpose='agent.approve')
+                event = agent.state['events'][-1]
+                review = await self.extensions.propose(core, row['id'], catalog[event['name']][1],
+                                                       json.loads(event['arguments']), purpose='agent.approve')
                 ticket = review.pop('ticket')
                 require(all(event[k]==v for k,v in review.items()), 'stale_review')
                 agent.state['ticket'] = ticket
@@ -234,10 +238,14 @@ class Jobs:
             require(status not in TERMINAL and (op=='jobs.cancel' or status=='review'),'stale_review')
             if status=='running':
                 require(row['id']==self.current,'stale_review')
-                self.worker.cancel()
-                await asyncio.gather(self.worker,return_exceptions=True)
-                if self.get(row['id'])['status']=='running':
-                    self.finish(row,'cancelled')
+                if self.runner.state:
+                    # R19 settles an outstanding inference but blocks subsequent steps.
+                    self.runner.stop()
+                else:
+                    self.worker.cancel()
+                    await asyncio.gather(self.worker,return_exceptions=True)
+                    if self.get(row['id'])['status']=='running':
+                        self.finish(row,'cancelled')
             else:
                 self.finish(row,'cancelled')
         elif op in ('jobs.approve','jobs.share'):

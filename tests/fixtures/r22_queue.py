@@ -18,6 +18,8 @@ class Model(http.server.BaseHTTPRequestHandler):
     wake = threading.Event()
     held = threading.Event()
     release = threading.Event()
+    cancel_pending = threading.Event()
+    settle = threading.Event()
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -27,6 +29,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.seen.append((goal, len(msgs), time.time()))
         if goal == 'scheduled':
             self.wake.set()
+        if goal == 'cancel':
+            self.cancel_pending.set()
+            assert self.settle.wait(12)
         if goal == 'interrupt':
             self.held.set()
             self.release.wait(15)
@@ -167,6 +172,12 @@ def exercise(state, peer):
         assert wait(changed,'failed')['error']=='provider_changed'
         assert len(Model.seen)==6
         ok('save_provider',**config)
+        stopping,=ok('jobs.add',**(add|dict(task=dict(auto,goal='cancel'))))
+        assert Model.cancel_pending.wait(10)
+        ok('jobs.cancel',**ref(wait(stopping,'running')))
+        Model.settle.set()
+        assert wait(stopping,'cancelled')['tokens']==23
+        assert ok('ctl.summary')['usage']['tool']['used']==3
         held,=ok('jobs.add',**(add|dict(task=dict(auto,goal='interrupt'))))
         assert Model.held.wait(10)
         restart(abrupt=True);Model.release.set()
@@ -176,6 +187,7 @@ def exercise(state, peer):
         ok('jobs.delete',**ref(wait(following,'done')))
         ok('jobs.delete',**ref(done))
         assert request('jobs.open',dict(id=first['id']),True)=='stale_review'
+        # Rejection cannot grant execution.
         reject,=ok('jobs.add',**add)
         stop=wait(reject,'review')
         ok('jobs.reject',**ref(stop))
