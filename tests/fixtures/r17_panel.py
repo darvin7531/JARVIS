@@ -168,6 +168,8 @@ def exercise(state, peer, mcp):
         assert post('ext.execute',ticket=proposal['ticket']).json()=={'error':'tool_budget'}
         assert len(MCP.calls)==1
         assert post('panel.charge').status==400
+        from r18_team import exercise_team
+        exercise_team(page,post,ok,MCP.calls)
         assert not errors,errors
         browser.close()
 
