@@ -88,13 +88,23 @@ fn decide(root: &Path, db: &mut SqliteStore, id: &str, revision: i64, key: &str)
         safe(&request["resource"].to_string()),
         safe(&request["action"].to_string())
     );
-    println!(
-        "  Допустимо: {}",
-        safe(&contract["permitted_text"].to_string())
-    );
-    println!("  Предложено: {}", safe(&request["arguments"].to_string()));
+    if request["action"] == "write" {
+        println!("Сравнение с разрешённым текстом:");
+        let allowed = contract["permitted_text"].to_string();
+        let proposed = request["arguments"]["text"].to_string();
+        println!("  контракт    {}", agent::approval_text(&allowed));
+        println!("  предложение {}", agent::approval_text(&proposed));
+        if allowed != proposed {
+            return Err(STALE);
+        }
+        println!("Точное совпадение с контрактом.");
+    }
     println!("Запрос целиком: {}", agent::approval_text(&p.request));
-    println!("Область: {} · запреты: {}", contract["scopes"], agent::approval_text(&contract["denied_resources"].to_string()));
+    println!(
+        "Область: {} · запреты: {}",
+        agent::approval_text(&contract["scopes"].to_string()),
+        agent::approval_text(&contract["denied_resources"].to_string())
+    );
     let approve = match ask("approve — разрешить один раз · deny — отказать · ↵ назад:")?.as_str()
     {
         "approve" => true,
@@ -120,7 +130,10 @@ fn decide(root: &Path, db: &mut SqliteStore, id: &str, revision: i64, key: &str)
 fn history(detail: &Value) {
     let progress = &detail["progress"];
     if let Some(limit) = progress["max_steps"].as_u64() {
-        println!("Шаги: {} / {limit}   Ошибки: {}", progress["steps"], progress["failures"]);
+        println!(
+            "Шаги: {} / {limit}   Ошибки: {}",
+            progress["steps"], progress["failures"]
+        );
     }
     if progress["pending"] == true || progress["quarantined"] == true {
         println!("Исход действия не подтверждён. Проверьте состояние перед повтором.");
@@ -147,8 +160,14 @@ fn history(detail: &Value) {
                 "other" => "Содержимое скрыто",
                 _ => kind,
             };
-            let result = event["status"].as_str().or_else(|| event["outcome"].as_str()).unwrap_or("");
-            println!("  {}   {label}  {result}", safe(text(&event["occurred_at"])));
+            let result = event["status"]
+                .as_str()
+                .or_else(|| event["outcome"].as_str())
+                .unwrap_or("");
+            println!(
+                "  {}   {label}  {result}",
+                safe(text(&event["occurred_at"]))
+            );
             if event["verification"].is_object() {
                 render(&event["verification"]);
             }

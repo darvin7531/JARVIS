@@ -300,6 +300,15 @@ fn run_worker(case: &str) {
             "{out}"
         );
         assert!(root.join("local-only").exists());
+        let world = root.join("world.json");
+        let node = json!({"id":"db-14","source":{"kind":"monitor"},"ttl_ms":60000});
+        let inventory = json!({"entities":[node]});
+        std::fs::write(&world, inventory.to_string()).unwrap();
+        std::fs::set_permissions(world, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let out = center(&root, "w\ni\npause\ni\nresume\nq\n");
+        assert!(out.contains("db-14"), "{out}");
+        assert!(out.contains("paused: true"), "{out}");
+        assert!(out.contains("paused: false"));
         std::fs::remove_dir_all(root).unwrap();
         return;
     }
@@ -614,6 +623,7 @@ fn run_worker(case: &str) {
         println!("{shown}");
         assert!(shown.contains("mock/item") && shown.contains("approved"));
         assert!(!shown.contains("private-sentinel"));
+        assert!(shown.contains("Точное совпадение"));
         assert_eq!(proposal(), "pending");
         if case == "center_approve" {
             center(&root, "1\na\napprove\nq\n");

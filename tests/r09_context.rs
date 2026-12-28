@@ -524,10 +524,12 @@ fn center_question_is_isolated_and_cannot_dispatch_a_tool() {
         json!({"kind":"claim","value":"answer\u{1b}[3m"}),
         json!({"kind":"tool","request":{"tool":"write","action":"write","resource":"mock/item","data_class":"public","arguments":{"text":"new"}}}),
     ]);
-    let out = f.run(&["center", "."], b"1\n?\nside-one\n1\n?\nside-two\nq\n");
+    let out = f.run(&["center", "."], b"1\n?\nside-one\n1\n?\nside-two\nc\nq\n");
     let shown = String::from_utf8(out.stdout).unwrap();
     assert!(out.status.success() && shown.contains("answer"), "{shown}");
     assert!(!shown.contains('\x1b') && !shown.contains("private-event"));
+    assert!(shown.contains("usage_source"), "{shown}");
+    assert!(shown.contains("output_reserve"), "{shown}");
     let calls = server.join().unwrap();
     for (i, body) in calls.iter().enumerate() {
         let prompt = body["prompt"].as_str().unwrap();
