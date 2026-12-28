@@ -1,4 +1,5 @@
-//! One owner submission, one model, no implicit context or executable responses.
+//! Only explicitly submitted public turns. No implicit context or executable responses.
+mod batch;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -7,7 +8,6 @@ mod transport;
 
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, Tier};
 use jarvis::secret_store::{CredentialRef, Secret, SecretStore};
-use jarvis::storage::SqliteStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
@@ -213,23 +213,35 @@ fn save(root: &Path, secrets: &Path, data: &Value) -> Result<Value> {
     saved.view(root, secrets)
 }
 
-fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value> {
-    let c = &saved.settings;
-    if c.blocked(root) {
-        return Err("local_only");
-    }
+struct Turn<'a> {
+    model: String,
+    body: String,
+    names: Vec<&'a str>,
+    input: u64,
+    max_output: u64,
+}
+
+fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
     if !c.allow_public || data["class"] != "public" {
         return Err("public_required");
     }
     let text = data["text"].as_str().ok_or("invalid_prompt")?;
     let fields = data.as_object().ok_or(INVALID)?;
     let tools = fields.get("tools");
-    if fields.len() != 4 + usize::from(tools.is_some())
+    if fields.len() != 4 + usize::from(batch) + usize::from(tools.is_some())
         || text.trim().is_empty()
         || text.len() > 32768
     {
         return Err("invalid_prompt");
     }
+    let max_output = if batch {
+        data["max_output"]
+            .as_u64()
+            .filter(|n| (1..=u64::from(c.max_output)).contains(n))
+            .ok_or("invalid_prompt")?
+    } else {
+        u64::from(c.max_output)
+    };
     let tier = match data["tier"].as_str() {
         Some("t1") => Tier::T1,
         Some("t2") => Tier::T2,
@@ -266,45 +278,26 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
         None => Vec::new(),
     };
     if c.kind == "openai" && c.base_url == "https://api.openai.com/v1" {
-        body["max_completion_tokens"] = c.max_output.into();
+        body["max_completion_tokens"] = max_output.into();
         body["store"] = false.into();
     } else {
-        body["max_tokens"] = c.max_output.into();
+        body["max_tokens"] = max_output.into();
     }
     if c.kind != "anthropic" {
         body["stream_options"] = json!({"include_usage":true});
     }
     let body = body.to_string();
     let input = body.len() as u64 + 256;
-    let amount = input + u64::from(c.max_output);
-    if amount > c.limit {
+    if input + max_output > c.limit {
         return Err(BUDGET);
     }
-    let secret = saved.secret(secrets)?;
-    let key = secret.as_ref().map(|s| c.key(s)).transpose()?;
-    let mut command = transport::prepare(c)?;
-    let mut ledger = SqliteStore::open(root).map_err(|_| BUDGET)?;
-    let id = ledger
-        .reserve_tokens(c.limit, amount)
-        .map_err(|_| BUDGET)?
-        .ok_or(BUDGET)?;
-    // Admission may wait for a writer. Recheck both the selected destination and policy.
-    let unchanged = matches!(load(root), Ok(Some(current)) if current == saved);
-    let blocked = c.blocked(root);
-    if !unchanged || blocked {
-        ledger.settle_tokens(id, 0).map_err(|_| BUDGET)?;
-        return Err(if blocked { "local_only" } else { INVALID });
-    }
-    let reply = transport::send(&mut command, c, model, key, &body, &names)?;
-    let tokens = reply.input.checked_add(reply.output).ok_or(FAILED)?;
-    ledger.settle_tokens(id, tokens).map_err(|_| BUDGET)?;
-    if reply.input > input || reply.output > u64::from(c.max_output) {
-        return Err(BUDGET);
-    }
-    match reply.content? {
-        Some(proposal) => Ok(json!({"tokens":tokens,"proposal":proposal})),
-        None => Ok(json!({"tokens":tokens})),
-    }
+    Ok(Turn {
+        model: model.to_owned(),
+        body,
+        names,
+        input,
+        max_output,
+    })
 }
 
 pub(super) fn handle(root: &Path, secrets: &Path, op: &str, data: &Value) -> Result<Value> {
@@ -319,7 +312,7 @@ pub(super) fn handle(root: &Path, secrets: &Path, op: &str, data: &Value) -> Res
             })),
         },
         "save_provider" => save(root, secrets, data),
-        "chat" => chat(root, secrets, data, load(root)?.ok_or(INVALID)?),
+        "chat" | "panel.batch" => batch::run(root, secrets, data, op == "panel.batch"),
         _ => Err(INVALID),
     }
 }

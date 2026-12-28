@@ -1859,17 +1859,17 @@ impl SqliteStore {
         Ok(())
     }
 
-    // A backup marker blocks admission until omitted work is reconciled.
-    fn charge_call(db: &Connection) -> Result<bool, StorageError> {
+    // All callers honor restore markers. Panel tools also wait for inference settlement.
+    fn charge_call(db: &Connection, panel: bool) -> Result<bool, StorageError> {
         Ok(db.execute(
-            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id = -1 AND pending = 1)",
-            [],
+            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1 AND (id = -1 OR ?1))",
+            [panel],
         )? == 1)
     }
 
     /// Charge before dispatch; an interrupted external call may already have taken effect.
     pub fn charge_panel_call(&mut self) -> Result<bool, StorageError> {
-        Self::charge_call(&self.db)
+        Self::charge_call(&self.db, true)
     }
 
     /// Trusted owner establishes a workspace-wide call limit once.
@@ -2002,7 +2002,7 @@ impl SqliteStore {
         if changed != 1 {
             return Ok(Some(false));
         }
-        if !Self::charge_call(&tx)? {
+        if !Self::charge_call(&tx, false)? {
             return Ok(Some(false));
         }
         tx.execute(
@@ -2160,7 +2160,8 @@ impl SqliteStore {
         task: Option<(&str, i64)>,
         claim: Option<&WorkerClaim>,
     ) -> Result<Option<i64>, StorageError> {
-        self.reserve_inference(limit, amount, task, claim, false)
+        self.reserve_inference(limit, &[amount], task, claim, false)
+            .map(|ids| ids.map(|ids| ids[0]))
     }
 
     pub fn reserve_side_tokens(
@@ -2169,19 +2170,36 @@ impl SqliteStore {
         amount: u64,
         session: (&str, i64),
     ) -> Result<Option<i64>, StorageError> {
-        self.reserve_inference(limit, amount, Some(session), None, true)
+        self.reserve_inference(limit, &[amount], Some(session), None, true)
+            .map(|ids| ids.map(|ids| ids[0]))
+    }
+
+    /// One admission, with a durable reservation per call in submission order.
+    pub fn reserve_panel_batch(
+        &mut self,
+        limit: u64,
+        amounts: &[u64],
+    ) -> Result<Option<Vec<i64>>, StorageError> {
+        if !(1..=4).contains(&amounts.len()) || amounts.contains(&0) {
+            return Err(StorageError::OperationFailed);
+        }
+        self.reserve_inference(limit, amounts, None, None, false)
     }
 
     fn reserve_inference(
         &mut self,
         limit: u64,
-        amount: u64,
+        amounts: &[u64],
         task: Option<(&str, i64)>,
         claim: Option<&WorkerClaim>,
         side: bool,
-    ) -> Result<Option<i64>, StorageError> {
+    ) -> Result<Option<Vec<i64>>, StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
-        let amount = i64::try_from(amount).map_err(|_| StorageError::OperationFailed)?;
+        let amount = amounts
+            .iter()
+            .try_fold(0_u64, |sum, &n| sum.checked_add(n))
+            .and_then(|sum| i64::try_from(sum).ok())
+            .ok_or(StorageError::OperationFailed)?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2207,8 +2225,7 @@ impl SqliteStore {
         if !matches {
             return Err(StorageError::OperationFailed);
         }
-        // ponytail: one unresolved request per workspace; add a durable per-request
-        // accounting protocol before allowing concurrent provider calls.
+        // Never admit a second wave while any earlier usage is unknown.
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE pending = 1)",
             [],
@@ -2228,16 +2245,18 @@ impl SqliteStore {
             return Ok(None);
         }
         // SQLite's implicit rowid would follow a lone restore marker (-1) with 0.
-        let id = last
-            .max(0)
-            .checked_add(1)
-            .ok_or(StorageError::OperationFailed)?;
-        tx.execute(
-            "INSERT INTO inference_budget (id, tokens, task_id, revision) VALUES (?1, ?2, ?3, ?4)",
-            params![id, amount, task.map(|t| t.0), task.map(|t| t.1)],
-        )?;
+        let mut id = last.max(0);
+        let mut ids = Vec::with_capacity(amounts.len());
+        for &tokens in amounts {
+            id = id.checked_add(1).ok_or(StorageError::OperationFailed)?;
+            tx.execute(
+                "INSERT INTO inference_budget (id, tokens, task_id, revision) VALUES (?1, ?2, ?3, ?4)",
+                params![id, tokens, task.map(|t| t.0), task.map(|t| t.1)],
+            )?;
+            ids.push(id);
+        }
         tx.commit()?;
-        Ok(Some(id))
+        Ok(Some(ids))
     }
 
     pub fn inference_claim_authorized(

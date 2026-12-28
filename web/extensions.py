@@ -57,8 +57,9 @@ class Extensions:
 
     def take(self,session,op,data,*extra):
         require(set(data)=={'ticket',*extra})
-        expiry,bound,target,value = self.pending.pop(data['ticket'],(0,None,None,None))
+        expiry,bound,target,value = self.pending.get(data['ticket'],(0,None,None,None))
         require(bound==session and expiry > time.monotonic() and target==op,'stale_review')
+        del self.pending[data['ticket']]
         return value
 
     def current(self,data):
@@ -132,7 +133,7 @@ class Extensions:
             catalog[spec['name']] = (spec,item)
         return catalog
 
-    async def propose(self,core,session,item,args):
+    async def propose(self,core,session,item,args,*,purpose='ext.execute'):
         require(type(args) is dict)
         bounded(args,16384)
         plan = None
@@ -150,12 +151,12 @@ class Extensions:
         else:
             require(self.tool(item),'disabled')
             label = self.current(item)['url']+' / '+item['tool']
-        ticket = self.issue(session,'ext.execute',(item,args,plan))
+        ticket = self.issue(session,purpose,(item,args,plan))
         # Present exact bytes as text: browser numbers may round and Unicode can reorder labels.
         return dict(ticket=ticket,label=label,arguments=json.dumps(args,indent=2,ensure_ascii=True),plan=plan)
 
-    async def execute(self,core,session,data):
-        item,args,plan = self.take(session,'ext.execute',data)
+    async def execute(self,core,session,data,*,purpose='ext.execute'):
+        item,args,plan = self.take(session,purpose,data)
         if 'builtin' not in item:
             spec = self.tool(item)
             require(spec,'disabled')

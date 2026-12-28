@@ -34,7 +34,10 @@ impl Lab {
         let config = json!({"kind":"local","base_url":url,"limit":limit,"max_output":64,
             "allow_public":true,"models":{"t1":"one","t2":"two","t3":"three"}});
         let lab = Self { root, peer, config };
-        assert_eq!(lab.call("save_provider", &lab.config)["ok"]["has_key"], false);
+        assert_eq!(
+            lab.call("save_provider", &lab.config)["ok"]["has_key"],
+            false
+        );
         lab
     }
 
@@ -89,7 +92,9 @@ impl Lab {
             assert!(Instant::now() < deadline, "provider barrier timed out");
             std::thread::sleep(Duration::from_millis(10));
         };
-        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
         let mut reader = BufReader::new(&socket);
         let mut len = None;
         for line in reader.by_ref().lines() {
@@ -141,7 +146,8 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
     let lab = Lab::new("parallel", 100000);
     let first = lab.turn("t1", "first", 1);
     let mut second = lab.turn("t2", "second", 64);
-    second["tools"] = json!([{"name":"lookup","description":"find","inputSchema":{"type":"object"}}]);
+    second["tools"] =
+        json!([{"name":"lookup","description":"find","inputSchema":{"type":"object"}}]);
     let wave = json!({"calls":[first,second]});
     let mut child = lab.start("panel.batch", &wave);
     let a = lab.receive(&mut child);
@@ -149,12 +155,22 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
     assert_eq!(pending.len(), 2);
     // Neither socket is answered until both full requests have crossed the barrier.
     let b = lab.receive(&mut child);
-    let [(one, plain), (two, tools)] = if a.1["model"] == "one" { [a, b] } else { [b, a] };
-    assert_eq!(plain["messages"], json!([{"role":"user","content":"first"}]));
+    let [(one, plain), (two, tools)] = if a.1["model"] == "one" {
+        [a, b]
+    } else {
+        [b, a]
+    };
+    assert_eq!(
+        plain["messages"],
+        json!([{"role":"user","content":"first"}])
+    );
     assert_eq!(plain["max_tokens"], 1);
     assert!(plain.get("tools").is_none());
     assert_eq!(tools["model"], "two");
-    assert_eq!(tools["messages"], json!([{"role":"user","content":"second"}]));
+    assert_eq!(
+        tools["messages"],
+        json!([{"role":"user","content":"second"}])
+    );
     assert_eq!(tools["max_tokens"], 64);
     assert_eq!(tools["tools"][0]["function"]["name"], "lookup");
     assert_eq!(pending[0]["tokens"], plain.to_string().len() + 256 + 1);
@@ -167,7 +183,10 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
     reply(two, proposal, "tool_calls", Some(6));
     let deadline = Instant::now() + Duration::from_secs(5);
     while lab.pending().len() == 2 {
-        assert!(Instant::now() < deadline, "second call waited for the first");
+        assert!(
+            Instant::now() < deadline,
+            "second call waited for the first"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(lab.pending(), pending[..1]);
@@ -207,7 +226,10 @@ fn rejected_and_over_limit_results_settle_but_unknown_usage_blocks_replay() {
             {"error":"provider_failed"},{"error":"provider_failed"}]})
     );
     assert_eq!(lab.pending(), pending[3..]);
-    assert_eq!(lab.used(), 10 + 68 + 10 + pending[3]["tokens"].as_u64().unwrap());
+    assert_eq!(
+        lab.used(),
+        10 + 68 + 10 + pending[3]["tokens"].as_u64().unwrap()
+    );
     assert_eq!(lab.call("panel.batch", &data)["error"], "budget_exhausted");
     let mut chat = calls[0].clone();
     chat.as_object_mut().unwrap().remove("max_output");
@@ -250,7 +272,7 @@ fn reject_entire_wave_before_dispatch_or_charge() {
         ("destination", json!(lab.turn("t2", "ok", 8)["destination"])),
         ("text", json!(" ")),
         ("history", json!([])),
-        ("tools", json!([tool,tool])),
+        ("tools", json!([tool, tool])),
         ("tools", Value::Null),
         ("max_output", json!(0)),
         ("max_output", json!(65)),
@@ -295,7 +317,10 @@ fn blocked_or_missing_bound_key_never_admits_cloud_requests() {
     lab.config["kind"] = "openai".into();
     lab.config["base_url"] = "https://api.example.org/v1".into();
     lab.config["key"] = "test-only-auth-sentinel".into();
-    assert_eq!(lab.call("save_provider", &lab.config)["ok"]["has_key"], true);
+    assert_eq!(
+        lab.call("save_provider", &lab.config)["ok"]["has_key"],
+        true
+    );
     let data = json!({"calls":[lab.turn("t1", "x", 16)]});
     assert_eq!(lab.call("panel.batch", &data)["error"], "local_only");
     fs::remove_dir_all(path).unwrap();

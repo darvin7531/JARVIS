@@ -89,7 +89,7 @@ fn openai_rejects_wrong_model_tools_and_missing_usage() {
 #[test]
 fn reject_redirects_and_split_auth_reflection_before_output() {
     let redirect = b"HTTP/1.1 302 Found\r\nLocation: http://localhost/\r\n\r\n";
-    assert!(stream::read(redirect.as_slice(), "model", false, None, &[]).is_err());
+    assert!(stream::read(redirect.as_slice(), "model", false, None, &[], false).is_err());
     let mut response = String::from("HTTP/1.1 200 OK\r\n\r\n");
     for text in ["test-", "token"] {
         let chunk = json!({"model":"model","choices":[{"index":0,"delta":{"content":text}}]});
@@ -106,10 +106,15 @@ fn reject_redirects_and_split_auth_reflection_before_output() {
         "model",
         false,
         Some(b"test-token"),
-        &[]
+        &[],
+        false
     )
     .is_err());
-    assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated"), &[]).is_ok());
+    let buffered = stream::read(response.as_bytes(), "model", false, Some(b"test-token"), &[], true)
+        .unwrap();
+    assert!(buffered.content.is_err());
+    assert_eq!((buffered.input, buffered.output), (8, 2));
+    assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated"), &[], false).is_ok());
 }
 
 #[test]
@@ -138,7 +143,7 @@ fn anthropic_tool_use_requires_one_closed_block_and_matching_stop() {
     ] {
         response.push_str(&format!("data: {event}\n\n"));
     }
-    let read = |s: &str, key: &[u8]| stream::read(s.as_bytes(), "example", true, Some(key), &names);
+    let read = |s: &str, key: &[u8]| stream::read(s.as_bytes(), "example", true, Some(key), &names, true);
     assert!(read(&response, b"other").is_err());
     response.push_str("data: {\"type\":\"message_stop\"}\n\n");
     let reply = read(&response, b"other").unwrap();
@@ -153,5 +158,5 @@ fn anthropic_tool_use_requires_one_closed_block_and_matching_stop() {
         "\"stop_reason\":\"end_turn\"",
     );
     assert!(read(&wrong, b"other").unwrap().content.is_err());
-    assert!(stream::read(response.as_bytes(), "example", true, None, &[]).is_err());
+    assert!(stream::read(response.as_bytes(), "example", true, None, &[], false).is_err());
 }

@@ -20,7 +20,7 @@ class Models(http.server.BaseHTTPRequestHandler):
             self.started.set()
             self.hold.wait(6)
             text='cancelled reply'
-        elif 'plan-team' in prompt:
+        elif 'plan-team' in prompt and 'alpha-only' not in prompt and 'beta-only' not in prompt and 'join-team' not in prompt:
             text=json.dumps({'agents':[{'role':'Аналитик','task':'alpha-only','tier':'t1'},
                                        {'role':'Редактор','task':'beta-only','tier':'t2'}]})
         elif 'join-team' in prompt:

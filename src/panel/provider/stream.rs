@@ -209,6 +209,7 @@ fn emit(text: &str) -> Result<()> {
 pub(super) struct Reply {
     pub input: u64,
     pub output: u64,
+    pub text: String,
     pub content: Result<Option<Value>>,
 }
 
@@ -218,6 +219,7 @@ pub(super) fn read(
     anthropic: bool,
     key: Option<&[u8]>,
     names: &[&str],
+    batch: bool,
 ) -> Result<Reply> {
     let mut line = String::new();
     let mut size = reader.read_line(&mut line).map_err(|_| FAILED)?;
@@ -293,6 +295,9 @@ pub(super) fn read(
             continue;
         }
         pending.push_str(text);
+        if batch {
+            continue;
+        }
         // Never echo a reflected auth token, including one split between deltas.
         let mut end = pending.len();
         if let Some(key) = key {
@@ -310,8 +315,11 @@ pub(super) fn read(
         pending.drain(..end);
     }
     let (input, output, complete) = stream.result()?;
-    emit(&pending)?;
-    let content = if !complete || stream.invalid_call || total > 262144 {
+    if !batch {
+        emit(&pending)?;
+    }
+    let reflected = key.is_some_and(|k| pending.contains(k));
+    let content = if !complete || stream.invalid_call || total > 262144 || reflected {
         Err(FAILED)
     } else if let Some(call) = stream.call {
         call.proposal(names, anthropic, key).map(Some)
@@ -323,6 +331,7 @@ pub(super) fn read(
     Ok(Reply {
         input,
         output,
+        text: pending,
         content,
     })
 }

@@ -1,4 +1,4 @@
-use super::{stream, Result, Settings, FAILED, INVALID};
+use super::{stream, Result, Settings, Turn, FAILED, INVALID};
 use serde_json::json;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, ToSocketAddrs};
@@ -106,8 +106,12 @@ fn pin(host: &str) -> Result<String> {
     })
 }
 
-pub(super) fn prepare(c: &Settings) -> Result<Command> {
+pub(super) fn prepare(c: &Settings) -> Result<Option<String>> {
     let host = endpoint(c)?;
+    (c.kind != "local").then(|| pin(host)).transpose()
+}
+
+fn command(pin: Option<&str>) -> Command {
     let mut cmd = Command::new("/usr/bin/curl");
     cmd.env_clear().args([
         "--disable",
@@ -132,8 +136,8 @@ pub(super) fn prepare(c: &Settings) -> Result<Command> {
         "--header",
         "Accept: text/event-stream",
     ]);
-    if c.kind != "local" {
-        cmd.args(["--proto", "=https", "--resolve", &pin(host)?]);
+    if let Some(address) = pin {
+        cmd.args(["--proto", "=https", "--resolve", address]);
     }
     let parent = std::process::id() as libc::pid_t;
     // Kill the provider process if the panel worker is cancelled.
@@ -150,7 +154,7 @@ pub(super) fn prepare(c: &Settings) -> Result<Command> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    Ok(cmd)
+    cmd
 }
 
 struct Curl(Child);
@@ -163,12 +167,11 @@ impl Drop for Curl {
 }
 
 pub(super) fn send(
-    command: &mut Command,
     c: &Settings,
-    model: &str,
+    pin: Option<&str>,
     key: Option<&[u8]>,
-    body: &str,
-    names: &[&str],
+    turn: &Turn<'_>,
+    batch: bool,
 ) -> Result<stream::Reply> {
     let anthropic = c.kind == "anthropic";
     let mut config = Vec::new();
@@ -188,15 +191,15 @@ pub(super) fn send(
         "chat/completions"
     };
     let base = c.base_url.replace("http://localhost:", "http://127.0.0.1:");
-    writeln!(config, "data-binary = {}", json!(body)).map_err(|_| FAILED)?;
+    writeln!(config, "data-binary = {}", json!(turn.body)).map_err(|_| FAILED)?;
     writeln!(config, "url = \"{base}/{path}\"").map_err(|_| FAILED)?;
-    let mut curl = Curl(command.spawn().map_err(|_| FAILED)?);
+    let mut curl = Curl(command(pin).spawn().map_err(|_| FAILED)?);
     let sent = curl.0.stdin.take().ok_or(FAILED)?.write_all(&config);
     config.fill(0);
     sent.map_err(|_| FAILED)?;
     let output = curl.0.stdout.take().ok_or(FAILED)?;
     let reader = BufReader::new(output.take(4 * 1024 * 1024 + 1));
-    let result = stream::read(reader, model, anthropic, key, names)?;
+    let result = stream::read(reader, &turn.model, anthropic, key, &turn.names, batch)?;
     if !curl.0.wait().map_err(|_| FAILED)?.success() {
         return Err(FAILED);
     }

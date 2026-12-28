@@ -49,7 +49,9 @@ fn dispatch(args: &[OsString]) -> Result<Value, &'static str> {
         return Err("restore_pending");
     }
     match op.as_str() {
-        "provider" | "save_provider" | "chat" => provider::handle(&root, secrets, &op, &data),
+        "provider" | "save_provider" | "chat" | "panel.batch" => {
+            provider::handle(&root, secrets, &op, &data)
+        }
         "panel.online" => Ok(Value::Bool(!provider::local_only(&root))),
         "panel.charge" if data == json!({}) => SqliteStore::open(&root)
             .and_then(|mut db| db.charge_panel_call())
