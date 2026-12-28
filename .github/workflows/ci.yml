@@ -14,6 +14,8 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Review follow-up regressions
+        run: cargo test --locked --no-fail-fast --bin jarvis --test durable_proposal --test r11_proactive --test r09_workflow --test r09_privacy -- invalid_worker_entries_do_not_starve parked_claim_isolated expired_owner_of_a_closed cancellation_keeps_only reviewed_egress
       - name: Check R15 concurrent inbox
         run: cargo test --locked --test r11_proactive inbox_reads_committed -- --nocapture
       - name: Check R15 installation and recovery
