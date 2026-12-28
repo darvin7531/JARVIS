@@ -122,6 +122,19 @@ fn policy_controls_do_not_reset_dedup_or_authorize_a_write() {
 }
 
 #[test]
+fn inbox_reads_committed_notices_while_workers_hold_write_reservations() {
+    let w = Workspace::new("readers");
+    w.config(json!({"rules":[reminder()]}));
+    w.run("tick");
+    for name in ["jarvis.sqlite3", "proactive.sqlite3"] {
+        let db = rusqlite::Connection::open(w.0.join(name)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(w.run("inbox")["notifications"][0]["rule"], "review");
+        db.execute_batch("ROLLBACK").unwrap();
+    }
+}
+
+#[test]
 fn daemon_handles_an_empty_queue_and_persists_delivery_across_restart() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
