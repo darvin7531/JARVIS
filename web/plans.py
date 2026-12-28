@@ -15,11 +15,14 @@ PLAN = ('PLAN: Split the goal into 2 to 6 concrete tasks. Select distinct roles 
         'Use the language of the goal. No extra fields, tools or commentary.')
 PROMPTS = {
     'work': 'WORK: Complete only your part of the goal in its language. Follow your role instructions.',
-    'check': ('CHECK: Review the answer against the assigned task and goal. Return ONLY JSON. '
+    'check': ('CHECK: Grade only this specialist’s task, NOT the overall goal. The goal is background. '
+              'Other specialists solve the other tasks. A separate final step combines their results. '
+              'Accept a concise answer that satisfies this task alone. Do not demand other roles’ work. '
+              'Return ONLY JSON. '
               'If satisfactory return {"accept":true,"feedback":""}. Otherwise give an actionable correction '
               'in {"accept":false,"feedback":"..."}.'),
     'revise': 'REVISE: Correct your answer using the feedback. Return the complete replacement in the goal language.',
-    'join': 'JOIN: '+JOIN.strip(),
+    'join': 'JOIN: '+JOIN.strip()+' Check the combined answer against the whole goal.',
 }
 
 
@@ -147,8 +150,8 @@ def prepare_turn(row, details, get):
     for key in json.loads(row['parents']):
         parent = get(key)
         require(parent['status']=='done','invalid_plan')
-        context['inputs'].append(dict(role=json.loads(parent['task'])['role'],
-                                      answer=json.loads(parent['progress'])['answer']))
+        context['inputs'].append({'role':json.loads(parent['task'])['role'],
+                                  'answer':json.loads(parent['progress'])['answer']})
     if stage in ('work','revise'):
         context['instructions'] = brief['instructions']
     if stage in ('check','recheck','revise'):
