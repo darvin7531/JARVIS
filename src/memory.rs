@@ -121,7 +121,9 @@ pub(crate) fn inspect(root: &Path) -> Result<()> {
             ("SELECT * FROM entries", "SELECT * FROM saved"),
             ("SELECT * FROM hosts", "SELECT * FROM aliases"),
         ] {
-            if db.prepare(primary)?.column_names() != rescue.prepare(copy)?.column_names() {
+            let original = db.prepare(primary)?;
+            let saved = rescue.prepare(copy)?;
+            if original.column_names().ne(saved.column_names()) {
                 return Err(DENIED);
             }
         }
