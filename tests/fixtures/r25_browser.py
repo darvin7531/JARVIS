@@ -70,6 +70,8 @@ def exercise(state, peer):
 
         def capture(name):
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            mode = page.locator('#mode').bounding_box()
+            assert mode['y']+mode['height'] <= page.locator('#content').bounding_box()['y'],name
             page.screenshot(path=f'target/r25-{name}.png',full_page=True)
 
         for _ in range(100):
