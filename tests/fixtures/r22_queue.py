@@ -14,6 +14,7 @@ import urllib.request
 
 import r23_specialists
 import r24_plans
+import r25_experience
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -28,7 +29,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         msgs = data['messages']
         goal = msgs[0]['content'].split('Task: ')[-1]
-        planning = goal.startswith(('PLAN:', 'WORK:', 'REVISE:', 'CHECK:', 'JOIN:'))
+        planning = goal.startswith(('REFLECT:', 'PLAN:', 'WORK:', 'REVISE:', 'CHECK:', 'JOIN:'))
         specialist = '-only' in msgs[0]['content']
         if not planning and not specialist:
             assert [x['function']['name'] for x in data['tools']] == ['memory']
@@ -41,7 +42,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         if goal == 'interrupt':
             self.held.set()
             self.release.wait(15)
-        if planning:
+        if goal.startswith('REFLECT:'):
+            delta, reason = {'content':r25_experience.reflect(data)}, 'stop'
+        elif planning:
             delta, reason = {'content':r24_plans.reply(data)}, 'stop'
         elif specialist:
             delta, reason = r23_specialists.specialist_reply(data)
@@ -147,6 +150,7 @@ def exercise(state, peer, specialists=False, plans=False):
             return r23_specialists.exercise(ok,request,wait,ref,restart,config,Model.seen)
         first,=ok('jobs.add',**add)
         review=wait(first,'review')
+        request('jobs.evidence',ref(review),True)
         assert review['unread'] and 'ticket' not in review and len(Model.seen)==1
         following,=ok('jobs.add',**(add|dict(task=dict(auto,goal='following'),after=[first['id']])))
         later=int(time.time())+5
@@ -174,6 +178,8 @@ def exercise(state, peer, specialists=False, plans=False):
         request('jobs.share',share|{'class':'private'},True)
         ok('jobs.share',**share)
         done=wait(first,'done')
+        summary=ok('jobs.evidence',**ref(done))['summary']
+        assert 'memory' in summary and not any(s in summary for s in ('782','Atlas','public excerpt','manual [1]'))
         assert done['answer']=='manual [1]' and done['tokens']==46
         assert wait(following,'done')['answer']=='following [1]'
         assert [goal for goal,n,_ in Model.seen if n==1]==['manual','scheduled','following']

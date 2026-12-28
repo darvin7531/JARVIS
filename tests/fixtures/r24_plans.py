@@ -2,6 +2,8 @@
 import json
 import threading
 
+import r25_experience
+
 
 pair = threading.Barrier(2,timeout=8)
 held = threading.Event()
@@ -18,7 +20,7 @@ def reply(data):
     log.append((mode,body))
     role = body.get('role')
     if mode=='PLAN':
-        assert body==dict(goal=goal,roles=['Author','Research','Editor'])
+        assert {k:v for k,v in body.items() if k!='guide'}==dict(goal=goal,roles=['Author','Research','Editor'])
         assert 'private-note' not in prompt
         nodes = [dict(role=r,task='draft '+r,after=[]) for r in body['roles']]
         nodes[2]['after']=[1]
@@ -88,13 +90,15 @@ def exercise(ok, request, wait, ref, restart, config):
     a,b,c,final = ok('jobs.launch',**approve(plan))
     assert c['after']==[a['id']] and final['after']==[x['id'] for x in (a,b,c)]
     assert wait(final,'done')['answer']=='merged answer'
-    assert wait(a,'done')['feedback']=='fix date'
+    done = wait(a,'done')
+    assert done['feedback']=='fix date'
     assert sum(wait(r,'done')['tokens'] for r in (a,b,c,final))==9*23
     assert ok('ctl.summary')['usage']['inference']['used']==before+9*23
     assert request('jobs.launch',approve(plan),True)=='stale_review'
     a,b,c,final = ok('jobs.launch',**approve(draft('twice')))
     assert wait(a,'failed')['error']=='revision_failed'
     wait(b,'done');wait(c,'blocked');wait(final,'blocked')
+    r25_experience.exercise(ok,request,wait,ref,restart,base,done,wait(a,'failed'),log)
     a,b,c,final = ok('jobs.launch',**approve(draft('halt')))
     assert held.wait(8)
     try:
