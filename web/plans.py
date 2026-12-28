@@ -25,7 +25,7 @@ PROMPTS = {
               'If satisfactory return {"accept":true,"feedback":""}. Otherwise give an actionable correction '
               'in {"accept":false,"feedback":"..."}.'),
     'revise': 'REVISE: Correct your answer using the feedback. Return the complete replacement in the goal language.',
-    'join': 'JOIN: '+JOIN.strip()+' Check the combined answer against the whole goal.',
+    'join': 'JOIN: '+JOIN.strip()+' Return only the concise final answer. For a fact lookup use one sentence.',
 }
 
 
