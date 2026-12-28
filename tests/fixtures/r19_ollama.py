@@ -28,7 +28,7 @@ async def exercise(state):
             print('R19 local model:', response['ok'])
         return response['ok']
 
-    name = 'jarvis-smoke:latest'
+    name = 'jarvis-tools:latest'
     url = 'http://127.0.0.1:11434/v1'
     await core('save_provider', dict(kind='local', base_url=url, max_output=256, limit=100000,
         models=dict.fromkeys(('t1','t2','t3'), name), allow_public=True))
