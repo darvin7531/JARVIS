@@ -66,6 +66,31 @@ fn private_setup_is_inert_and_doctor_never_fixes_or_migrates() {
 }
 
 #[test]
+fn malformed_memory_backup_does_not_block_the_first_valid_backup() {
+    let root = std::env::temp_dir().join(format!("jarvis-bad-backup-{}", std::process::id()));
+    run("setup", &[&root], true);
+    let backup = Path::new("backup");
+    run("memory", &[backup, &root, Path::new("extra")], false);
+    assert!(!root.join("memory.recovery").exists());
+    run("memory", &[backup, &root], true);
+    run("doctor", &[&root], true);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn doctor_rejects_an_incomplete_memory_journal_without_repairing_it() {
+    let root = std::env::temp_dir().join(format!("jarvis-incomplete-{}", std::process::id()));
+    run("setup", &[&root], true);
+    run("memory", &[Path::new("backup"), &root], true);
+    run("doctor", &[&root], true);
+    let journal = Connection::open(root.join("memory.recovery")).unwrap();
+    journal.execute_batch("DROP TABLE saved").unwrap();
+    assert!(run("doctor", &[&root], false).contains("check_memory"));
+    assert!(journal.prepare("SELECT * FROM saved").is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn rolling_memory_recovery_keeps_private_modes_under_a_normal_login_umask() {
     use std::os::unix::process::CommandExt;
     let root = std::env::temp_dir().join(format!("jarvis-rolling-{}", std::process::id()));
