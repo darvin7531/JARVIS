@@ -1,0 +1,246 @@
+use super::{Result, FAILED};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+
+pub(super) struct Decoder<'a> {
+    model: &'a str,
+    anthropic: bool,
+    input: Option<u64>,
+    output: Option<u64>,
+    complete: Option<bool>,
+    done: bool,
+    index: u64,
+    block: bool,
+}
+
+impl<'a> Decoder<'a> {
+    pub(super) fn new(model: &'a str, anthropic: bool) -> Self {
+        Self {
+            model,
+            anthropic,
+            input: None,
+            output: None,
+            complete: None,
+            done: false,
+            index: 0,
+            block: false,
+        }
+    }
+
+    pub(super) fn event<'b>(&mut self, value: &'b Value) -> Result<&'b str> {
+        if self.done || !value["error"].is_null() {
+            return Err(FAILED);
+        }
+        if self.anthropic {
+            return self.message(value);
+        }
+        if value.get("model").is_some_and(|model| model != self.model) || self.output.is_some() {
+            return Err(FAILED);
+        }
+        let choices = value["choices"].as_array().ok_or(FAILED)?;
+        let usage = &value["usage"];
+        if !usage.is_null() {
+            let input = usage["prompt_tokens"].as_u64().ok_or(FAILED)?;
+            let output = usage["completion_tokens"].as_u64().ok_or(FAILED)?;
+            if self.complete.is_none()
+                || !choices.is_empty()
+                || input.checked_add(output).ok_or(FAILED)? != usage["total_tokens"]
+            {
+                return Err(FAILED);
+            }
+            self.input = Some(input);
+            self.output = Some(output);
+            return Ok("");
+        }
+        let [choice] = choices.as_slice() else {
+            return Err(FAILED);
+        };
+        let delta = &choice["delta"];
+        if self.complete.is_some()
+            || choice["index"] != 0
+            || !delta.is_object()
+            || !delta["tool_calls"].is_null()
+            || !delta["function_call"].is_null()
+            || !delta["refusal"].is_null()
+            || (!delta["role"].is_null() && delta["role"] != "assistant")
+        {
+            return Err(FAILED);
+        }
+        self.complete = match &choice["finish_reason"] {
+            Value::Null => None,
+            reason if reason == "stop" => Some(true),
+            reason if reason == "length" || reason == "content_filter" => Some(false),
+            _ => return Err(FAILED),
+        };
+        match &delta["content"] {
+            Value::Null => Ok(""),
+            Value::String(s) => Ok(s),
+            _ => Err(FAILED),
+        }
+    }
+
+    fn message<'b>(&mut self, value: &'b Value) -> Result<&'b str> {
+        let kind = value["type"].as_str().ok_or(FAILED)?;
+        let delta = &value["delta"];
+        let ready = self.input.is_some() && self.complete.is_none();
+        let current = ready && value["index"] == self.index;
+        match kind {
+            "ping" => (),
+            "message_start" if self.input.is_none() => {
+                let m = &value["message"];
+                if m["model"] != self.model || m["role"] != "assistant" {
+                    return Err(FAILED);
+                }
+                let usage = &m["usage"];
+                let mut input = usage["input_tokens"].as_u64().ok_or(FAILED)?;
+                for name in ["cache_read_input_tokens", "cache_creation_input_tokens"] {
+                    if let Some(count) = usage.get(name) {
+                        input = input.checked_add(count.as_u64().ok_or(FAILED)?).ok_or(FAILED)?;
+                    }
+                }
+                self.input = Some(input);
+            }
+            "content_block_start" if current && !self.block => {
+                let block = &value["content_block"];
+                if block["type"] != "text" {
+                    return Err(FAILED);
+                }
+                self.block = true;
+                return block["text"].as_str().ok_or(FAILED);
+            }
+            "content_block_delta" if current && self.block && delta["type"] == "text_delta" => {
+                return delta["text"].as_str().ok_or(FAILED);
+            }
+            "content_block_stop" if current && self.block => {
+                self.block = false;
+                self.index += 1;
+            }
+            "message_delta" if ready && !self.block && self.index > 0 => {
+                self.complete = Some(match delta["stop_reason"].as_str() {
+                    Some("end_turn" | "stop_sequence") => true,
+                    Some("max_tokens" | "refusal" | "model_context_window_exceeded") => false,
+                    _ => return Err(FAILED),
+                });
+                self.output = Some(value["usage"]["output_tokens"].as_u64().ok_or(FAILED)?);
+            }
+            "message_stop" if self.complete.is_some() => self.done = true,
+            _ => return Err(FAILED),
+        }
+        Ok("")
+    }
+
+    pub(super) fn result(&self) -> Result<(u64, u64, bool)> {
+        match (self.done, self.input, self.output, self.complete) {
+            (true, Some(i), Some(o), Some(ok)) if i > 0 && o > 0 => Ok((i, o, ok)),
+            _ => Err(FAILED),
+        }
+    }
+}
+
+fn emit(text: &str) -> Result<()> {
+    if !text.is_empty() {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{}", json!({"delta":text}))
+            .and_then(|_| stdout.flush())
+            .map_err(|_| FAILED)?;
+    }
+    Ok(())
+}
+
+pub(super) fn read(
+    mut reader: impl BufRead,
+    model: &str,
+    anthropic: bool,
+    key: Option<&[u8]>,
+) -> Result<(u64, u64, bool)> {
+    let mut line = String::new();
+    let mut size = reader.read_line(&mut line).map_err(|_| FAILED)?;
+    if !line.starts_with("HTTP/1.1 200 ") && !line.starts_with("HTTP/1.0 200 ") {
+        return Err(FAILED);
+    }
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).map_err(|_| FAILED)?;
+        size += n;
+        if n == 0 || size > 65536 {
+            return Err(FAILED);
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    let mut stream = Decoder::new(model, anthropic);
+    let mut data = None;
+    let mut event = None;
+    let mut total = 0;
+    let mut pending = String::new();
+    let key = key.map(std::str::from_utf8).transpose().map_err(|_| FAILED)?;
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).map_err(|_| FAILED)?;
+        if n == 0 {
+            break;
+        }
+        size += n;
+        if size > 4 * 1024 * 1024 || n > 65536 || !line.ends_with('\n') || stream.done {
+            return Err(FAILED);
+        }
+        let line = line.trim_end();
+        if line.starts_with(':') {
+            continue;
+        }
+        if let Some(part) = line.strip_prefix("data:") {
+            if data.replace(part.trim().to_owned()).is_some() {
+                return Err(FAILED);
+            }
+            continue;
+        }
+        if let Some(kind) = line.strip_prefix("event:") {
+            if !anthropic || event.replace(kind.trim().to_owned()).is_some() {
+                return Err(FAILED);
+            }
+            continue;
+        }
+        if !line.is_empty() {
+            return Err(FAILED);
+        }
+        let Some(frame) = data.take() else {
+            if event.is_some() {
+                return Err(FAILED);
+            }
+            continue;
+        };
+        if !anthropic && frame == "[DONE]" {
+            stream.done = true;
+            continue;
+        }
+        let v: Value = serde_json::from_str(&frame).map_err(|_| FAILED)?;
+        if event.take().is_some_and(|kind| v["type"] != kind) {
+            return Err(FAILED);
+        }
+        let text = stream.event(&v)?;
+        total += text.len();
+        if total > 262144 {
+            continue;
+        }
+        pending.push_str(text);
+        // Never echo a reflected auth token, including one split between deltas.
+        let mut end = pending.len();
+        if let Some(key) = key {
+            if pending.contains(key) {
+                return Err(FAILED);
+            }
+            for i in (1..=key.len().min(end)).rev() {
+                if pending.ends_with(&key[..i]) {
+                    end -= i;
+                    break;
+                }
+            }
+        }
+        emit(&pending[..end])?;
+        pending.drain(..end);
+    }
+    let (input, output, complete) = stream.result()?;
+    emit(&pending)?;
+    Ok((input, output, complete && (1..=262144).contains(&total)))
+}

@@ -87,7 +87,8 @@ sys.stdout.buffer.write(bytes([4,0,0,0,1,0,255,255]))
     assert_eq!(status["style"], "F2");
     let input = json!({"stt":"cpu","pcm":"3300".repeat(512)});
     let lease = SqliteStore::voice_foreground(&lab.0).unwrap();
-    assert_eq!(lab.call("voice.transcribe", input.clone())["error"], "voice_busy");
+    let busy = lab.call("voice.transcribe", input.clone());
+    assert_eq!(busy["error"], "voice_busy");
     drop(lease);
     let heard = lab.call("voice.transcribe", input);
     assert_eq!(heard["ok"]["text"], "Привет");
@@ -115,7 +116,7 @@ fn reject_unsafe_selections_and_bad_audio_before_execution() {
         let request = json!({"stt":id,"pcm":"3300"});
         assert!(lab.call("voice.transcribe", request)["error"].is_string());
     }
-    for pcm in ["", "00", "gggg", "00000", &"0000".repeat(480_001)] {
+    for pcm in ["", "00", "gggg", "+100", "00000", &"0000".repeat(480_001)] {
         let request = json!({"stt":"","pcm":pcm});
         assert!(lab.call("voice.transcribe", request)["error"].is_string());
     }

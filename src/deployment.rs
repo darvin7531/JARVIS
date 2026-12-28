@@ -20,7 +20,7 @@ const BUILD: &str = match option_env!("JARVIS_REVISION") {
     None => "source",
 };
 
-fn workspace(path: &Path) -> Result<PathBuf> {
+pub(crate) fn workspace(path: &Path) -> Result<PathBuf> {
     let meta = path.symlink_metadata().map_err(|_| PRIVATE)?;
     if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
         return Err(PRIVATE);
@@ -48,10 +48,11 @@ fn new_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .map_err(|_| STORAGE)
 }
 
-fn defaults(root: &Path) -> Result<()> {
+fn defaults(root: &Path, server: bool) -> Result<()> {
     let root = workspace(root)?;
     let config = json!({"store":root.to_str().ok_or(WORKER)?,"owners":[]});
-    new_file(&root.join("local-only"), &[])?;
+    let policy = if server { "panel-public" } else { "local-only" };
+    new_file(&root.join(policy), &[])?;
     memory::prepare(&root, true).map_err(|_| MEMORY)?;
     // Publish the worker configuration last. Partial installs cannot start the service.
     new_file(&root.join("worker.json"), config.to_string().as_bytes())?;
@@ -78,7 +79,12 @@ fn doctor(root: &Path) -> Result<()> {
     if worker::config(config.as_os_str())?.store != root {
         return Err(WORKER);
     }
-    world::owner_file(&root.join("local-only")).map_err(|_| "check_local_only")?;
+    let local = root.join("local-only");
+    let policy = match local.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => root.join("panel-public"),
+        _ => local,
+    };
+    world::owner_file(&policy).map_err(|_| "check_local_only")?;
     memory::inspect(root).map_err(|_| MEMORY)?;
     let usage = store.center_usage().map_err(|_| STORAGE)?;
     if usage["tool"]["limit"].is_null() {
@@ -94,12 +100,14 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
     unsafe { libc::umask(0o077) };
     let status = match (command, args) {
         ("--version", []) => "version",
-        ("setup", [path]) => {
+        ("setup", [path]) | ("setup", [path, _])
+            if args.len() == 1 || args[1] == "--panel-public" =>
+        {
             let root = Path::new(path);
             let mut store = SqliteStore::create(root).map_err(|_| "new_workspace_required")?;
             store.provision_tool_budget(0).map_err(|_| STORAGE)?;
             drop(store);
-            defaults(root)?;
+            defaults(root, args.len() == 2)?;
             doctor(&workspace(root)?)?;
             "ready"
         }
@@ -132,7 +140,7 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
                 return Err("snapshot_invalid");
             }
             if restoring {
-                defaults(dest)?;
+                defaults(dest, false)?;
                 PENDING
             } else {
                 "core_snapshot"
