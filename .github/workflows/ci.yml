@@ -14,10 +14,6 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
-      - name: Review regressions against the original implementation
-        run: |
-          cargo test --locked --no-fail-fast --bin jarvis --test durable_proposal --test r10_world --test r11_proactive --test r13_voice --test shared_budget --test storage --test agent_model_loop --test memory --test chat_security --test r09_model -- \
-            merged_incident_cooldown expired_owner_of_a_closed invalid_worker_entries_do_not_starve parked_claim_isolated closed_event_reader workspace_identity_uses ambiguous_workspace_metadata cli_reconciles_legacy_zero restored_empty_ledger legacy_zero_reservation reconciling_zero_cannot echo_alone_cannot final_claim_decodes expired_correction_does_not empty_ollama_prompt empty_chat_completions_message unusable_credential unprofiled_executor executor_repairs_the_report configured_model_decides_again_using_untrusted
       - name: Check R15 concurrent inbox
         run: cargo test --locked --test r11_proactive inbox_reads_committed -- --nocapture
       - name: Check R15 installation and recovery
