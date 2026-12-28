@@ -75,6 +75,7 @@ def exercise_team(page,post,ok,calls):
         page.fill('#draft','/team plan-team')
         page.click('#send')
         assert page.input_value('#team-goal')=='plan-team'
+        assert not page.locator('#toast').is_visible()
         assert len(Models.seen)==1
         page.check('#team-consent');page.click('#team-plan')
         page.locator('.team-agent').nth(1).wait_for()
@@ -94,6 +95,15 @@ def exercise_team(page,post,ok,calls):
         page.check('#team-join-consent');page.click('#team-join')
         page.get_by_text('Общий вывод готов',exact=True).first.wait_for()
         page.screenshot(path='target/r18-joined.png',full_page=True)
+        reviewer=page.locator('.team-agent').nth(1)
+        reviewer.get_by_text('Написать агенту',exact=True).click()
+        reviewer.get_by_text('Ответ · Аналитик',exact=True).click()
+        copied=reviewer.locator('textarea').input_value()
+        assert 'alpha-answer' in copied and 'alpha-only' not in copied
+        reviewer.locator('textarea').fill('relay-team '+copied)
+        reviewer.locator('#team-send-consent-1').check()
+        reviewer.locator('#team-send-1').click()
+        page.get_by_text('Рецензия готова',exact=True).first.wait_for()
         page.click('[data-page=extensions]')
         page.wait_for_selector('#ext-url')
         def finish():
@@ -105,9 +115,7 @@ def exercise_team(page,post,ok,calls):
                 time.sleep(.1)
             raise AssertionError('team did not finish')
         group=finish();gid=group['id']
-        assert group['answer']=='Общий вывод готов'
-        ok('team.send',id=gid,index=1,text='relay-team alpha-answer',tier='t1',max_output=256,**public)
-        assert finish()['agents'][1]['text']=='Рецензия готова'
+        assert group['agents'][1]['text']=='Рецензия готова'
         ok('team.clear',id=gid)
         server=ok('ext.list')['servers'][0]
         ref={'host':'web','digest':ok('ext.skills',host='web')[0]['digest']}

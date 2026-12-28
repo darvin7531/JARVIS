@@ -142,6 +142,39 @@ fn reply(mut peer: TcpStream, delta: Value, reason: &str, usage: Option<u64>) {
 }
 
 #[test]
+#[ignore = "requires the isolated Ollama Actions service"]
+fn pinned_team() {
+    let mut lab = Lab::new("ollama", 100000);
+    lab.config["base_url"] = "http://127.0.0.1:11434/v1".into();
+    lab.config["max_output"] = 256.into();
+    let model = "jarvis-smoke:latest";
+    lab.config["models"] = json!({"t1":model,"t2":model,"t3":model});
+    assert_eq!(lab.call("save_provider", &lab.config)["ok"]["kind"], "local");
+    let first = lab.turn("t1", "Give one reason to use backups in one sentence.", 128);
+    let second = lab.turn("t2", "Name one way to test a backup in one sentence.", 128);
+    let batch = lab.call("panel.batch", &json!({"calls":[first,second]}));
+    let replies = batch["ok"].as_array().unwrap();
+    assert_eq!(replies.len(), 2);
+    let mut total = 0;
+    let mut summary = String::from("Summarize these public reports in one sentence:");
+    for reply in replies {
+        let answer = reply["text"].as_str().unwrap();
+        assert!(!answer.trim().is_empty());
+        summary.push('\n');
+        summary.push_str(answer);
+        total += reply["tokens"].as_u64().unwrap();
+    }
+    let join = lab.turn("t3", &summary, 256);
+    let result = lab.call("panel.batch", &json!({"calls":[join]}));
+    let answer = &result["ok"][0];
+    assert!(!answer["text"].as_str().unwrap().trim().is_empty());
+    total += answer["tokens"].as_u64().unwrap();
+    assert!(lab.pending().is_empty());
+    assert_eq!(lab.used(), total);
+    println!("R18: two real responses and one synthesis; tokens settled: {total}");
+}
+
+#[test]
 fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
     let lab = Lab::new("parallel", 100000);
     let first = lab.turn("t1", "first", 1);

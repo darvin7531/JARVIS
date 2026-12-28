@@ -126,6 +126,7 @@ async function go(key,link){
     else if(key==='models'){config=await api('provider');models(view)}
     else if(key==='chat')chat(view);
     else if(key==='team'){
+      $('toast').hidden=true;
       config=await api('provider');
       await renderTeam(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }
