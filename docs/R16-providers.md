@@ -12,7 +12,7 @@ Use a trusted local server in the panel's own network namespace. Loopback does n
 
 ## What leaves the workspace
 
-All providers require `allow_public: true` and an explicit `class: public` submission. Send only public text; classification is the owner's decision. Core does not append history, memory, attachments, system prompts, credentials or unselected tools to the message. Ordinary chat accepts only text output. [R17](R17-agent.md) allows explicitly selected public tool schemas and a single inert proposal. Credentials go to the configured cloud service as authentication headers.
+All providers require `allow_public: true` and an explicit `class: public` submission. Send only public text; classification is the owner's decision. Core does not append history, memory, attachments, system prompts, credentials or unselected tools to the message. Ordinary chat accepts only text output. [R17](R17-agent.md) allows explicitly selected public tool schemas and a single inert proposal. Credentials go to the configured cloud service as authentication headers. The separate [R19 agent](R19.md) can include [approved observations](R19-observations.md) in subsequent turns. Cloud results require individual public review; only local models can use exact pre-approved calls.
 
 Cloud chat requires a private owner `panel-public` marker from server setup. Any `ROOT/local-only` entry takes precedence. Saving settings cannot change either policy. Standard and restored workspaces remain local-only. This is separate from the [diagnostic gateway](R09-privacy.md).
 

@@ -58,6 +58,10 @@ class _Pinned(ThreadedResolver):
         return answers
 
 
+class ToolReportedError(ValueError):
+    """The peer returned a correlated isError result. Never expose its diagnostics."""
+
+
 @asynccontextmanager
 async def _session(url, headers):
     try:
@@ -76,6 +80,8 @@ async def _session(url, headers):
                     skip_auto_headers={'Accept-Encoding'}, read_bufsize=_WIRE // 2) as session:
                 session.headers['Accept-Encoding'] = 'identity'
                 yield session, url
+    except ToolReportedError:
+        raise
     except Exception:
         # aiohttp exceptions may include URLs, response headers or credential material.
         raise ValueError('remote_failed') from None
@@ -258,6 +264,8 @@ async def remote(url: str, transport: str, headers: dict, call=None) -> list[dic
         if (not isinstance(call['arguments'], dict) or _encode(tools[name]) != _encode(call['tool'])):
             raise ValueError()
         result = await send('tools/call', {'name': name, 'arguments': call['arguments']})
+        if result.get('isError', False) is True and isinstance(result.get('content'), list):
+            raise ToolReportedError('remote_failed')
         if result.get('isError', False) is not False or not isinstance(result['content'], list):
             raise ValueError()
         parts = []

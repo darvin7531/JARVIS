@@ -13,6 +13,7 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
     agent_expired:'Срок подтверждения истёк. Обновите статус.',
     agent_exists:'Уже есть задание. Откройте раздел «Агент» заново.',
     invalid_request:'Проверьте цель, лимиты и выбор инструментов.',
+    tool_reported_error:'Инструмент сообщил об ошибке. Диагностика скрыта. Этот шаг нельзя использовать как подтверждение.',
     uncertain_result:'Вызов мог выполниться. Проверьте результат у исполнителя, прежде чем повторять действие.',
     agent_failed:'Не удалось завершить задание. Проверьте ход работы.',
     disabled:'Инструмент отключён. Проверьте раздел «Расширения».',
@@ -152,7 +153,7 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
         consent.checked=false;
         return {id,ticket,text:draft.value,class:'public'};
       }
-      card.append(muted('Результат ещё не передан модели. Удалите личные данные и посторонние инструкции. Можно оставить только нужный фрагмент.'),
+      card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. В следующих запросах модель снова получит аргументы и все одобренные фрагменты этого задания.'),
         field('Текст для модели',draft),check(consent,`Текст публичный. Разрешаю передать его модели ${destination.model} на ${destination.base_url}.`),
         row(action('share','Передать и продолжить',share,'primary')));
     }
@@ -165,7 +166,7 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
     if(event.shared!=null)body.append(muted('Передано модели'),pre(event.shared));
     if(event.error)body.append(div('failure',error(event.error)));
     const summary=el('summary',{},`[${index+1}] ${event.label}`,el('span',{className:'muted'},
-      `${event.auto?'Автовызов':'Вручную'} · ${labels[event.status]}`));
+      `${event.auto?'Автовызов':'Вручную'} · ${event.error?'Ошибка инструмента':labels[event.status]}`));
     if(event.shared)summary.append(el('span',{className:'agent-excerpt'},event.shared));
     return el('details',{className:'agent-event'},summary,body);
   }

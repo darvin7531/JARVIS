@@ -6,6 +6,7 @@ import secrets
 import time
 
 from extensions import require
+from mcp_remote import ToolReportedError
 from team import code, turn
 
 
@@ -29,7 +30,8 @@ def permissions(grants, items, local):
         i, args = grant['index'], grant['arguments']
         require(type(i) is int and 0 <= i < len(items) and type(args) is dict, 'invalid_grant')
         require(items[i].get('builtin') in (None, 'memory'), 'invalid_grant')
-        require(len(encoded(args)) <= 16384 and b'*' not in encoded(args), 'invalid_grant')
+        raw = encoded(args)
+        require(len(raw) <= 16384 and b'*' not in raw, 'invalid_grant')
         allowed.add(encoded([items[i], args]))
     return allowed
 
@@ -71,11 +73,13 @@ class Agent:
     def forget(self):
         if self.active():
             self.stop()
+            worker = self.worker
+            worker.add_done_callback(lambda task: self.forget() if self.worker is task else None)
             return
         if self.state:
             self.invalidate()
         self.state = self.session = self.call = self.selected = None
-        self.observations = self.grants = self.seen = None
+        self.observations = self.grants = self.seen = self.worker = None
 
     async def close(self, app):
         if self.active():
@@ -115,6 +119,10 @@ class Agent:
             async with asyncio.timeout(70):
                 result = await self.extensions.execute(core, self.session, {'ticket':state.pop('ticket')},
                                                        purpose='agent.approve')
+        except ToolReportedError:
+            # Never forward the peer's diagnostics. A new request still needs its own grant.
+            event['error'] = 'tool_reported_error'
+            result = 'Tool reported an error. Choose a different request.'
         except asyncio.CancelledError:
             state['notice'] = 'uncertain_result'
             raise
@@ -160,7 +168,7 @@ class Agent:
                 if 'proposal' not in reply:
                     answer = reply['text'].strip()
                     references = re.findall(r'\[([0-9]+)\]', answer)
-                    valid = {str(n+1) for n in range(len(self.observations))}
+                    valid = {str(i) for i, event in enumerate(state['events'], 1) if 'error' not in event}
                     if references and all(ref in valid for ref in references):
                         state['answer'] = answer
                         self.finish('done')

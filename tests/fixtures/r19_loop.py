@@ -1,6 +1,7 @@
 """Authenticated Chromium, real Core and a disposable TLS MCP peer from r17_panel."""
 import http.server
 import json
+import secrets
 import threading
 import time
 
@@ -174,4 +175,12 @@ def exercise_agent(page,post,ok,calls):
         assert g['answer']=='Сбой [2]' and g['events'][0]['error']=='tool_reported_error'
         assert len(Model.seen)==count+4 and len(calls)==initial+10
         clear(g)
+        # A local permission must never authorize the same call on a cloud turn.
+        count=len(Model.seen)
+        ok('save_provider',kind='openai',base_url='https://cloud.example.org/v1',key=secrets.token_urlsafe(24),
+           models=cfg['models'],limit=cfg['limit'],max_output=1024,allow_public=True)
+        cloud=dict(dest,kind='openai',base_url='https://cloud.example.org/v1')
+        refused=post('agent.start',**dict(task,destination=cloud))
+        assert refused.status>=400 and refused.json()['error']=='invalid_grant'
+        assert ok('agent.status') is None and len(Model.seen)==count and len(calls)==initial+10
         peer.shutdown()

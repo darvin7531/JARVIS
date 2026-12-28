@@ -23,7 +23,7 @@
 }
 ```
 
-Each turn follows the [chat policy](R16-providers.md), with one extra required field: `max_output`, an integer from 1 through the saved maximum. Each `destination` must exactly match the saved provider and the model for that turn's `t1`, `t2` or `t3` tier. Only the submitted text and that turn's optional [R17 schemas](R17-agent.md) enter its model context. No sibling messages, results or tools are added. The whole stdin request must fit in 2,100,000 bytes.
+Each turn follows the [chat policy](R16-providers.md), with one extra required field: `max_output`, an integer from 1 through the saved maximum. Each `destination` must exactly match the saved provider and the model for that turn's `t1`, `t2` or `t3` tier. Team turns contain only the submitted text and that turn's optional [R17 schemas](R17-agent.md). A separate [R19 investigation](R19.md) may include [public observations](R19-observations.md) in a follow-up. No sibling messages, results or tools are added. The whole stdin request must fit in 2,100,000 bytes.
 
 Core checks the entire request, credentials and endpoint before admission. A top-level error such as `{"error":"provider_changed"}` means no turn was sent. After admission, Core checks the settings and policy again before dispatch. DNS resolution is shared and bounded to five seconds; each parallel transfer has a five-second connection limit and 60 seconds total.
 
