@@ -236,6 +236,7 @@ with tempfile.TemporaryDirectory() as d,http.server.ThreadingHTTPServer(('127.0.
         Model.seen.clear()
         with tempfile.TemporaryDirectory() as third:
             exercise(Path(third),peer,plans=True)
+        Model.seen.clear()
         with tempfile.TemporaryDirectory() as fourth:
             exercise(Path(fourth),peer,tools=True)
     finally:
