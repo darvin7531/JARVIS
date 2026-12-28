@@ -58,6 +58,7 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
   }
   function extensions(reset){
     const host=input('','text','web'),tools=stack(),skills=select('',{'':'Без навыка'}),choices=[];
+    skills.ariaLabel='Навык';
     const form=stack(),shown=stack(),toggle=el('summary',{},'Инструменты и навык');
     let selected=[],skill=null,pending=false;
     function add(item,label){

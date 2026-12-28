@@ -140,7 +140,7 @@ def exercise_team(page,post,ok,calls):
         card.get_by_text('Инструменты и навык',exact=True).click()
         card.get_by_label('peer / echo',exact=False).check()
         card.get_by_text('Загрузить навыки',exact=True).click()
-        card.get_by_label('Навык',exact=True).select_option(label='operations')
+        card.get_by_role('combobox',name='Навык',exact=True).select_option(label='operations')
         card.get_by_text('Применить выбор',exact=True).click()
         card.get_by_text('Схемы для модели',exact=True).wait_for()
         assert 'Review release notes before updating.' in card.inner_text()
