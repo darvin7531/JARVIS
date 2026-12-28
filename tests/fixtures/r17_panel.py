@@ -111,6 +111,11 @@ def exercise(state, peer, mcp):
         assert not Model.seen
         page.fill('#skill-url','')
         doc='---\nname: operations\ndescription: Read release notes\n---\nReview release notes before updating.'
+        ok('ctl.register',host='web')
+        bundle=json.dumps({'plugin':'read','SKILL.md':doc})
+        direct=post('ctl.skill.import',host='web',bundle=bundle)
+        assert direct.status==400 and direct.json()=={'error':'invalid_request'}, direct.status
+        assert not ok('ctl.skills',host='web')['skills']
         page.fill('#skill-body',doc)
         page.click('#skill-preview')
         page.click('#skill-install')
