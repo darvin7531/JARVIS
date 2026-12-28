@@ -229,7 +229,7 @@ function chat(view){
     const command=draft.value.trim().match(/^\/(?:team|команда)(?:\s+|$)/i);
     if(command)return go('team',draft.value.trim().slice(command[0].length));
     const link=intent(draft.value);if(link)return go('extensions',link);
-    if(/(?:с[ау]багент|команд[ауе] агент|распредели.{0,30}между агент|делегируй.{0,25}агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
+    if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
     turns.push(turn);empty.remove();draft.value='';check.checked=false;

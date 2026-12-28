@@ -133,13 +133,14 @@ class Team:
             if 'error' in reply:
                 agent.update(status='failed', error=reply['error'])
                 continue
+            agent.pop('result', None)
             agent.update(text=reply['text'], status='done')
             if 'proposal' in reply:
                 p = reply['proposal']
                 item = catalog[p['name']][1]
                 try:
-                    proposal = await self.extensions.propose(core, self.session, item, p['arguments'],
-                                                             purpose='team.execute')
+                    proposal = await self.extensions.propose(
+                        core, self.session, item, p['arguments'], purpose='team.execute')
                     if self.stopping:
                         self.extensions.pending.pop(proposal['ticket'], None)
                         agent['status'] = 'cancelled'
@@ -183,7 +184,7 @@ class Team:
         return self.group
 
     async def handle(self, core, session, op, data):
-        if self.session != session:
+        if self.session is not None and self.session != session:
             if self.active():
                 self.stop()
                 if op == 'team.status':
@@ -204,6 +205,7 @@ class Team:
             provider = {k:config[k] for k in ('kind', 'base_url', 'models')}
             require(config['configured'] and config['allow_public'] and not config['blocked'], 'invalid_provider')
         if op == 'team.plan':
+            require(not group, 'team_exists')
             require(set(data) == {'goal','tier','destination','class','max_output'}, 'invalid_plan')
             call = turn(provider, data['tier'], data['max_output'], PLAN + text(data['goal'],4096))
             require(call['destination'] == data['destination'], 'provider_changed')

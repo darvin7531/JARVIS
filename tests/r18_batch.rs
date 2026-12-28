@@ -149,7 +149,10 @@ fn pinned_team() {
     lab.config["max_output"] = 256.into();
     let model = "jarvis-smoke:latest";
     lab.config["models"] = json!({"t1":model,"t2":model,"t3":model});
-    assert_eq!(lab.call("save_provider", &lab.config)["ok"]["kind"], "local");
+    assert_eq!(
+        lab.call("save_provider", &lab.config)["ok"]["kind"],
+        "local"
+    );
     let first = lab.turn("t1", "Give one reason to use backups in one sentence.", 128);
     let second = lab.turn("t2", "Name one way to test a backup in one sentence.", 128);
     let batch = lab.call("panel.batch", &json!({"calls":[first,second]}));

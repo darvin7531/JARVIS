@@ -72,6 +72,10 @@ def exercise_team(page,post,ok,calls):
         assert len(Models.seen)==1 and ok('team.status') is None
         page.set_default_timeout(15000)
         page.click('[data-page=chat]')
+        page.fill('#draft','Используй сабагентов для проверки')
+        page.click('#send')
+        assert page.input_value('#team-goal')=='Используй сабагентов для проверки'
+        page.click('[data-page=chat]')
         page.fill('#draft','/team plan-team')
         page.click('#send')
         assert page.input_value('#team-goal')=='plan-team'
@@ -127,12 +131,30 @@ def exercise_team(page,post,ok,calls):
         assert post('team.start',**dict(start,provider=dict(provider,base_url=base+'/old'))).status>=400
         assert post('team.start',**dict(start,agents=[dict(member,skill=dict(ref,text='altered'))])).status>=400
         assert len(Models.seen)==6
-        ok('team.start',**start)
+        page.click('[data-page=team]')
+        page.fill('#team-goal','tool-team')
+        card=page.locator('.team-agent').first
+        card.get_by_label('Роль',exact=True).fill('Редактор')
+        card.get_by_label('Задание',exact=True).fill('test tools')
+        card.get_by_label('Лимит токенов',exact=True).fill('150')
+        card.get_by_text('Инструменты и навык',exact=True).click()
+        card.get_by_label('peer / echo',exact=False).check()
+        card.get_by_text('Загрузить навыки',exact=True).click()
+        card.get_by_label('Навык',exact=True).select_option(label='operations')
+        card.get_by_text('Применить выбор',exact=True).click()
+        card.get_by_text('Схемы для модели',exact=True).wait_for()
+        assert 'Review release notes before updating.' in card.inner_text()
+        page.check('#team-consent');page.click('#team-run')
+        page.wait_for_selector('#team-execute-0')
         group=finish();ticket=group['agents'][0]['proposal']['ticket']
         assert len(calls)==1 and Models.seen[-1]['max_tokens']==150
         assert post('ext.execute',ticket=ticket).status>=400
         use=dict(id=group['id'],index=0,ticket=ticket)
-        assert ok('team.execute',**use)['agents'][0]['result']=='MCP вернул: агент'
+        page.click('#team-execute-0')
+        page.get_by_text('MCP вернул: агент',exact=True).wait_for()
+        assert ok('team.status')['agents'][0]['result']=='MCP вернул: агент'
+        page.click('[data-page=extensions]')
+        page.wait_for_selector('#ext-url')
         assert len(calls)==2 and post('team.execute',**use).status>=400
         assert len(Models.seen)==7
         ok('team.clear',id=group['id'])
@@ -145,4 +167,11 @@ def exercise_team(page,post,ok,calls):
         assert group['status']=='cancelled' and len(Models.seen)==8
         assert all(not a['text'] and not a.get('proposal') for a in group['agents'])
         assert ok('team.clear',id=group['id']) and ok('team.status') is None
+        # Rejecting a proposal discards the ticket without spending a tool call.
+        ok('team.start',**start)
+        group=finish();pending=group['agents'][0]['proposal']['ticket']
+        assert ok('team.reject',id=group['id'],index=0,ticket=pending)['agents'][0]['status']=='done'
+        assert post('team.execute',id=group['id'],index=0,ticket=pending).status>=400
+        assert len(calls)==2
+        assert ok('logout') and post('team.status').status==401
         peer.shutdown()
