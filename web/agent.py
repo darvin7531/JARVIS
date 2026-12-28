@@ -39,6 +39,12 @@ def permissions(grants, items, local):
     return allowed
 
 
+def cited(answer, events):
+    references = re.findall(r'\[([0-9]+)\]', answer)
+    valid = {str(i) for i,event in enumerate(events,1) if 'error' not in event and 'shared' in event}
+    return bool(references) and all(ref in valid for ref in references)
+
+
 class Agent:
     def __init__(self, extensions):
         self.extensions = extensions
@@ -178,13 +184,11 @@ class Agent:
                     return
                 if 'proposal' not in reply:
                     answer = reply['text'].strip()
-                    references = re.findall(r'\[([0-9]+)\]', answer)
-                    valid = {str(i) for i, event in enumerate(state['events'], 1) if 'error' not in event}
-                    if references and all(ref in valid for ref in references):
+                    if cited(answer,state['events']):
                         state['answer'] = answer
                         self.finish('done')
                         return
-                    if self.repair or not valid:
+                    if self.repair or not any('error' not in e for e in state['events']):
                         raise ValueError('missing_evidence')
                     self.repair = True
                     continue

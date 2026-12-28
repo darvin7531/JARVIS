@@ -10,6 +10,7 @@ from agent import Agent, encoded
 from extensions import require
 from team import code
 from plans import Plans, advance, prepare_turn
+from plan_tools import tool_stage, verify_terminal
 from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
@@ -45,7 +46,7 @@ class Jobs:
                 task TEXT NOT NULL, progress TEXT NOT NULL, expires INTEGER, phase TEXT);
         """)
         self.specialists = Specialists(db)
-        self.plans = Plans(self.specialists)
+        self.plans = Plans(self.specialists,self.extensions)
         self.wave = set()
         # Never replay a claim: an interrupted transport may have taken effect.
         with db:
@@ -188,9 +189,9 @@ class Jobs:
                     self.last_lane = self.lanes.pop(0)
                     first = ready[self.last_lane]
                     meta = json.loads(first['metadata'] or '{}')
-                    if meta.get('plan'):
+                    if meta.get('plan') and not tool_stage(first):
                         peers = [r for key,r in ready.items() if key!=self.last_lane and r['metadata']
-                                 and json.loads(r['metadata'])['chain']==meta['chain']]
+                                 and json.loads(r['metadata'])['chain']==meta['chain'] and not tool_stage(r)]
                         self.claim_wave([first]+peers[:3])
                     else:
                         self.claim(first)
@@ -241,20 +242,33 @@ class Jobs:
             try:
                 status = advance(progress,reply)
             except ValueError as exc:
-                reason = 'revision_failed' if str(exc)=='revision_failed' else code(exc)
+                reason = str(exc) if str(exc) in ('revision_failed','missing_evidence') else code(exc)
                 self.finish(row,'failed',reason,progress)
             else:
                 self.finish(row,status,progress=progress)
 
-    def stop_wave(self, ids):
+    async def stop_plan(self, ids):
         with self.db:
             for key in ids:
                 if key in self.wave:
                     self.db.execute("UPDATE agent_jobs SET phase='stopping' WHERE id=? AND status='running'",(key,))
-                else:
+                elif key!=self.current:
                     self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
-                        unread=1,updated=? WHERE id=? AND status='queued'""",(int(time.time()),key))
+                        unread=1,updated=? WHERE id=? AND status IN ('queued','review','share')""",(int(time.time()),key))
+        if self.current in ids and self.runner:
+            await self.stop_runner(self.get(self.current))
         self.wake.set()
+
+    async def stop_runner(self, row):
+        require(row['id']==self.current,'stale_review')
+        if self.runner.state:
+            # R19 settles an outstanding inference but blocks subsequent steps.
+            self.runner.stop()
+        else:
+            self.worker.cancel()
+            await asyncio.gather(self.worker,return_exceptions=True)
+            if self.get(row['id'])['status']=='running':
+                self.finish(row,'cancelled')
 
     async def run(self, row, decision):
         agent = self.runner
@@ -270,7 +284,16 @@ class Jobs:
             return await self.core(op, data)
 
         try:
-            await agent.prepare(core, row['id'], task, **self.specialists.details(row,self.get))
+            details = self.specialists.details(row,self.get)
+            planned = tool_stage(row)
+            if planned:
+                # Bind R19 to the same task and checked parents as a text-only worker.
+                task.pop('role')
+                work = prepare_turn(row,details,self.get)
+                task['goal'] = work['text']
+                await agent.prepare(core,row['id'],task)
+            else:
+                await agent.prepare(core,row['id'],task,**details)
             agent.state.update(progress, id=row['id'], status='running')
             agent.deadline = time.monotonic() + min(900, row['expires']-time.time())
             agent.check_time()
@@ -293,8 +316,13 @@ class Jobs:
             state = agent.state
             if state['status']=='cancelled' and state.get('notice')=='uncertain_result':
                 state.update(status='failed',error='uncertain_result')
-            progress = {k:state[k] for k in ('events','answer','tokens')}
-            self.finish(row,state['status'],state.get('error'),progress)
+            if planned:
+                verify_terminal(state)
+            progress.update({k:state[k] for k in ('events','answer','tokens')})
+            status = state['status']
+            if planned and status=='done':
+                status = advance(progress,dict(text=progress.pop('answer')))
+            self.finish(row,status,state.get('error'),progress)
         except asyncio.CancelledError:
             self.finish(row,'cancelled')
             raise
@@ -347,7 +375,7 @@ class Jobs:
         if op=='jobs.stop_plan':
             meta = self.specialists.details(row,self.get)['specialist']
             require(meta and meta.get('plan'),'invalid_plan')
-            self.stop_wave([r['id'] for r in self.rows() if r['specialist']
+            await self.stop_plan([r['id'] for r in self.rows() if r['specialist']
                             and r['specialist']['chain']==meta['chain']])
         elif op=='jobs.ack':
             with self.db:
@@ -360,17 +388,9 @@ class Jobs:
         elif op in ('jobs.cancel','jobs.reject'):
             require(status not in TERMINAL and (op=='jobs.cancel' or status=='review'),'stale_review')
             if row['id'] in self.wave:
-                self.stop_wave([row['id']])
+                await self.stop_plan([row['id']])
             elif status=='running':
-                require(row['id']==self.current,'stale_review')
-                if self.runner.state:
-                    # R19 settles an outstanding inference but blocks subsequent steps.
-                    self.runner.stop()
-                else:
-                    self.worker.cancel()
-                    await asyncio.gather(self.worker,return_exceptions=True)
-                    if self.get(row['id'])['status']=='running':
-                        self.finish(row,'cancelled')
+                await self.stop_runner(row)
             else:
                 self.finish(row,'cancelled')
         elif op in ('jobs.approve','jobs.share'):

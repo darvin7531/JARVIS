@@ -8,11 +8,104 @@ import sys
 import time
 
 
+
+def plan_reply(body):
+    messages = body['messages']
+    prompt = messages[0]['content'].split('Task: ')[-1]
+    mode = prompt.split(':')[0]
+    context = json.loads(prompt.split('\n')[1])
+    assert 'private-field' not in str(body)
+    goal = context['goal']
+    if mode=='PLAN':
+        assert 'tools' not in body and 'project' not in context
+        answer = json.dumps(dict(nodes=[dict(role='Inspect',task='Inspect files',after=[]),
+                                        dict(role='Report',task='Summarize',after=[1])]))
+    elif mode=='WORK' and context['role']=='Inspect':
+        tools = [t['function']['name'] for t in body['tools']]
+        if goal=='workspace':
+            assert tools==['file_create','file_read','git_status','terminal_run']
+            calls = [('file_create',dict(path='review.txt',text='ready')),
+                     ('file_read',dict(path='review.txt')), ('git_status',{}),
+                     ('terminal_run',dict(runtime='python',source='print(42)'))]
+        else:
+            calls = [('terminal_run',dict(runtime='python',source='raise SystemExit(7)'))]
+        results = [m['content'] for m in messages if m['role']=='tool']
+        if len(results)<len(calls):
+            name,args = calls[len(results)]
+            item = dict(index=0,id='inspect',type='function',function=dict(name=name,arguments=json.dumps(args)))
+            return {'tool_calls':[item]}, 'tool_calls'
+        assert results[:2]==['created','ready'] and 'review.txt' in results[2] and results[3]=='42'
+        answer = 'Ready [1] [2] [3] [4]'
+    else:
+        assert 'tools' not in body
+        if mode=='CHECK' and context['role']=='Inspect':
+            assert [x['name'] for x in context['evidence']]==['file_create','file_read','git_status','terminal_run']
+            assert context['evidence'][-1]['text']=='42' and 'print(42)' not in str(body)
+        answer = '{"accept":true,"feedback":""}' if mode=='CHECK' else 'Finished'
+    return {'content':answer}, 'stop'
+
+
+def project_plan(ok, post, task, policy):
+    def save(role):
+        return ref(ok('jobs.profile.save',role=role,host='',steps=4,tier='t2',instructions='Run checks',
+                      capacity=1,max_output=256))
+    def ref(row):
+        return dict(id=row['id'],revision=row['revision'])
+    def wait(job,status):
+        end = time.monotonic()+14
+        while time.monotonic()<end:
+            row = ok('jobs.open',id=job['id'])
+            if row['status']==status:
+                return row
+            assert row['status'] in ('queued','running'),(status,row['status'],row.get('error'))
+            time.sleep(.08)
+        raise AssertionError(status)
+    worker, reporter = save('Inspect'),save('Report')
+    def proposal(goal):
+        names = ['file_create','file_read','git_status','terminal_run'] if goal=='workspace' else ['terminal_run']
+        tools = [dict(project=policy['revision'],tool=name) for name in names]
+        grants = [dict(index=1,arguments=dict(path='review.txt')),dict(index=2,arguments={})] if goal=='workspace' else []
+        data = {k:task[k] for k in ('tier','class','destination','max_output')}
+        return dict(data,goal=goal,profiles=[dict(worker,selected=tools,grants=grants),reporter])
+    def preview(goal):
+        ticket = ok('jobs.plan',**proposal(goal))['ticket']
+        return {'ticket':ticket,'background':True,'class':'public'}
+    invalid = proposal('workspace')
+    invalid['profiles'][0]['grants']=[dict(index=0,arguments=dict(path='review.txt',text='ready'))]
+    assert post('jobs.plan',**invalid).json()['error']=='invalid_grant'
+    stale = preview('workspace')
+    policy = ok('ext.policy',revision=policy['revision'],allow=policy['allow'],repo='',node='')
+    assert post('jobs.launch',**stale).json()['error']=='stale_review'
+    start = ok('ctl.summary')['usage']['tool']['used']
+    first,_,last = ok('jobs.launch',**preview('workspace'))
+    for name,excerpt in [('file_create','created'),('terminal_run','42')]:
+        review = wait(first,'review')
+        assert review['events'][-1]['name']==name
+        ok('jobs.approve',**ref(review))
+        share = wait(first,'share')
+        if name=='terminal_run':
+            assert json.loads(share['events'][-1]['result'])['exit']==0
+        ok('jobs.share',**ref(share),**{'class':'public','text':excerpt})
+    wait(last,'done')
+    assert [event['auto'] for event in wait(first,'done')['events']]==[False,True,True,False]
+    first,_,last = ok('jobs.launch',**preview('nonzero'))
+    ok('jobs.approve',**ref(wait(first,'review')))
+    failed = wait(first,'failed')
+    assert failed['error']=='terminal_failed' and json.loads(failed['events'][-1]['result'])['exit']==7
+    wait(last,'blocked')
+    assert ok('ctl.summary')['usage']['tool']['used']==start+5
+    print('R26: project worker created and read file, checked Git, verified interpreter exit and blocked bad run')
+    return policy
+
+
 def peer():
     class Model(http.server.BaseHTTPRequestHandler):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             messages = body['messages']
+            if messages[0]['content'].split('Task: ')[-1].startswith(('PLAN:', 'WORK:', 'CHECK:', 'JOIN:')):
+                delta, reason = plan_reply(body)
+                return self.respond(delta,reason)
             name, = [tool['function']['name'] for tool in body['tools']]
             assert name in ('file_read','file_search','terminal_run')
             search = name == 'file_search'
@@ -28,6 +121,9 @@ def peer():
                 assert messages[-1]['role']=='tool'
                 assert messages[-1]['content']==('Совпадений нет.' if search else 'Atlas')
                 delta, reason = {'content':'Нет совпадений [1]' if search else 'Проект Atlas [1]'}, 'stop'
+            self.respond(delta,reason)
+
+        def respond(self,delta,reason):
             self.send_response(200)
             self.send_header('Content-Type','text/event-stream')
             self.end_headers()
@@ -70,7 +166,7 @@ def browser():
                       dict(allow=['file_read'],path='/data'),dict(revision='other')]:
             settings=dict(revision=initial['revision'],allow=[],repo='',node='')
             assert post('ext.policy',**(settings|extra)).status>=400
-        ok('ctl.budget',kind='tool',expected=0,limit=8,offline=True)
+        ok('ctl.budget',kind='tool',expected=0,limit=12,offline=True)
         page.click('[data-page=project]')
         for tool in ['file_read','file_create','file_search','git_status','terminal_run']:
             page.check('#allow-'+tool)
@@ -134,6 +230,8 @@ def browser():
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r21-terminal.png',full_page=True)
         assert not errors,errors
+        policy = project_plan(ok,post,task,policy)
+        item = dict(item,project=policy['revision'])
         # Kill only the disposable gateway after the isolated interpreter actually starts.
         queued,=ok('jobs.add',task=dict(task,selected=[dict(item,tool='terminal_run')],grants=[]),
                    background=True,after=[],count=1,interval=0,at=0)
@@ -162,7 +260,7 @@ def browser():
         recovered=ok('jobs.open',id=queued['id'])
         assert recovered['status']=='failed' and recovered['error']=='uncertain_result'
         assert post('jobs.approve',id=queued['id'],revision=saved['revision']).status>=400
-        assert ok('ctl.summary')['usage']['tool']['used']==6
+        assert ok('ctl.summary')['usage']['tool']['used']==11
         print('R22: gateway killed while real interpreter ran; no second dispatch or charge')
         browser.close()
 

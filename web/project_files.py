@@ -109,7 +109,9 @@ def snapshot(root, files, tool, message):
         git('bundle', 'create', str(export), 'refs/heads/main')
         require(export.stat().st_size <= HISTORY)
         result = git('log', '-1', '--oneline').rstrip()
-        save(bundle, export.read_bytes())
+        content = export.read_bytes()
+        save(bundle, content)
+        require(bundle.read_bytes()==content)
         return result
 
 
@@ -153,6 +155,7 @@ def dispatch(root, tool, args):
     require(len(data) <= FILE and size + len(data) <= TREE)
     path.parent.mkdir(parents=True, exist_ok=True)
     save(path, data, create=tool == 'file_create')
+    require(path.read_bytes()==data)
     return name
 
 

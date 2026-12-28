@@ -38,7 +38,7 @@ async def exercise(state):
     url = 'http://127.0.0.1:11434/v1'
     await core('save_provider', dict(kind='local', base_url=url, max_output=256, limit=100000,
         models=dict.fromkeys(('t1','t2','t3'), name), allow_public=True))
-    await core('ctl.budget', dict(kind='tool', expected=0, limit=2, offline=True))
+    await core('ctl.budget', dict(kind='tool', expected=0, limit=3, offline=True))
     await core('ctl.register', dict(host='lab'))
     await core('ctl.note.add', dict(host='lab', text='Atlas launch code is 74623.', public=True))
     agent = Agent(Extensions(state, 'http://127.0.0.1:8787'))
@@ -163,6 +163,34 @@ async def exercise(state):
         assert usage['inference']['used']==charged['inference']['used']+lesson['tokens']+follow['tokens']
         assert usage['tool']['used']==charged['tool']['used']
         print('R25: local retrospective and follow-up plan with a reviewed Core skill OK')
+        roles = []
+        for role, host, instruction in [('Archive','lab',task['goal']),
+                                        ('Location','','The launch site is Bremen. Report only the site name.')]:
+            profile = await queue.handle('jobs.profile.save',dict(role=role,instructions=instruction,
+                tier='t2',max_output=256,capacity=1,steps=1,host=host),core)
+            ref = dict(id=profile['id'],revision=profile['revision'])
+            if host:
+                ref.update(selected=task['selected'],grants=task['grants'])
+            roles.append(ref)
+        goal = ('Report the Atlas launch code and site. Archive must look up the launch code in memory '
+                'with query "Atlas" and cite [1]. Location knows the site. Independent tasks. Combine both.')
+        plan = await queue.handle('jobs.plan',{'goal':goal,'profiles':roles,'class':'public',
+            'destination':dest,'tier':'t2','max_output':256},core)
+        rows = await queue.handle('jobs.launch',{'ticket':plan['ticket'],'class':'public','background':True},core)
+        while any(queue.get(r['id'])['status'] in ('queued','running') for r in rows):
+            if any(queue.get(r['id'])['status'] in ('review','share') for r in rows):
+                break
+            await asyncio.sleep(.1)
+        reports = [await queue.handle('jobs.open',dict(id=row['id']),core) for row in rows]
+        assert all(r['status']=='done' for r in reports),[(r['status'],r['error']) for r in reports]
+        archive = next(r for r in reports if r['role']=='Archive')
+        event, = archive['events']
+        assert event['auto'] and '74623' in event['shared'] and '[1]' in archive['answer']
+        assert '74623' in reports[-1]['answer'] and 'bremen' in reports[-1]['answer'].lower()
+        paid = (await core('ctl.summary', {}))['usage']
+        assert paid['tool']['used']==usage['tool']['used']+1
+        assert paid['inference']['used']==usage['inference']['used']+plan['tokens']+sum(r['tokens'] for r in reports)
+        print('R26: native scoped memory, evidence review and synthesis:',reports[-1]['answer'])
     finally:
         await queue.close(None)
         await saved.close(None)

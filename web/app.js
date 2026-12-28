@@ -66,6 +66,7 @@ let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
 const messages={
   invalid_project:'Проверьте параметры действия, репозиторий и идентификатор узла.',
+  terminal_failed:'Команда не завершилась успешно. Проверьте код выхода и вывод в ходе работы.',
   project_failed:'Проверьте путь, параметры и состояние проекта. Перед повтором проверьте результат.',
   invalid_profile:'Проверьте роль, инструкцию и лимиты специалиста. Размер ответа не должен превышать лимит модели.',
   profile_busy:'Профиль занят. Сначала завершите или остановите его задания.',
