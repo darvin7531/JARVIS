@@ -1272,7 +1272,9 @@ fn restored_empty_ledger_issues_positive_reservations() {
     source.backup(&snapshot).unwrap();
     drop(source);
     let mut restored = SqliteStore::open(&snapshot).unwrap();
-    assert!(restored.reconcile_inference(-1, 0, 7, "wrong path").is_err());
+    assert!(restored
+        .reconcile_inference(-1, 0, 7, "wrong path")
+        .is_err());
     assert!(restored.settle_tokens(-1, 0).is_err());
     assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
     restored

@@ -365,7 +365,14 @@ fn parked_claim_isolated_from_unsettled_inference() {
     use jarvis::tool_policy::Broker;
     use std::sync::atomic::AtomicBool;
 
-    for case in ["different", "same", "legacy", "backup", "overbudget", "settled"] {
+    for case in [
+        "different",
+        "same",
+        "legacy",
+        "backup",
+        "overbudget",
+        "settled",
+    ] {
         let dir =
             std::env::temp_dir().join(format!("jarvis-park-cross-{}-{case}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -124,7 +124,7 @@ WITH peaks AS (
            c.run, c.role, c.started_ms, c.latency_ms, c.ok, c.input, c.output, c.usd, p.peak
     FROM inference_budget b LEFT JOIN observations.calls c ON c.reservation=b.id
     LEFT JOIN peaks p ON p.reservation=b.id
-    LEFT JOIN observations.runs r ON r.id=c.run WHERE b.id>0
+    LEFT JOIN observations.runs r ON r.id=c.run WHERE b.id>=0
 ), attempts AS (
     SELECT *, lag(tier) OVER (PARTITION BY task_id,revision ORDER BY id) AS prior FROM ledger
 ), cohort AS (
