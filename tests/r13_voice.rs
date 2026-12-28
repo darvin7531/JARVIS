@@ -141,6 +141,65 @@ fn mixed_phrases_stream_before_the_end_of_the_local_core_reply() {
 }
 
 #[test]
+fn selected_stt_receives_pcm_and_voice_options_without_the_default_listener() {
+    let lab = Lab::new("stt", 1, true);
+    fs::remove_file(lab.0.join("bin/jarvis-listen")).unwrap();
+    save(
+        &lab.0.join("voice.json"),
+        r#"{"style":"F2","threads":2,"microphone":false,"stt":"local-2","vad":[55,256,512]}"#,
+        0o600,
+    );
+    save(
+        &lab.0.join("bin/jarvis-listen-local-2"),
+        r#"#!/usr/bin/python3
+import os,sys
+from pathlib import Path
+assert 'PRIVATE_SENTINEL' not in os.environ
+assert Path(sys.argv[1]) == Path(sys.argv[0]).parents[1] / 'models'
+assert sys.argv[2:] == ['2','55','256','512']
+assert sys.stdin.buffer.read() == bytes([51,0])*512
+print('PRIVATE_SENTINEL',file=sys.stderr)
+print('{"text":"ping","samples":512,"stt_ms":17}')
+"#,
+        0o700,
+    );
+    save(
+        &lab.0.join("bin/jarvis-speak"),
+        r#"#!/usr/bin/python3
+import sys,json
+assert json.loads(sys.stdin.readline())['text']=='pong'
+sys.stdout.buffer.write(bytes([2,0,0,0,7,0]))
+"#,
+        0o700,
+    );
+    let mut child = lab.command("pipe").env("PRIVATE_SENTINEL", "1").spawn().unwrap();
+    child.stdin.take().unwrap().write_all(&[51, 0].repeat(512)).unwrap();
+    let output = child.wait_with_output().unwrap();
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{log}");
+    assert_eq!(output.stdout, [7, 0]);
+    assert!(log.contains(r#""stt_ms":17"#));
+    assert!(!log.contains("PRIVATE_SENTINEL"));
+}
+
+#[test]
+fn unavailable_or_unsafe_stt_never_falls_back_to_the_default() {
+    let lab = Lab::new("unsafe-stt", 1, true);
+    let bin = lab.0.join("bin");
+    save(&bin.join("jarvis-listen"), "#!/bin/sh\nexit 1\n", 0o700);
+    std::os::unix::fs::symlink("jarvis-listen", bin.join("jarvis-listen-link")).unwrap();
+    save(&bin.join("jarvis-listen-unsafe"), "#!/bin/sh\nexit 1\n", 0o722);
+    for id in ["missing", "link", "unsafe", "", "../speak", "a;echo", "/bin/sh"] {
+        let config = json!({"threads":2,"microphone":false,"style":"F2","stt":id});
+        save(&lab.0.join("voice.json"), &config.to_string(), 0o600);
+        let result = lab.command("pipe").output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8(result.stderr).unwrap().contains("voice_denied"));
+        assert!(!lab.0.join("voice.sock").exists());
+    }
+}
+
+#[test]
 fn microphone_requires_consent_and_the_provider_must_be_local() {
     for op in ["hold", "pipe"] {
         let lab = Lab::new(op, 1, op == "hold");
