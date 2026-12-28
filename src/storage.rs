@@ -3,6 +3,8 @@ pub mod context;
 mod foreground;
 pub use foreground::VoiceLease;
 
+pub const SCHEMA_VERSION: i64 = 35;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fmt, path::Path};
 
@@ -943,7 +945,40 @@ impl SqliteStore {
         result
     }
 
+    fn check_database(db: &Connection, version: i64) -> Result<(), StorageError> {
+        validate_schema(db, version)?;
+        let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let foreign_key_error = db
+            .prepare("PRAGMA foreign_key_check")?
+            .query([])?
+            .next()?
+            .is_some();
+        if integrity != "ok" || foreign_key_error {
+            return Err(StorageError::OperationFailed);
+        }
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self, StorageError> {
+        let db = Self::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Self::initialize(db, false)
+    }
+
+    /// Validate the committed snapshot without taking a writer slot or upgrading it.
+    pub fn inspect(path: &Path) -> Result<Self, StorageError> {
+        let mut db = Self::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(1))?;
+        let tx = db.transaction()?;
+        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedSchema);
+        }
+        Self::check_database(&tx, version)?;
+        tx.commit()?;
+        Ok(Self { db })
+    }
+
+    fn connect(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection, StorageError> {
         use std::os::unix::fs::PermissionsExt;
         let metadata =
             std::fs::symlink_metadata(path).map_err(|_| StorageError::OperationFailed)?;
@@ -955,11 +990,10 @@ impl SqliteStore {
         if !db_metadata.is_file() {
             return Err(StorageError::OperationFailed);
         }
-        let db = Connection::open_with_flags(
+        Ok(Connection::open_with_flags(
             path.join("jarvis.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-        )?;
-        Self::initialize(db, false)
+            flags,
+        )?)
     }
 
     fn initialize(mut db: Connection, creating: bool) -> Result<Self, StorageError> {
@@ -967,20 +1001,11 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=35).contains(&version) {
+        if !(0..=SCHEMA_VERSION).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
-            validate_schema(&tx, version)?;
-            let integrity: String = tx.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-            let foreign_key_error = tx
-                .prepare("PRAGMA foreign_key_check")?
-                .query([])?
-                .next()?
-                .is_some();
-            if integrity != "ok" || foreign_key_error {
-                return Err(StorageError::OperationFailed);
-            }
+            Self::check_database(&tx, version)?;
         }
         if version == 0 {
             if !creating {
@@ -1641,6 +1666,14 @@ impl SqliteStore {
         tx.execute("INSERT INTO budget_audit (kind, old_limit, new_limit, accounted, occurred_at) VALUES ('tool_provision', 0, ?1, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))", [limit])?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn restore_pending(&self) -> Result<bool, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1)",
+            [],
+            |row| row.get(0),
+        )?)
     }
 
     pub fn pending_inference(&self) -> Result<Vec<serde_json::Value>, StorageError> {

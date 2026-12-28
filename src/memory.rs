@@ -86,6 +86,44 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
     Ok(db)
 }
 
+/// Offline diagnosis must not run schema migrations, install triggers or create a recovery file.
+pub(crate) fn inspect(root: &Path) -> Result<()> {
+    let read = |name: &str| -> Result<Connection> {
+        let path = root.join(name);
+        crate::world::owner_file(&path).map_err(|_| DENIED)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+        if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
+            return Err(DENIED);
+        }
+        Ok(db)
+    };
+    let db = read("memory.sqlite3")?;
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != records::VERSION {
+        return Err(DENIED);
+    }
+    db.prepare("SELECT entries.revision, entries.kind, hosts.alias, bundles.digest, persona.profile FROM entries, hosts, bundles, persona LIMIT 0")?;
+    let enabled: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='recovery_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if enabled {
+        let rescue = read("memory.recovery")?;
+        let token: String = db.query_row("SELECT token FROM recovery_id", [], |r| r.get(0))?;
+        if rescue.query_row("SELECT token FROM anchor", [], |r| r.get::<_, String>(0))? != token {
+            return Err(DENIED);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare(root: &Path, init: bool) -> Result<()> {
+    open(root, init)?;
+    Ok(())
+}
+
 fn schema(db: &mut Connection, init: bool) -> Result<()> {
     if init {
         db.execute_batch(
@@ -439,8 +477,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         } else {
             jarvis::storage::SqliteStore::open(root).map_err(|_| DENIED)?;
         }
-        open(root, true)?;
-        return Ok(());
+        return prepare(root, true);
     }
     if let ("stage", [host, proposal, owner]) = (action, args) {
         let proposal = formula::delegated::read(Path::new(proposal))?;

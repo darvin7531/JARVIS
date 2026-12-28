@@ -193,12 +193,7 @@ pub(crate) fn tick(root: &Path, store: &mut SqliteStore) -> Result<&'static str>
     if blocked(store)? {
         return Ok("foreground");
     }
-    if store
-        .pending_inference()
-        .map_err(|_| STORAGE)?
-        .iter()
-        .any(|r| r["id"] == -1)
-    {
+    if store.restore_pending().map_err(|_| STORAGE)? {
         return Ok("restore_pending");
     }
     // Acquiring the file lock proves that any previous owner has exited its tick.
@@ -247,7 +242,15 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
         return Err(Error::InvalidArguments);
     };
     let root = Path::new(root);
-    let mut store = SqliteStore::open(root).map_err(|_| STORAGE)?;
+    let mut store = if action == "inbox" {
+        match SqliteStore::inspect(root) {
+            Err(jarvis::storage::StorageError::UnsupportedSchema) => SqliteStore::open(root),
+            result => result,
+        }
+    } else {
+        SqliteStore::open(root)
+    }
+    .map_err(|_| STORAGE)?;
     let reply = match (action.to_str(), tail) {
         (Some("tick"), []) => json!({"status":tick(root, &mut store)?}),
         (Some("inbox"), []) => ledger::Ledger::open(root)?.inbox()?,

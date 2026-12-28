@@ -31,7 +31,8 @@ impl Ledger {
         }
         let lock = private_file(&root.join("proactive.lock"))?;
         let path = root.join("proactive.sqlite3");
-        if lock.metadata().map_err(|_| STORAGE)?.len() != 0 {
+        let initialized = lock.metadata().map_err(|_| STORAGE)?.len() != 0;
+        if initialized {
             // Fail closed on loss of the dedup ledger, even if an old policy remains.
             if crate::world::owner_file(&path)?
                 .metadata()
@@ -51,8 +52,15 @@ impl Ledger {
         .map_err(|_| STORAGE)?;
         db.busy_timeout(std::time::Duration::from_millis(100))
             .map_err(|_| STORAGE)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;")
+            .map_err(|_| STORAGE)?;
+        // A published marker means initialization committed. Inbox readers must not
+        // compete with the scheduler for a write reservation on every open.
+        if initialized {
+            return Ok(Self { db, lock });
+        }
         db.execute_batch(
-            "PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;
+            "BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS control (
                 id INTEGER PRIMARY KEY CHECK(id=1), paused INTEGER NOT NULL, cursor TEXT);
              INSERT OR IGNORE INTO control VALUES(1,0,NULL);
@@ -62,7 +70,7 @@ impl Ledger {
                 id INTEGER PRIMARY KEY, rule TEXT NOT NULL, occurrence TEXT NOT NULL,
                 created_ms INTEGER NOT NULL, outcome TEXT, report TEXT,
                 suggest INTEGER NOT NULL, acknowledged INTEGER NOT NULL DEFAULT 0,
-                UNIQUE(rule,occurrence));",
+                UNIQUE(rule,occurrence)); COMMIT;",
         )
         .map_err(|_| STORAGE)?;
         if lock.metadata().map_err(|_| STORAGE)?.len() == 0 {
