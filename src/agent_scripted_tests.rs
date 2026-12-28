@@ -50,7 +50,7 @@ fn configured_worker_uses_owner_snapshot_and_preserves_approval_binding() {
 #[test]
 fn invalid_worker_entries_do_not_starve_valid_claims() {
     use std::sync::mpsc;
-    for case in ["expired_queued", "malformed_queued", "expired_closed", "malformed_closed"] {
+    for case in ["expired_queued", "malformed_queued", "expired_closed", "malformed_closed", "expired_foreground"] {
         let root = std::env::temp_dir().join(format!("r07-scan-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store.initialize_tool_budget(4).unwrap();
@@ -67,6 +67,9 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
             let script = json!([{"kind":"tool","request":request},{"kind":"claim","value":"original"}]);
             std::fs::write(root.join(format!("{task}-owner.json")), owner.to_string()).unwrap();
             std::fs::write(root.join(format!("{task}-script.json")), script.to_string()).unwrap();
+        }
+        if case == "expired_foreground" {
+            store.set_task_policy("first", None, true, 3).unwrap();
         }
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
@@ -87,7 +90,12 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
             std::fs::write(&first, "{").unwrap();
         }
         let bad_entry = json!({"owner":root.join("first-owner.json"),"config":root.join("unused-config.json")});
-        std::fs::write(&worker, json!({"store":root,"owners":[bad_entry,entry("second")]}).to_string()).unwrap();
+        let owners = if case == "expired_foreground" {
+            vec![entry("second"), bad_entry]
+        } else {
+            vec![bad_entry, entry("second")]
+        };
+        std::fs::write(&worker, json!({"store":root,"owners":owners}).to_string()).unwrap();
         let (claimed, claimed_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {
