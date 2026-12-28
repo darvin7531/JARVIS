@@ -24,6 +24,8 @@ def reply(data):
         assert 'private-note' not in prompt
         nodes = [dict(role=r,task='draft '+r,after=[]) for r in body['roles']]
         nodes[2]['after']=[1]
+        if goal=='zero':
+            nodes[1]['after']=[0]
         if goal=='cycle':
             nodes[0]['after']=[2]
         if goal=='inject':
@@ -74,7 +76,7 @@ def exercise(ok, request, wait, ref, restart, config):
     for bad in [dict(profiles=[]),dict(profiles=[ref(profiles[0])]*2),dict(destination={}),{'class':'private'}]:
         request('jobs.plan',base|bad,True)
     assert len(log)==1
-    for goal in ('cycle','unknown','inject','repeat'):
+    for goal in ('zero','cycle','unknown','inject','repeat'):
         assert request('jobs.plan',dict(base,goal=goal),True)=='invalid_plan'
     preview = draft('release')
     restart()

@@ -14,7 +14,7 @@ from team import JOIN, text, turn
 PLAN = ('PLAN: Split the goal into 2 to 6 concrete tasks. Select distinct roles from roles, '
         'using their names exactly. Return ONLY JSON: {"nodes":[{"role":"name","task":"...","after":[]},'
         '{"role":"other name","task":"...","after":[1]}]}. Number steps from 1. '
-        'Use [] for independent tasks. Only list earlier steps whose answers this task needs. '
+        'Use [] for independent tasks. Never use 0 in after. Only list earlier steps whose answers this task needs. '
         'Use the language of the goal. No extra fields, tools or commentary.')
 PROMPTS = {
     'work': 'WORK: Complete only your part of the goal in its language. Follow your role instructions.',

@@ -172,8 +172,9 @@ async def exercise(state):
             if host:
                 ref.update(selected=task['selected'],grants=task['grants'])
             roles.append(ref)
-        goal = ('Report the Atlas launch code and site. Archive must look up the launch code in memory '
-                'with query "Atlas" and cite [1]. Location knows the site. Independent tasks. Combine both.')
+        goal = ('Determine the launch code and site for Atlas. Archive can retrieve the code, '
+                'Location knows the site. Each should report its own fact independently. '
+                'Combine the code and site in the final answer.')
         plan = await queue.handle('jobs.plan',{'goal':goal,'profiles':roles,'class':'public',
             'destination':dest,'tier':'t2','max_output':256},core)
         rows = await queue.handle('jobs.launch',{'ticket':plan['ticket'],'class':'public','background':True},core)
