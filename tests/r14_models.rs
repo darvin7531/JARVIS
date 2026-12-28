@@ -54,7 +54,12 @@ impl Lab {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.as_mut().unwrap().write_all(input.as_bytes()).unwrap();
+        child
+            .stdin
+            .as_mut()
+            .unwrap()
+            .write_all(input.as_bytes())
+            .unwrap();
         child
     }
 
@@ -65,9 +70,15 @@ impl Lab {
     }
 
     fn no_dispatch(&self) {
-        assert_eq!(self.peer.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        assert_eq!(
+            self.peer.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
         assert!(!self.root.join("model.sqlite3").exists());
-        let usage = SqliteStore::open(&self.root).unwrap().center_usage().unwrap();
+        let usage = SqliteStore::open(&self.root)
+            .unwrap()
+            .center_usage()
+            .unwrap();
         assert_eq!(usage["inference"]["used"], 0);
     }
 }
@@ -76,7 +87,8 @@ impl Lab {
 fn narrowing_survives_reopen_and_manual_model_selection() {
     let lab = Lab::new("restrict");
     let original = fs::File::open(lab.file()).unwrap();
-    let text = lab.run("m\n1\nr\nconversation\nsave\nm\n1\np\npublic\nsave\nm\n1\nt\nt3\nsave\nm\n\nq\n");
+    let text =
+        lab.run("m\n1\nr\nconversation\nsave\nm\n1\np\npublic\nsave\nm\n1\nt\nt3\nsave\nm\n\nq\n");
     for label in ["ollama", "T1", "T3", "conversation", "internal"] {
         assert!(text.contains(label), "{text}");
     }
@@ -100,7 +112,10 @@ fn narrowing_survives_reopen_and_manual_model_selection() {
             .output()
             .unwrap();
         assert!(!out.status.success());
-        assert_eq!(serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"], error);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stderr).unwrap()["error"],
+            error
+        );
     }
     for input in ["r\nconversation executor", "p\npublic sensitive", "t\nt0"] {
         let text = lab.run(&format!("m\n1\n{input}\nsave\nq\n"));
@@ -125,7 +140,10 @@ fn stale_confirmation_cannot_overwrite_a_newer_policy() {
     let rest = std::io::read_to_string(reader).unwrap();
     assert!(child.wait().unwrap().success());
     assert!(rest.contains("center_stale"), "{rest}");
-    assert_eq!(fs::read_to_string(lab.file()).unwrap(), lab.config.to_string());
+    assert_eq!(
+        fs::read_to_string(lab.file()).unwrap(),
+        lab.config.to_string()
+    );
 }
 
 #[test]
@@ -138,7 +156,10 @@ fn only_private_local_profiles_are_listed_and_bench_needs_confirmation() {
         "template":"v1","quantization":"q4","mode":"structured_json"});
     lab.save();
     let text = lab.run("m\n1\nsmoke\n\nm\n1\nb\nm\n1\nu\nq\n");
-    assert!(text.contains("chat_completions") && text.contains("run"), "{text}");
+    assert!(
+        text.contains("chat_completions") && text.contains("run"),
+        "{text}"
+    );
     assert!(!text.contains("hidden-revision"));
     // Removing a measured tier/role gate would silently admit an unmeasured fallback.
     let mut fallback = lab.config["models"][0].clone();

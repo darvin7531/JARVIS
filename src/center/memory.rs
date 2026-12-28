@@ -21,7 +21,10 @@ fn page(root: &Path) -> Result<()> {
     println!("\nПамять владельца · ↵ назад на любом шаге");
     let name = field("Хост или псевдоним · +имя для регистрации нового хоста:")?;
     let host = owner_host(root, &name).map_err(|e| e.code())?;
-    println!("{} · Заметки и инструкции не дают прав доступа.", safe(&host));
+    println!(
+        "{} · Заметки и инструкции не дают прав доступа.",
+        safe(&host)
+    );
     println!("[l] записи   [/] поиск   [+] добавить   [e] исправить   [d] удалить");
     let op = field("[p] профиль   [s] навыки, плагины и песочница ›")?;
     let notes = |args: &[&str]| owner_notes(root, &host, args).map_err(|e| e.code());
@@ -38,7 +41,11 @@ fn page(root: &Path) -> Result<()> {
                     println!("Нет записей");
                 }
                 for row in page {
-                    let stale = if row["stale"] == true { " · устарела" } else { "" };
+                    let stale = if row["stale"] == true {
+                        " · устарела"
+                    } else {
+                        ""
+                    };
                     println!(
                         "#{} · ревизия {} · {} · {}{stale}\n  {}",
                         row["id"],
@@ -62,14 +69,19 @@ fn page(root: &Path) -> Result<()> {
                 (field("ID записи:")?, field("Ревизия из списка:")?)
             };
             if op == "d" {
-                println!("Удалить #{} и зависимые версии навыков?", safe(&id));
+                println!(
+                    "Удалить #{} (ревизия {}) и зависимые версии навыков?",
+                    safe(&id),
+                    safe(&rev)
+                );
                 if ask("Для удаления введите delete:")? == "delete" {
                     notes(&["forget", &id, &rev])?;
                     println!("Запись удалена");
                 }
             } else {
                 let text = field("Текст без секретов, до 2048 байт:")?;
-                if ask("Подтвердите публичный класс данных: введите public")? == "public" {
+                if ask("Подтвердите публичный класс данных: введите public")? == "public"
+                {
                     let saved = if op == "+" {
                         notes(&["add", &text])?
                     } else {
@@ -129,6 +141,14 @@ fn owner_json(root: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
+fn digest(prompt: &str) -> Result<String> {
+    let pin = field(prompt)?;
+    if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(INVALID);
+    }
+    Ok(pin)
+}
+
 fn skills(root: &Path, host: &str) -> Result<()> {
     let status = if formula::sandbox_available() {
         "доступна"
@@ -140,21 +160,29 @@ fn skills(root: &Path, host: &str) -> Result<()> {
     show(&["memory", "list", dir, host])?;
     println!("[draft] импорт JSON   [show] содержимое   [manifest] проверки и права");
     println!("[test] тест навыка   [check] тест формулы   [approve] одобрить");
+    println!("[run] вычислить по активной формуле с манифестом");
     println!("[grant / ungrant] выдать / отозвать run-public   [activate] включить или откатить");
     println!("[disable] выключить   [revoke] отозвать навсегда   [remove] удалить плагин");
     let op = field("Действие ›")?;
     match op.as_str() {
         "draft" => return show(&["memory", "draft", dir, host, path(&owner_json(root)?)?]),
         "show" | "manifest" | "test" | "check" | "approve" | "grant" | "ungrant" | "activate"
-        | "disable" | "revoke" | "remove" => (),
+        | "disable" | "revoke" | "remove" | "run" => (),
         _ => return Err(INVALID),
     }
-    let pin = field("Полный digest версии:")?;
+    let pin = digest("Полный digest версии:")?;
     match op.as_str() {
         "show" | "manifest" | "test" => show(&["memory", &op, dir, host, &pin]),
         "check" => {
             let checks = owner_json(root)?;
             show(&["memory", "test", dir, host, &pin, path(&checks)?])
+        }
+        "run" => {
+            // The same CLI verb also accepts read contracts. Pin a manifest formula first.
+            show(&["memory", "manifest", dir, host, &pin])?;
+            let input = field("Публичное целое число для расчёта:")?;
+            input.parse::<i64>().map_err(|_| INVALID)?;
+            show(&["memory", "run", dir, host, &pin, &input])
         }
         _ => {
             if matches!(op.as_str(), "approve" | "activate") {
@@ -162,7 +190,7 @@ fn skills(root: &Path, host: &str) -> Result<()> {
             }
             let proof = if op == "grant" {
                 show(&["memory", "manifest", dir, host, &pin])?;
-                field("Введите checks_sha256 проверенных примеров:")?
+                digest("Введите checks_sha256 проверенных примеров:")?
             } else {
                 String::new()
             };

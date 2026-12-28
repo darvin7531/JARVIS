@@ -207,7 +207,10 @@ fn history_is_bounded_and_only_projects_known_verification_metadata() {
     assert_eq!(last["status"], "verification_failed");
     assert_eq!(last["verification"]["verdict"], "REWORK");
     assert_eq!(last["verification"]["checks"][0]["verdict"], "PASS");
-    assert_eq!(last["verification"]["evidence"]["source"], "broker_readback");
+    assert_eq!(
+        last["verification"]["evidence"]["source"],
+        "broker_readback"
+    );
     assert!(last["verification"]["evidence"]["sha256"].is_null());
     assert_eq!(detail["events"][1]["type"], "other");
     assert!(!detail.to_string().contains("PRIVATE"));

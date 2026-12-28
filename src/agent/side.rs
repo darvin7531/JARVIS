@@ -132,7 +132,13 @@ pub(crate) fn question(
     if !profiled(&config) || !config.budget_is_in(&plan.store) {
         return Err("invalid_config");
     }
-    ask(owner, &config, question, expiry(owner)?, &Arc::new(AtomicBool::new(false)))
+    ask(
+        owner,
+        &config,
+        question,
+        expiry(owner)?,
+        &Arc::new(AtomicBool::new(false)),
+    )
 }
 
 fn ask(

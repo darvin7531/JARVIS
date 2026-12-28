@@ -75,7 +75,9 @@ fn notes_stay_scoped_and_edits_and_deletion_require_the_reviewed_revision() {
     assert_eq!(first[0]["classification"], "public");
     let found = store.center("alpha\n/\nПрокси");
     assert!(found.contains("Caddy") && !found.contains('\u{202e}'));
-    assert!(!store.center("+beta\nl").contains("Caddy"));
+    let other = store.center("+beta\nl");
+    assert!(other.contains("Нет записей") && !other.contains("Caddy"));
+    assert_eq!(store.memory("export", &["beta", "0"]), json!([]));
     store.center("beta\ne\n1\n1\nчужая правка\npublic");
     assert_eq!(notes(), first);
     store.center("Дом\ne\n1\n1\nTraefik\npublic");
@@ -116,6 +118,9 @@ fn guide_review_is_separate_from_activation_and_revocation_is_final() {
         "guide.json",
         json!({"plugin":"recall", "SKILL.md":"---\nname: lookup\ndescription: Find\n---\nReview notes"}),
     );
+    std::os::unix::fs::symlink("guide.json", store.0.join("link.json")).unwrap();
+    store.center("Дом\ns\ndraft\nlink.json");
+    assert_eq!(store.memory("list", &["alpha"]), json!([]));
     store.center("Дом\ns\ndraft\nguide.json");
     let list = || store.memory("list", &["alpha"]);
     let draft = list();
@@ -164,12 +169,15 @@ fn formula_needs_an_explicit_grant_bound_to_the_owner_checks() {
     plugin("approve", "approve");
     plugin("grant", &format!("{pin}\ngrant"));
     plugin("activate", "activate");
+    assert!(!plugin("run", "8").contains("value: 3"));
     assert_eq!(view()["state"], "approved");
     assert_eq!(view()["granted"], json!([]));
     plugin("grant", &format!("{proof}\ngrant"));
     plugin("activate", "activate");
+    assert!(plugin("run", "8").contains("value: 3"));
     assert_eq!(store.memory("run", &["alpha", pin, "8"])["value"], 3);
     plugin("ungrant", "ungrant");
+    assert!(!plugin("run", "8").contains("value: 3"));
     assert_eq!(view()["state"], "approved");
     assert_eq!(view()["granted"], json!([]));
     plugin("revoke", "revoke");

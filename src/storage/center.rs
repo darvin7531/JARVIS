@@ -193,11 +193,26 @@ fn event(row: &Row<'_>) -> rusqlite::Result<Value> {
             item["step"] = json!(data["step"].as_u64());
         }
         "checkpoint" | "workflow_retry" | "workflow_result" | "workflow_join" => {
-            item["status"] = json!(known(&data["status"], &[
-                "thinking", "mock_decision", "verified", "verification_failed", "denied_or_failed",
-                "verification_uncertain", "verification_incomplete", "rework_requested", "mismatch",
-                "denied", "absent", "oversize", "unverified", "partial", "failed"
-            ]));
+            item["status"] = json!(known(
+                &data["status"],
+                &[
+                    "thinking",
+                    "mock_decision",
+                    "verified",
+                    "verification_failed",
+                    "denied_or_failed",
+                    "verification_uncertain",
+                    "verification_incomplete",
+                    "rework_requested",
+                    "mismatch",
+                    "denied",
+                    "absent",
+                    "oversize",
+                    "unverified",
+                    "partial",
+                    "failed"
+                ]
+            ));
             for key in ["step", "changes", "attempts"] {
                 if let Some(n) = data[key].as_u64() {
                     item[key] = json!(n);
@@ -211,7 +226,13 @@ fn event(row: &Row<'_>) -> rusqlite::Result<Value> {
         | "tool_execution_reconciliation"
         | "task_recovery_closed"
         | "agent_runtime_reconciliation" => {
-            let outcomes = ["succeeded", "failed", "cancelled", "not_executed", "unknown"];
+            let outcomes = [
+                "succeeded",
+                "failed",
+                "cancelled",
+                "not_executed",
+                "unknown",
+            ];
             item["outcome"] = json!(known(&data["outcome"], &outcomes));
         }
         "proposal_closed" => {

@@ -517,9 +517,13 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
             json!({"removed":true})
         }
         ("search", [host, query]) => json!(recall(&tx, &canonical(&tx, host)?, query)?),
-        ("correct", [host, id, revision, file]) => {
-            records::correct(&tx, &canonical(&tx, host)?, id, revision, input(Path::new(file))?)?
-        }
+        ("correct", [host, id, revision, file]) => records::correct(
+            &tx,
+            &canonical(&tx, host)?,
+            id,
+            revision,
+            input(Path::new(file))?,
+        )?,
         ("export", [host, after]) => records::export(&tx, &canonical(&tx, host)?, after)?,
         ("forget", [host, id]) => {
             forget(&tx, &canonical(&tx, host)?, id.parse().map_err(|_| DENIED)?)?;

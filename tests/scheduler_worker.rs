@@ -222,7 +222,11 @@ fn center(root: &std::path::Path, input: &str) -> String {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    ui.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    ui.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let out = ui.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let shown = String::from_utf8(out.stdout).unwrap();
@@ -279,12 +283,22 @@ fn run_worker(case: &str) {
         std::fs::write(root.join("draft"), owner.to_string()).unwrap();
         std::fs::write(root.join("worker.json"), config.to_string()).unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(root.join("worker.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
-        let out = center(&root, "+\nextra\nExtra\n1\ns\nstart\n1\np\n1\nr\n1\nx\ncancel\nq\n");
+        std::fs::set_permissions(
+            root.join("worker.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let out = center(
+            &root,
+            "+\nextra\nExtra\n1\ns\nstart\n1\np\n1\nr\n1\nx\ncancel\nq\n",
+        );
         assert!(out.contains("Пауза") && out.contains("Отменена"), "{out}");
         store.initialize_tool_budget(4).unwrap();
         let out = center(&root, "b\nt\n2\nsave\nb\n\np\nl\nt\nq\n");
-        assert!(out.contains("0 / 2") && out.contains("брокер Core"), "{out}");
+        assert!(
+            out.contains("0 / 2") && out.contains("брокер Core"),
+            "{out}"
+        );
         assert!(root.join("local-only").exists());
         std::fs::remove_dir_all(root).unwrap();
         return;
@@ -367,21 +381,23 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if !ui && !matches!(
-        case,
-        "success"
-            | "guarded_foreground"
-            | "isolation"
-            | "daemon"
-            | "park"
-            | "resume"
-            | "resume_disjoint"
-            | "changed_owner"
-            | "changed_contract"
-            | "changed_revision"
-            | "deny"
-            | "out_of_scope"
-    ) {
+    if !ui
+        && !matches!(
+            case,
+            "success"
+                | "guarded_foreground"
+                | "isolation"
+                | "daemon"
+                | "park"
+                | "resume"
+                | "resume_disjoint"
+                | "changed_owner"
+                | "changed_contract"
+                | "changed_revision"
+                | "deny"
+                | "out_of_scope"
+        )
+    {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -517,9 +533,14 @@ fn run_worker(case: &str) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&worker_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut store = SqliteStore::open(&root).unwrap();
-        store.append_event("task", "\x1b[2Jprivate-sentinel").unwrap();
+        store
+            .append_event("task", "\x1b[2Jprivate-sentinel")
+            .unwrap();
         let shown = center(&root, "1\ns\nstart\nq\n");
-        assert!(shown.contains(objective) && shown.contains("mock/item"), "{shown}");
+        assert!(
+            shown.contains(objective) && shown.contains("mock/item"),
+            "{shown}"
+        );
         assert!(!shown.contains("private-sentinel"));
         assert_eq!(store.queue_inspect("task").unwrap().unwrap().0, "queued");
     }
@@ -590,6 +611,7 @@ fn run_worker(case: &str) {
         let store = SqliteStore::open(&root).unwrap();
         let proposal = || store.tool_proposal("write").unwrap().unwrap().status;
         let shown = center(&root, "1\na\n");
+        println!("{shown}");
         assert!(shown.contains("mock/item") && shown.contains("approved"));
         assert!(!shown.contains("private-sentinel"));
         assert_eq!(proposal(), "pending");
@@ -603,7 +625,11 @@ fn run_worker(case: &str) {
                 .unwrap()
                 .success());
             let shown = center(&root, "1\n\nq\n");
-            assert!(shown.contains("verified") && !shown.contains("private-sentinel"), "{shown}");
+            println!("{shown}");
+            assert!(
+                shown.contains("verified") && !shown.contains("private-sentinel"),
+                "{shown}"
+            );
             assert_eq!(store.queue_inspect("task").unwrap().unwrap().0, "closed");
         } else {
             center(&root, "1\na\ndeny\n1\nx\ncancel\nq\n");
@@ -612,7 +638,14 @@ fn run_worker(case: &str) {
         }
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         let state: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
-        assert_eq!(state, if case == "center_approve" { (2, 1) } else { (0, 0) });
+        assert_eq!(
+            state,
+            if case == "center_approve" {
+                (2, 1)
+            } else {
+                (0, 0)
+            }
+        );
         std::fs::remove_dir_all(root).unwrap();
         return;
     }

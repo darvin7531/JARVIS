@@ -64,7 +64,10 @@ fn describe(model: &Value) -> Result<()> {
         safe(&model["roles"].to_string())
     };
     println!("{tier}  {} · {provider} :{}", safe(name), model["port"]);
-    println!("    Роли: {roles} · Данные: {} · Возможности: {}", model["allowed_data"], model["capabilities"]);
+    println!(
+        "    Роли: {roles} · Данные: {} · Возможности: {}",
+        model["allowed_data"], model["capabilities"]
+    );
     Ok(())
 }
 
@@ -76,8 +79,14 @@ fn edit(root: &Path, original: &[u8], mut config: Value, index: usize, op: &str)
     }
     let (key, prompt) = match op {
         "t" => ("tier", "Новый уровень: t1 / t2 / t3"),
-        "r" => ("roles", "Оставить роли через пробел (например, conversation planner). Минус — убрать все:"),
-        "p" => ("allowed_data", "Оставить классы через пробел: public internal sensitive. Минус — убрать все:"),
+        "r" => (
+            "roles",
+            "Оставить роли через пробел (например, conversation planner). Минус — убрать все:",
+        ),
+        "p" => (
+            "allowed_data",
+            "Оставить классы через пробел: public internal sensitive. Минус — убрать все:",
+        ),
         _ => return Err(INVALID),
     };
     let input = ask(prompt)?;
@@ -91,7 +100,9 @@ fn edit(root: &Path, original: &[u8], mut config: Value, index: usize, op: &str)
         if input != "-" {
             for item in input.split_whitespace() {
                 let value = json!(item);
-                if keep.contains(&value) || model[key].as_array().is_some_and(|v| !v.contains(&value)) {
+                if keep.contains(&value)
+                    || model[key].as_array().is_some_and(|v| !v.contains(&value))
+                {
                     return Err(INVALID);
                 }
                 keep.push(value);
@@ -103,9 +114,10 @@ fn edit(root: &Path, original: &[u8], mut config: Value, index: usize, op: &str)
         return Ok(());
     }
     model[key] = new;
-    if let Some(calibration) = model["calibration"].as_object_mut() {
-        calibration.remove("run");
-        println!("Привязка к отчёту будет снята. До новой калибровки модель недоступна.");
+    if let Some(calibration) = model.get_mut("calibration").and_then(Value::as_object_mut) {
+        if calibration.remove("run").is_some() {
+            println!("Привязка к отчёту будет снята. До новой калибровки модель недоступна.");
+        }
     }
     let updated = serde_json::to_vec(&config).map_err(|_| CONFIG)?;
     center_config(root, &updated).map_err(|_| INVALID)?;
@@ -131,13 +143,19 @@ pub(super) fn run(root: &Path) -> Result<()> {
     if choice.is_empty() {
         return Ok(());
     }
-    let index = choice.parse::<usize>().ok().and_then(|i| i.checked_sub(1)).ok_or(INVALID)?;
+    let index = choice
+        .parse::<usize>()
+        .ok()
+        .and_then(|i| i.checked_sub(1))
+        .ok_or(INVALID)?;
     let model = models.get(index).ok_or(INVALID)?;
     let name = model["name"].as_str().ok_or(CONFIG)?;
     let calibrated = !model["calibration"].is_null();
     println!("[i] список провайдера   [p] приватность");
     if calibrated {
-        println!("[b] отчёт bench   [u] расход по ролям   [smoke] быстрая проверка   [full] полная");
+        println!(
+            "[b] отчёт bench   [u] расход по ролям   [smoke] быстрая проверка   [full] полная"
+        );
     } else {
         println!("[t] уровень   [r] ограничить роли   Для bench нужен профиль калибровки.");
     }
@@ -149,7 +167,10 @@ pub(super) fn run(root: &Path) -> Result<()> {
         "b" if calibrated => "show",
         "u" if calibrated => "stats",
         op @ ("smoke" | "full") if calibrated => {
-            println!("Bench {op}: {} · синтетические запросы расходуют токены.", safe(name));
+            println!(
+                "Bench {op}: {} · синтетические запросы расходуют токены.",
+                safe(name)
+            );
             if ask("Введите run для запуска · ↵ назад:")? != "run" {
                 return Ok(());
             }

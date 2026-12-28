@@ -23,9 +23,14 @@ struct Entry {
 }
 
 impl Entry {
-    fn prepare(&self, store: &std::path::Path) -> Result<crate::agent::WorkerSnapshot, &'static str> {
+    fn prepare(
+        &self,
+        store: &std::path::Path,
+    ) -> Result<crate::agent::WorkerSnapshot, &'static str> {
         match &self.mock_response {
-            Some(path) => crate::agent::prepare_mock_owner(self.owner.as_os_str(), path.as_os_str(), store),
+            Some(path) => {
+                crate::agent::prepare_mock_owner(self.owner.as_os_str(), path.as_os_str(), store)
+            }
             None => crate::agent::worker_owner(self.owner.as_os_str(), store),
         }
     }
@@ -41,7 +46,10 @@ pub(crate) fn plan(
     if config.store.canonicalize().map_err(|_| "invalid_config")? != root {
         return Err("invalid_config");
     }
-    let mut plans = config.owners.iter().filter_map(|entry| entry.prepare(root).ok())
+    let mut plans = config
+        .owners
+        .iter()
+        .filter_map(|entry| entry.prepare(root).ok())
         .filter(|snapshot| snapshot.task() == task);
     let plan = plans.next().ok_or("center_no_plan")?;
     if plans.next().is_some() {
