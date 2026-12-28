@@ -1,0 +1,21 @@
+fieldset.agent{border:0;padding:0;margin:0;min-width:0;max-width:930px}
+.agent .stack:empty{display:none}
+.agent .review{margin:0}
+.agent .row>*{min-width:0}
+.agent-options{display:grid;grid-template-columns:minmax(0,1fr) 165px 120px;gap:14px;align-items:end}
+.agent-tools,.agent-tool,.agent-extra,.agent-event .stack{gap:10px}
+.agent-tool+.agent-tool,.agent-event+.agent-event{border-top:1px solid var(--line);padding-top:10px}
+.agent-extra{padding-left:28px}
+.agent-auto{font:14px/1.5 ui-monospace,monospace}
+.agent-event summary{padding:0;unicode-bidi:plaintext}
+.agent-event summary span{display:block;padding:4px 0 0 1.1rem}
+.agent-event .agent-excerpt{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--text);unicode-bidi:plaintext}
+.agent-text,#agent-result{white-space:pre-wrap;unicode-bidi:plaintext;line-height:1.6}
+#agent-answer{font-size:16px}
+@media (max-width:610px){
+  .agent-options{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .agent-options>label:first-child{grid-column:1/-1}
+  .agent-extra{padding-left:0}
+  .agent .row{gap:8px}
+  .agent .primary{flex:auto}
+}

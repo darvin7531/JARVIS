@@ -24,6 +24,7 @@ from owner import Owner, fail
 import speech
 from extensions import Extensions
 from team import Team
+from agent import Agent
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 MAX = 2_100_000
@@ -137,6 +138,7 @@ async def api(request):
         session_id = owner.token
         response = await owner.account(request, op, data)
         if session_id != owner.token:
+            agent.forget()
             if team.active():
                 team.stop()
             else:
@@ -164,7 +166,10 @@ async def api(request):
                 and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
-    if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup')):
+    if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
+        return fail('busy', 429)
+    if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
+                                                  'agent.start', 'agent.approve', 'agent.share')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and 'tools' in data):
         return fail('invalid_request',400)
@@ -180,8 +185,9 @@ async def api(request):
 
         session_id = owner.token
         try:
-            if op.startswith('team.'):
-                result = await team.handle(core, session_id, op, data)
+            if op.startswith(('team.', 'agent.')):
+                runner = agent if op.startswith('agent.') else team
+                result = await runner.handle(core, session_id, op, data)
                 if not owner.authorized(request):
                     return fail('login_required', 401)
                 return web.json_response({'ok': result})
@@ -204,6 +210,7 @@ async def api(request):
         except Exception as error:
             # Never include peer diagnostics, requests or passwords in a response or log.
             allowed = {'invalid_plan','team_exists','busy','team_failed','skill_changed',
+                       'invalid_grant','agent_exists','invalid_request','agent_expired',
                        'public_required','provider_changed','budget_exhausted','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
                        'offline_required','tool_budget','local_only','stale_review','invalid_extension',
@@ -239,11 +246,13 @@ def run():
     app = web.Application(client_max_size=MAX, middlewares=[host])
     app.on_response_prepare.append(headers)
     app.on_cleanup.append(team.close)
+    app.on_cleanup.append(agent.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
-    for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css', 'team.js', 'team.css']:
+    for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
+                 'team.js', 'team.css', 'agent.js', 'agent.css']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,
@@ -291,6 +300,7 @@ if __name__ == '__main__':
         private(vault)
         extensions = Extensions(state,origin)
         team = Team(extensions)
+        agent = Agent(extensions)
         owner = Owner(state, secure)
         downloads = asyncio.Lock()
         gate = asyncio.Lock()

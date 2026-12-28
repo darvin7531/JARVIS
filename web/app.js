@@ -1,3 +1,4 @@
+import {renderAgent} from './agent.js';
 import {renderTeam} from './team.js';
 import {extensionUI, intent} from './extensions.js';
 import {renderControls} from './controls.js';
@@ -7,6 +8,7 @@ const $ = id => document.getElementById(id);
 const pages = {
   home:['Обзор','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
   chat:['Чат','M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2 M8 10h8 M8 14h5'],
+  agent:['Агент','M12 3v4 M9 3h6 M4 8h16v12H4z M8 12v2 M16 12v2 M9 17h6 M2 13h2 M20 13h2'],
   team:['Команда','M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4a3.5 3.5 0 0 1 0 7 M18 14a5 5 0 0 1 4 5'],
   tasks:['Задачи','M9 5h12 M9 12h12 M9 19h12 M2 5l1 1 3-3 M2 12l1 1 3-3 M2 19h3'],
   memory:['Память','M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0'],
@@ -125,10 +127,11 @@ async function go(key,link){
     if(key==='home')await home(view);
     else if(key==='models'){config=await api('provider');models(view)}
     else if(key==='chat')chat(view);
-    else if(key==='team'){
+    else if(key==='team'||key==='agent'){
       $('toast').hidden=true;
       config=await api('provider');
-      await renderTeam(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
+      const render=key==='agent'?renderAgent:renderTeam;
+      await render(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }
     else if(key==='extensions')await extensions.render(view,link);
     else if(key==='voice'){
@@ -226,8 +229,8 @@ function chat(view){
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
     if(pending||!draft.value.trim())return;
-    const command=draft.value.trim().match(/^\/(?:team|команда)(?:\s+|$)/i);
-    if(command)return go('team',draft.value.trim().slice(command[0].length));
+    const command=draft.value.trim().match(/^\/(team|команда|agent|агент)(?:\s+|$)/i);
+    if(command)return go(/agent|агент/i.test(command[1])?'agent':'team',draft.value.trim().slice(command[0].length));
     const link=intent(draft.value);if(link)return go('extensions',link);
     if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
@@ -249,7 +252,7 @@ function chat(view){
     finally{pending=send.disabled=tier.disabled=mic.disabled=clear.disabled=false;draw();draft.focus()}
   }
   view.append(div('chat',div('row spread',muted('Только в этой вкладке · история не отправляется'),clear),thread,
-    div('panel compose stack',tools.sheet,draft,note,row(tier,tools.toggle,button('Команда',()=>go('team',draft.value)),mic,send))));
+    div('panel compose stack',tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
 }
 function metric(label,value,max,unit,path){
   const n=unit==='%'?value:value/2**30;

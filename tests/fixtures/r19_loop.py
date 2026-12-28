@@ -40,6 +40,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             arg='runs'
         elif 'citation-case' in goal:
             answer='Не подтверждено [99]'
+        elif 'repair-case' in goal:
+            answer='Исправленный ответ [1]' if 'INVALID_CITATIONS' in goal else 'Ошибка ссылки [5]'
         elif len(results)==1:
             assert results==['CI run 72 failed']
             arg='log:72'
@@ -138,17 +140,22 @@ def exercise_agent(page,post,ok,calls):
             ok('agent.start',**dict(task,goal=name,steps=steps))
             g=wait('failed');assert g['error']==error and not g['answer'] and len(calls)==count+1
             clear(g)
+        count=len(Model.seen)
+        ok('agent.start',**dict(task,goal='repair-case'))
+        g=wait('done');assert g['answer']=='Исправленный ответ [1]'
+        assert len(Model.seen)==count+3 and len(calls)==initial+7
+        clear(g)
         ok('agent.start',**dict(task,goal='lost-case',grants=[dict(index=0,arguments={'text':'drop'})]))
-        g=wait('failed');assert g['error']=='uncertain_result' and len(calls)==initial+7
+        g=wait('failed');assert g['error']=='uncertain_result' and len(calls)==initial+8
         clear(g)
         ok('agent.start',**dict(task,goal='private-case'))
         g=wait('review');assert not g['events'][-1]['auto']
         ok('agent.reject',id=g['id'],ticket=g['ticket'])
-        assert len(calls)==initial+7
+        assert len(calls)==initial+8
         clear(ok('agent.status'))
         g=ok('agent.start',**dict(task,goal='held-case'))
         assert Model.held.wait(8)
         assert post('agent.start',**task).status>=400
         ok('agent.cancel',id=g['id']);Model.release.set()
-        clear(wait('cancelled'));assert len(calls)==initial+7
+        clear(wait('cancelled'));assert len(calls)==initial+8
         peer.shutdown()
