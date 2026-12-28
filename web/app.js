@@ -1,3 +1,4 @@
+import {extensionUI, intent} from './extensions.js';
 import {renderControls} from './controls.js';
 import {renderVoice, micButton, speakButton} from './voice.js';
 
@@ -8,6 +9,7 @@ const pages = {
   tasks:['Задачи','M9 5h12 M9 12h12 M9 19h12 M2 5l1 1 3-3 M2 12l1 1 3-3 M2 19h3'],
   memory:['Память','M4 6a8 3 0 1 0 16 0 8 3 0 1 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0'],
   skills:['Навыки','M11 3l2.3 6.7L20 12l-6.7 2.3L11 21l-2.3-6.7L2 12l6.7-2.3z M19 2v5 M16.5 4.5h5'],
+  extensions:['Расширения','M3 9h6V3h6v6h6v6h-6v6H9v-6H3z'],
   automation:['Автоматизация','M3 12a9 9 0 1 0 3-6.7L3 8 M3 3v5h5 M12 7v5l4 2'],
   models:['Модели','M12 2l10 5-10 5L2 7z M2 12l10 5 10-5 M2 17l10 5 10-5'],
   voice:['Голос','M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 10v2a7 7 0 0 0 14 0v-2 M12 19v3'],
@@ -48,7 +50,12 @@ function orbit(){
 }
 let timer,session,config,section,turns=[],pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
-const messages={provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',local_only:'Сервер запрещает отправку в облако.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
+const messages={tool_budget:'Исчерпан лимит вызовов. Увеличьте его в разделе «Система».',
+  stale_review:'Подтверждение устарело. Откройте проверку заново.',local_only:'Сетевой доступ запрещён политикой Core.',
+  no_tools:'Сервер не предоставил инструменты.',remote_failed:'Проверьте HTTPS-адрес, доступ и протокол MCP.',
+  extension_failed:'Проверьте источник, формат и доступность исполнителя.',invalid_extension:'Проверьте имя, адрес и параметры расширения.',
+  invalid_skill_metadata:'Ожидается заголовок с name и description. Для текста без заголовка задайте имя.',
+  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',local_only:'Сервер запрещает отправку в облако.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
 const explain=e=>messages[e.message]||'Операция не выполнена: '+e.message;
 async function api(op,data={},delta){
   const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'1'},body:JSON.stringify({op,data})});
@@ -101,7 +108,8 @@ async function mount(){
 }
 function ready(){return config?.configured && !config.blocked && config.allow_public && (config.kind==='local'||config.has_key)}
 function mode(){return config?.kind==='local'?'Локальная':config?.kind==='anthropic'?'Anthropic':'OpenAI API'}
-async function go(key){
+const extensions=extensionUI({api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain});
+async function go(key,link){
   if(pending)return toast('Дождитесь ответа перед переходом.');
   clearInterval(refresh);section=key;
   $('shell').classList.remove('open');$('title').textContent=pages[key][0];
@@ -114,6 +122,7 @@ async function go(key){
     if(key==='home')await home(view);
     else if(key==='models'){config=await api('provider');models(view)}
     else if(key==='chat')chat(view);
+    else if(key==='extensions')await extensions.render(view,link);
     else if(key==='voice'){
       await renderVoice(view,helpers);
       const state=await api('speech.status');
@@ -179,7 +188,11 @@ function models(view){
 function chat(view){
   if(!ready()){
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
-    view.append(panel(h('Подключение модели'),muted(reason),row(button('Настроить модель',()=>go('models'),'primary'))));return;
+    const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
+    const run=()=>{const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
+    command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run()}};
+    view.append(panel(h('Подключение модели'),muted(reason),row(button('Настроить модель',()=>go('models'),'primary'))),
+      panel(h('Установка без модели'),command,row(button('Открыть проверку',run))));return;
   }
   const thread=div('thread'),draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
   const tier=select('tier',Object.fromEntries(Object.entries(config.models).map(([id,name])=>[id,`${id.toUpperCase()} · ${name}`])));
@@ -194,32 +207,38 @@ function chat(view){
     }
     draw();return draw;
   }
-  const empty=div('empty',orbit(),h('Чем помочь?'),muted('Каждое сообщение — отдельный запрос без истории и памяти.'));
+  const empty=div('empty',orbit(),h('Чем помочь?'),muted('Включите инструменты или напишите «Подключи MCP» и вставьте ссылку.'));
   if(!turns.length)thread.append(empty);else for(const turn of turns)display(turn);
   const send=button('Отправить',submit,'primary');send.id='send';send.append(icon('M4 12h16 M14 6l6 6-6 6'));
   const check=el('input',{type:'checkbox'}),cloud=config.kind!=='local';
-  const mic=micButton(draft,helpers);
+  const mic=micButton(draft,helpers),tools=extensions.composer(draft);
   const clear=button('Очистить чат',()=>{if(!pending){turns=[];go('chat')}},'ghost');
-  const note=cloud?el('label',{className:'check'},check,`Текст публичный. Передать его на ${new URL(config.base_url).hostname}`):null;
+  const note=cloud?el('label',{className:'check'},check,`Текст и выбранные схемы публичны. Передать на ${new URL(config.base_url).hostname}`):null;
   draft.oninput=()=>check.checked=false;
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
     if(pending||!draft.value.trim())return;
+    const link=intent(draft.value);if(link)return go('extensions',link);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
     turns.push(turn);empty.remove();draft.value='';check.checked=false;
     pending=send.disabled=tier.disabled=mic.disabled=clear.disabled=true;
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
-      const answer=await api('chat',{tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
+      const answer=await api('chat',{...tools.consume(),tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
       });turn.tokens=answer.tokens;
+      if(answer.proposal){
+        if(!turn.reply)turn.reply='Предложен вызов инструмента.';
+        thread.append(extensions.approval(answer.proposal,draft));
+        window.scrollTo(0,document.body.scrollHeight);
+      }
     }catch(e){turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.'}
     finally{pending=send.disabled=tier.disabled=mic.disabled=clear.disabled=false;draw();draft.focus()}
   }
   view.append(div('chat',div('row spread',muted('Только в этой вкладке · история не отправляется'),clear),thread,
-    div('panel compose stack',draft,note,row(tier,mic,send))));
+    div('panel compose stack',tools.sheet,draft,note,row(tier,tools.toggle,mic,send))));
 }
 function metric(label,value,max,unit,path){
   const n=unit==='%'?value:value/2**30;
@@ -263,7 +282,7 @@ function security(view){
     field('Текущий пароль',pass),session.twofactor?field('Код приложения',code):null,
     row(div('pill',session.twofactor?'2FA включена':'2FA выключена'),session.twofactor?action('Отключить 2FA','otp.disable'):action('Настроить 2FA','otp.begin')),box,
     field('Новый пароль · от 12 символов',next),row(action('Сменить пароль','password'))),
-    panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Чат не добавляет память, историю, инструменты или файлы к вашему запросу. Содержимое сообщений не записывается панелью.'),row(button('Настроить отправку',()=>go('models')))));
+    panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Модель получает ваш текст и схемы выбранных инструментов. История и результаты вызовов остаются в браузере.'),row(button('Настроить отправку',()=>go('models')))));
 }
 try{session=await (await fetch('/session')).json();if(session.active)await mount();else login()}
 catch{ $('root').replaceChildren(div('auth',panel(h('Нет связи с сервером'),button('Повторить',()=>location.reload())))) }

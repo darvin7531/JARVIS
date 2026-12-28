@@ -101,7 +101,14 @@ fn reject_redirects_and_split_auth_reflection_before_output() {
     response.push_str(&format!(
         "data: {stop}\n\ndata: {counts}\n\ndata: [DONE]\n\n"
     ));
-    assert!(stream::read(response.as_bytes(), "model", false, Some(b"test-token"), &[]).is_err());
+    assert!(stream::read(
+        response.as_bytes(),
+        "model",
+        false,
+        Some(b"test-token"),
+        &[]
+    )
+    .is_err());
     assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated"), &[]).is_ok());
 }
 
@@ -141,7 +148,10 @@ fn anthropic_tool_use_requires_one_closed_block_and_matching_stop() {
         Some(json!({"name":"lookup","arguments":{"q":"test-token"}}))
     );
     assert!(read(&response, b"test-token").unwrap().content.is_err());
-    let wrong = response.replace("\"stop_reason\":\"tool_use\"", "\"stop_reason\":\"end_turn\"");
+    let wrong = response.replace(
+        "\"stop_reason\":\"tool_use\"",
+        "\"stop_reason\":\"end_turn\"",
+    );
     assert!(read(&wrong, b"other").unwrap().content.is_err());
     assert!(stream::read(response.as_bytes(), "example", true, None, &[]).is_err());
 }

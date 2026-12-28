@@ -29,6 +29,7 @@ jobs:
           /usr/bin/python3 -I tests/fixtures/r17_remote.py
           /usr/bin/python3 -I tests/fixtures/r17_oauth.py
           /usr/bin/python3 -I tests/fixtures/r17_skills.py
+          /usr/bin/python3 -I tests/fixtures/r17_extensions.py
           python3 tests/fixtures/r16_web.py
           python3 tests/fixtures/r17_panel.py
       - name: Save disposable browser renders

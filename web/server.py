@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owner import Owner, fail
 import speech
+from extensions import Extensions
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 MAX = 2_100_000
@@ -68,7 +69,7 @@ async def metrics(root):
             'disk': [disk.used, disk.total], 'daemon': active}
 
 
-async def invoke(request, op, data):
+async def invoke(request, op, data, review=None):
     payload = json.dumps({'op': op, 'data': data}, ensure_ascii=False).encode()
     if len(payload) > MAX:
         return fail('too_large', 413)
@@ -97,6 +98,9 @@ async def invoke(request, op, data):
                 status = await proc.wait()
                 if status != 0 and 'error' not in result:
                     raise ValueError()
+                if review and 'proposal' in result.get('ok', {}):
+                    result['ok']['proposal'] = await review(result['ok']['proposal'])
+                    line = (json.dumps(result)+'\n').encode()
                 if stream is None:
                     return web.json_response(result, status=400 if 'error' in result else 200)
                 await stream.write(line)
@@ -154,8 +158,44 @@ async def api(request):
         return web.json_response({'ok': await metrics(root)})
     if gate.locked():
         return fail('busy', 429)
+    if op.startswith('panel.') or (op=='chat' and 'tools' in data):
+        return fail('invalid_request',400)
     async with gate:
-        return await invoke(request, op, data)
+        async def core(operation, arguments):
+            if not owner.authorized(request):
+                raise ValueError('login_required')
+            response = await invoke(request,operation,arguments)
+            result = json.loads(response.body)
+            if 'error' in result:
+                raise ValueError(result['error'])
+            return result['ok']
+
+        session_id = owner.token
+        try:
+            if op.startswith('ext.'):
+                async with asyncio.timeout(70):
+                    result = await extensions.handle(core,session_id,op,data)
+                if not owner.authorized(request):
+                    return fail('login_required',401)
+                return web.json_response({'ok':result})
+            if op=='chat' and 'selected' in data:
+                catalog = extensions.catalog(data.pop('selected'))
+                data['tools'] = [spec for spec,_ in catalog.values()]
+
+                async def review(proposal):
+                    item = catalog[proposal['name']][1]
+                    return await extensions.propose(core,session_id,item,proposal['arguments'])
+
+                return await invoke(request,op,data,review)
+            return await invoke(request,op,data)
+        except Exception as error:
+            # Never include peer diagnostics, requests or passwords in a response or log.
+            allowed = {'offline_required','tool_budget','local_only','stale_review','invalid_extension',
+                       'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',
+                       'invalid_skill_metadata','skill_too_large','oauth_login_required','registry_full',
+                       'bad_package','invalid_skill_host','invalid_skill_encoding','bad_source'}
+            code = str(error) if isinstance(error,ValueError) else ''
+            return fail(code if code in allowed else 'extension_failed',409)
 
 
 @web.middleware
@@ -185,7 +225,8 @@ def run():
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
-    for name in ['app.js', 'controls.js', 'voice.js', 'style.css']:
+    app.router.add_get('/oauth/callback', static('oauth.html'))
+    for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,
@@ -231,6 +272,7 @@ if __name__ == '__main__':
     else:
         private(root)
         private(vault)
+        extensions = Extensions(state,origin)
         owner = Owner(state, secure)
         downloads = asyncio.Lock()
         gate = asyncio.Lock()

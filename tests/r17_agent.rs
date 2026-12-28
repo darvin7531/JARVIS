@@ -117,7 +117,10 @@ impl Lab {
             .into_iter()
             .collect::<Result<_, _>>()
             .unwrap();
-        assert_eq!(out.status.success(), lines.last().unwrap().get("ok").is_some());
+        assert_eq!(
+            out.status.success(),
+            lines.last().unwrap().get("ok").is_some()
+        );
         lines
     }
 }
