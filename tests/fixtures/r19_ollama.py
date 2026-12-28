@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web'))
 from agent import Agent
 from extensions import Extensions
 from sessions import Sessions
+from jobs import Jobs
 
 
 async def exercise(state):
@@ -37,7 +38,7 @@ async def exercise(state):
     url = 'http://127.0.0.1:11434/v1'
     await core('save_provider', dict(kind='local', base_url=url, max_output=256, limit=100000,
         models=dict.fromkeys(('t1','t2','t3'), name), allow_public=True))
-    await core('ctl.budget', dict(kind='tool', expected=0, limit=1, offline=True))
+    await core('ctl.budget', dict(kind='tool', expected=0, limit=2, offline=True))
     await core('ctl.register', dict(host='lab'))
     await core('ctl.note.add', dict(host='lab', text='Atlas launch code is 74623.', public=True))
     agent = Agent(Extensions(state, 'http://127.0.0.1:8787'))
@@ -74,6 +75,26 @@ async def exercise(state):
     assert usage['inference']['used']==run['tokens']+first_tokens+second_tokens
     await saved.close(None)
     print('R20: resumed and answered the follow-up from the reopened conversation:',answer)
+
+    saved = Sessions(state)
+    queue = Jobs(saved.db, agent.extensions, core, lambda:True)
+    record, = await queue.add(dict(task=task,background=True,count=1,interval=0,at=0,after=[]),core)
+    await saved.close(None)
+    saved = Sessions(state)
+    queue = Jobs(saved.db, agent.extensions, core, lambda:True)
+    await queue.start(None)
+    try:
+        await asyncio.sleep(0)
+        await queue.worker
+        result = await queue.handle('jobs.open',dict(id=record['id']),core)
+        assert result['status']=='done' and '74623' in result['answer'] and '[1]' in result['answer'],result
+        assert result['events'][0]['auto'] and result['unread'] and result['tokens']>0
+        after = (await core('ctl.summary', {}))['usage']
+        assert after['tool']['used']==2 and after['inference']['used']==usage['inference']['used']+result['tokens']
+        print('R22: reopened queue, ran native memory and delivered:',result['answer'])
+    finally:
+        await queue.close(None)
+        await saved.close(None)
 
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'

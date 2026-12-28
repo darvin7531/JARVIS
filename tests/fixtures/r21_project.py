@@ -147,7 +147,7 @@ def browser():
         ok('jobs.approve',id=queued['id'],revision=saved['revision'])
         until=time.monotonic()+5
         while time.monotonic()<until:
-            processes=subprocess.check_output(['docker','top',sys.argv[2],'-eo','args'],text=True)
+            processes=subprocess.check_output(['docker','top',sys.argv[2],'-eo','pid,args'],text=True)
             if '/usr/bin/python3 -ISBu -' in processes:
                 break
             time.sleep(.05)

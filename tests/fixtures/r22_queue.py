@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import secrets
-import sqlite3
 import subprocess as sp
 import tempfile
 import threading
@@ -174,6 +173,14 @@ def exercise(state, peer):
         assert wait(held,'failed')['error']=='agent_interrupted'
         assert len([x for x in Model.seen if x[0]=='interrupt'])==1
         assert ok('session.list',query='Atlas')==[]
+        ok('jobs.delete',**ref(wait(following,'done')))
+        ok('jobs.delete',**ref(done))
+        assert request('jobs.open',dict(id=first['id']),True)=='stale_review'
+        reject,=ok('jobs.add',**add)
+        stop=wait(reject,'review')
+        ok('jobs.reject',**ref(stop))
+        assert wait(reject,'cancelled')['unread']
+        assert ok('ctl.summary')['usage']['tool']['used']==3
         print('R22: delayed wake after logout, repeat, dependency, restart in review/share, exact billing and no inference replay OK')
     finally:
         Model.release.set()

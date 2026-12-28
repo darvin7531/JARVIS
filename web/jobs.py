@@ -6,7 +6,7 @@ import re
 import secrets
 import time
 
-from agent import Agent, WAITING, encoded
+from agent import Agent, encoded
 from extensions import require
 from team import code
 
@@ -123,7 +123,7 @@ class Jobs:
             require(changed.rowcount==1, 'stale_review')
         self.current = row['id']
         self.worker = asyncio.create_task(self.run(self.get(row['id']), decision))
-        self.worker.add_done_callback(self.release)
+        self.worker.add_done_callback(self.release)  # Also runs if cancelled before its first await.
 
     def release(self, worker):
         self.worker = self.current = None
@@ -201,7 +201,8 @@ class Jobs:
             self.finish(row,'cancelled')
             raise
         except (ValueError, KeyError, TypeError, OSError) as exc:
-            self.finish(row,'failed',code(exc))
+            reason = str(exc) if str(exc) in ('agent_expired','project_offline') else code(exc)
+            self.finish(row,'failed',reason if reason!='team_failed' else 'agent_failed')
         finally:
             self.extensions.pending.clear()
 
