@@ -400,6 +400,22 @@ fn mock_locks_safe(db: &Connection) -> Result<bool, StorageError> {
     Ok(true)
 }
 
+// Claim and pre-dispatch retry must agree on which other runtimes cannot run.
+const PARKED_RUNTIME: &str = "r.pending=0 AND r.terminal=0 AND EXISTS (
+    SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key
+    AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request
+    WHERE q.task_id=r.task_id AND q.revision=r.revision AND (
+        q.state IN ('waiting_approval','paused','cancelled') OR (
+            q.state='queued' AND q.claim_token IS NULL AND p.status='approved'
+            AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=p.approval_id
+                AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request
+                AND a.expires=p.expires AND a.consumed=0)
+            AND (p.expires<=unixepoch() OR EXISTS (SELECT 1 FROM inference_budget b
+                WHERE b.id>q.claim_budget_id AND b.pending=0))
+        )
+    )
+)";
+
 fn budget_within_limit(db: &Connection) -> Result<bool, StorageError> {
     Ok(db.query_row("SELECT NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) OR coalesce((SELECT sum(tokens) <= (SELECT tokens FROM inference_budget_limit WHERE id=1) FROM inference_budget), 0)", [], |r| r.get(0))?)
 }
@@ -787,7 +803,8 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT (?2 AND r.terminal=1 AND r.pending=0) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, consolidation])?;
+        let sql = format!("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT (?2 AND r.terminal=1 AND r.pending=0) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT ({PARKED_RUNTIME}))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)");
+        let changed = tx.execute(&sql, params![task, consolidation])?;
         Ok(changed == 1)
     }
 
@@ -897,7 +914,8 @@ impl SqliteStore {
         if revoked || !independent_tool_pending(&tx, task)? {
             return Ok(false);
         }
-        let changed = tx.execute("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT CASE max(id) WHEN 0 THEN -2 ELSE coalesce(max(id), 0) END FROM inference_budget WHERE id >= 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed=0 AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", [task])?;
+        let sql = format!("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT CASE max(id) WHEN 0 THEN -2 ELSE coalesce(max(id), 0) END FROM inference_budget WHERE id >= 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed=0 AND NOT ({PARKED_RUNTIME}))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))");
+        let changed = tx.execute(&sql, [task])?;
         if changed == 1 {
             tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT id, 'task_pre_dispatch_retry', version, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM tasks WHERE id = ?1", [task])?;
             tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
@@ -1423,12 +1441,14 @@ impl SqliteStore {
             )?;
             // A settled call since parking already prevents re-claim. Keep the
             // proposal deniable instead of issuing an unusable approval.
-            if parked && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM task_queue q JOIN inference_budget b
+            if parked
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM task_queue q JOIN inference_budget b
                  ON b.id>q.claim_budget_id WHERE q.task_id=?1 AND b.pending=0)",
-                [&proposal.task],
-                |r| r.get::<_, bool>(0),
-            )? {
+                    [&proposal.task],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
                 return Err(StorageError::OperationFailed);
             }
             if parked && (tx.execute("UPDATE tool_proposals SET approval_id=lower(hex(randomblob(32))) WHERE id=?1 AND status='approved' AND approval_id IS NULL", [&proposal.id])? != 1
@@ -2311,6 +2331,24 @@ impl SqliteStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// The unverified result and terminal failure commit together, before child cancellation.
+    pub fn workflow_failure_before_cancel(
+        &self,
+        parent: &str,
+        child: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_runtime r JOIN events e
+             ON e.task_id=r.task_id AND e.revision=r.revision
+             WHERE r.task_id=?2 AND r.revision=1 AND r.terminal=1 AND r.pending=0 AND r.failures=1
+             AND CASE WHEN json_valid(e.event) THEN json_extract(e.event,'$.type') END='workflow_result'
+             AND e.id < (SELECT min(id) FROM events WHERE task_id=?1 AND revision=2
+                         AND event='workflow_cancelled'))",
+            params![parent, child],
+            |r| r.get(0),
+        )?)
+    }
+
     pub fn audit_metadata(&self, task_id: &str) -> Result<Vec<AuditEvent>, StorageError> {
         let mut statement = self.db.prepare(
             "SELECT event, revision, occurred_at FROM events WHERE task_id = ?1 ORDER BY id",
@@ -3040,15 +3078,19 @@ impl SqliteStore {
         {
             return Err(StorageError::OperationFailed);
         }
-        let temporary = parent.join(format!(
-            ".jarvis-backup-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&temporary)
-            .map_err(|_| StorageError::OperationFailed)?;
+        // A killed backup can leave its directory behind when a container reuses PID 1.
+        let temporary = loop {
+            let candidate = parent.join(format!(
+                ".jarvis-backup-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(StorageError::OperationFailed),
+            }
+        };
         let result = (|| {
             {
                 let mut destination = Self::create_database(&temporary)?;

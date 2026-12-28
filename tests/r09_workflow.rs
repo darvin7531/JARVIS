@@ -331,6 +331,13 @@ fn cancellation_keeps_only_failures_recorded_before_the_parent_stopped() {
     assert_eq!(cancelled["status"], "cancelled");
     assert_eq!(cancelled["nodes"], step["nodes"]);
     assert_eq!(case.call("run", false), cancelled);
+    // The operator's recent-event window is not the workflow history.
+    let mut store = SqliteStore::open(&case.root).unwrap();
+    for _ in 0..41 {
+        store.append_event("wf:demo:a", "note").unwrap();
+    }
+    drop(store);
+    assert_eq!(case.call("run", false), cancelled);
 
     // Simulate a result committed between parent cancellation and child fencing.
     let changed = case

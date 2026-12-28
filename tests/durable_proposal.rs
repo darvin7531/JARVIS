@@ -445,13 +445,19 @@ fn parked_claim_isolated_from_unsettled_inference() {
                 store.settle_tokens(id, 4).unwrap();
             } else {
                 let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
-                db.execute_batch("UPDATE tool_proposals SET expires=1; UPDATE tool_approvals SET expires=1;").unwrap();
+                db.execute_batch(
+                    "UPDATE tool_proposals SET expires=1; UPDATE tool_approvals SET expires=1;",
+                )
+                .unwrap();
             }
             drop(store);
             let mut store = SqliteStore::open(&dir).unwrap();
             assert!(store.claim_inference_task("parked").unwrap().is_none());
             let next = store.claim_inference_task("uncertain").unwrap();
-            assert!(next.is_some(), "{case}: stale approval blocked another task");
+            assert!(
+                next.is_some(),
+                "{case}: stale approval blocked another task"
+            );
             assert!(store.recover_exited_worker(&next.unwrap()).unwrap());
             assert!(store.claim_inference_task("parked").unwrap().is_none());
             drop(store);

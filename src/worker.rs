@@ -103,6 +103,7 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     let config = config(path)?;
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     let mut first_error = None;
+    let mut invalid_plan = false;
     let mut prepared = Vec::new();
     let mut expired = Vec::new();
     for (index, entry) in config.owners.into_iter().enumerate() {
@@ -120,16 +121,21 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
                     std::io::stderr().lock(),
                     "worker entry {index} rejected: {error}"
                 );
+                invalid_plan |= error != "agent_expired";
                 first_error.get_or_insert(error);
                 continue;
             }
         };
         prepared.push((entry, snapshot));
     }
+    // Only the shared workspace plan can establish that a priority entry expired.
+    let shared = config.store.join("worker.json").canonicalize().ok();
+    let shared_plan = shared.is_some_and(|p| std::fs::canonicalize(path).ok() == Some(p));
     expired.retain(|key| !prepared.iter().any(|(_, plan)| plan.queue_key() == *key));
+    let skip = if shared_plan { expired.as_slice() } else { &[] };
     for (entry, snapshot) in prepared {
         if let Some(claim) = store
-            .claim_planned_task(snapshot.task(), &expired)
+            .claim_planned_task(snapshot.task(), skip)
             .map_err(|_| "agent_storage")?
         {
             if let Some(report) = &report {
@@ -156,7 +162,7 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     if config.proactive {
         if let Some(error) = first_error {
             // An expired plan for a closed revision must not silence idle rules.
-            if error != "agent_expired" || expired.is_empty() {
+            if invalid_plan || expired.is_empty() {
                 return Err(error);
             }
             for (task, revision, _) in &expired {

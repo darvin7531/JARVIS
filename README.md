@@ -189,9 +189,10 @@ Run one queue pass with `jarvis worker --once --config worker.json`. The trusted
 configuration is JSON: `{"store":"/path/to/store","owners":[{"owner":"/path/to/owner.json","config":"/path/to/agent-config.json"}]}`.
 Each owner file is the existing `agent --owner` contract; its store must match
 `store`. The worker validates the plans for this pass before claiming work.
-An expired owner plan does not preempt background work on behalf of that exact
-task, revision and resource. Other foreground tasks keep their priority, including
-tasks assigned to another worker. Within each priority, the worker follows file order
+Use `ROOT/worker.json` as the shared plan. Only this plan can skip an expired
+foreground entry for the same task, revision and resource. A worker using an
+alternate configuration cannot lower another worker’s priority by presenting an
+expired copy. Within each priority, the worker follows file order
 and runs at most one claim. Voice priority, queue admission, approvals and resource
 locks still apply across the workspace.
 A verified result closes the runtime and claim and releases its resource lock only
@@ -207,7 +208,9 @@ The CLI displays the stored task, revision, request, contract and expiry, then
 requires `approve` or `deny` on stdin. Approval atomically matches the displayed
 snapshot and queues the exact request. If another inference has settled since
 parking, the approval is rejected. Deny the stale proposal and reconcile it
-before starting new work. The worker still requires a current claim
+before starting new work. If the approval expires or a later charge settles
+before the worker claims it, the request stays blocked for owner reconciliation.
+Unrelated tasks can still run. The worker still requires a current claim
 and broker policy approval. The daemon must be running; it reads and decides the
 proposal through its own store connection. This does not authenticate the operator.
 The store, terminal and stdin must be controlled by the trusted owner; UID or
