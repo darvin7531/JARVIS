@@ -243,7 +243,7 @@ print('{"text":"ping","samples":512,"stt_ms":1}')
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!child.wait().unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(1));
     assert!(!lab.0.join("voice.sock").exists());
     assert!(!SqliteStore::open(&lab.0)
         .unwrap()

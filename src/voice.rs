@@ -6,7 +6,7 @@ mod phrases;
 use serde::Deserialize;
 use serde_json::json;
 use std::ffi::OsString;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,8 +76,9 @@ impl Turn<'_> {
         Ok(())
     }
 
-    fn state(&self, phase: &str) {
-        eprintln!("{}", json!({"turn_id":self.id,"voice":phase}));
+    fn state(&self, phase: &str) -> Result<()> {
+        let event = json!({"turn_id":self.id,"voice":phase});
+        writeln!(std::io::stderr().lock(), "{event}").map_err(|_| IO)
     }
 
     fn reply(&self, config: &crate::chat::Config, prompt: &str) -> Result<audio::Playback> {
@@ -118,22 +119,19 @@ impl Turn<'_> {
     }
 
     fn execute(&self, config: &crate::chat::Config) -> Result<()> {
-        self.state(if self.live { "microphone" } else { "pcm_input" });
+        self.state(if self.live { "microphone" } else { "pcm_input" })?;
         let heard = audio::listen(self)?;
         self.check()?;
         let prompt = heard.text.trim();
         if prompt.is_empty() {
             return Err("voice_no_speech");
         }
-        self.state("thinking");
+        self.state("thinking")?;
         let played = self.reply(config, prompt)?;
-        eprintln!(
-            "{}",
-            json!({"turn_id":self.id,"voice":"complete","speech_samples":heard.samples,
+        let event = json!({"turn_id":self.id,"voice":"complete","speech_samples":heard.samples,
             "stt_ms":heard.stt_ms,"ttfa_ms":played.first_ms,"output_samples":played.samples,
-            "elapsed_ms":self.start.elapsed().as_millis()})
-        );
-        Ok(())
+            "elapsed_ms":self.start.elapsed().as_millis()});
+        writeln!(std::io::stderr().lock(), "{event}").map_err(|_| IO)
     }
 }
 

@@ -280,7 +280,7 @@ pub(super) fn listen(turn: &Turn<'_>) -> Result<Transcript> {
     } else {
         capture(turn, &mut listener, &mut pipe(true)?)?;
     }
-    turn.state("recognizing");
+    turn.state("recognizing")?;
     let mut bytes = Vec::new();
     let mut buffer = [0; CHUNK];
     let mut output = listener.0.stdout.take().ok_or(IO)?;
@@ -372,7 +372,7 @@ pub(super) fn play(turn: &Turn<'_>, receive: mpsc::Receiver<String>) -> Result<P
             write(turn, sink.as_mut(), chunk)?;
             if stats.samples == 0 {
                 stats.first_ms = turn.start.elapsed().as_millis() as u64;
-                turn.state("speaking");
+                turn.state("speaking")?;
             }
             stats.samples += chunk.len() as u64 / 2;
         }
