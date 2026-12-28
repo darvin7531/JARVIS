@@ -15,6 +15,7 @@ import urllib.request
 import r23_specialists
 import r24_plans
 import r25_experience
+import r26_tools
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -44,6 +45,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.release.wait(15)
         if goal.startswith('REFLECT:'):
             delta, reason = {'content':r25_experience.reflect(data)}, 'stop'
+        elif planning and '"goal":"tools ' in goal:
+            delta, reason = r26_tools.reply(data,goal)
         elif planning:
             delta, reason = {'content':r24_plans.reply(data)}, 'stop'
         elif specialist:
@@ -68,7 +71,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def exercise(state, peer, specialists=False, plans=False):
+def exercise(state, peer, specialists=False, plans=False, tools=False):
     origin='http://127.0.0.1:18174' if specialists else 'http://127.0.0.1:18172'
     command=['/usr/bin/python3','-I','web/server.py','--state',str(state),'--binary','target/debug/jarvis','--origin',origin]
     sp.run(command+['init'],check=True)
@@ -144,6 +147,8 @@ def exercise(state, peer, specialists=False, plans=False):
                         dict(task=dict(task,selected=[dict(builtin='start')]))]:
             request('jobs.add',add|invalid,True)
         assert not ok('jobs.list') and not Model.seen
+        if tools:
+            return r26_tools.exercise(ok,request,wait,ref,restart,task)
         if plans:
             return r24_plans.exercise(ok,request,wait,ref,restart,config)
         if specialists:
@@ -231,5 +236,7 @@ with tempfile.TemporaryDirectory() as d,http.server.ThreadingHTTPServer(('127.0.
         Model.seen.clear()
         with tempfile.TemporaryDirectory() as third:
             exercise(Path(third),peer,plans=True)
+        with tempfile.TemporaryDirectory() as fourth:
+            exercise(Path(fourth),peer,tools=True)
     finally:
         peer.shutdown()
