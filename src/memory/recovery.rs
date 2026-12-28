@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 
-fn create_private(path: &Path) -> Result<()> {
+pub(super) fn create_private(path: &Path) -> Result<()> {
     fs::File::options()
         .create_new(true)
         .write(true)

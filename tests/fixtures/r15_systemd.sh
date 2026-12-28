@@ -17,16 +17,12 @@ cleanup() {
 }
 sudo install -m755 target/release/jarvis /usr/bin/jarvis
 owner mkdir -p -m700 "$home/.config/systemd/user" "${root%/*}"
-owner id
-owner pwd
-owner namei -l "${root%/*}"
 sudo install -o "$user" -g "$user" -m644 deploy/arch/jarvis.service "$home/.config/systemd/user/jarvis.service"
-if ! owner jarvis setup "$root"; then
-    owner namei -l "$root/memory.sqlite3"
-    owner ls -la "$root"
-    owner jarvis doctor "$root" || :
-    exit 1
-fi
+owner jarvis setup "$root"
+owner jarvis backup "$root" "$home/snapshot"
+for file in "$root"/{jarvis,memory}.sqlite3 "$home/snapshot/jarvis.sqlite3"; do
+    [[ $(owner stat -c %u:%a "$file") == "$uid:600" ]]
+done
 sudo systemctl start "user@$uid.service"
 trap cleanup EXIT
 unit daemon-reload

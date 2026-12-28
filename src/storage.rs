@@ -926,6 +926,22 @@ impl SqliteStore {
         Ok(())
     }
 
+    // Default directory ACLs can override umask. SQLite derives journal modes from
+    // the database, so create the file privately before the first transaction.
+    fn create_database(root: &Path) -> Result<Connection, StorageError> {
+        use rusqlite::OpenFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = root.join("jarvis.sqlite3");
+        std::fs::File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|_| StorageError::OperationFailed)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        Ok(Connection::open_with_flags(path, flags)?)
+    }
+
     pub fn create(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|_| StorageError::OperationFailed)?;
@@ -936,7 +952,7 @@ impl SqliteStore {
             .create(path)
             .map_err(|_| StorageError::OperationFailed)?;
         let result = (|| {
-            let db = Connection::open(path.join("jarvis.sqlite3"))?;
+            let db = Self::create_database(path)?;
             Self::initialize(db, true)
         })();
         if result.is_err() {
@@ -3003,7 +3019,7 @@ impl SqliteStore {
             .map_err(|_| StorageError::OperationFailed)?;
         let result = (|| {
             {
-                let mut destination = Connection::open(temporary.join("jarvis.sqlite3"))?;
+                let mut destination = Self::create_database(&temporary)?;
                 destination.busy_timeout(std::time::Duration::from_millis(100))?;
                 {
                     // A separate connection owns the write reservation: the backup source

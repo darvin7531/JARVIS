@@ -70,14 +70,15 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
         return Err(DENIED);
     }
     // Never initialize over a lost primary with an existing recovery journal.
-    if init && !root.join("memory.sqlite3").exists() && root.join("memory.recovery").exists() {
-        return Err(DENIED);
+    let path = root.join("memory.sqlite3");
+    if init && !path.try_exists().map_err(|_| DENIED)? {
+        if root.join("memory.recovery").try_exists().map_err(|_| DENIED)? {
+            return Err(DENIED);
+        }
+        recovery::create_private(&path)?;
     }
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    if init {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
-    }
-    let mut db = Connection::open_with_flags(root.join("memory.sqlite3"), flags)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let mut db = Connection::open_with_flags(path, flags)?;
     db.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;",
     )?;
