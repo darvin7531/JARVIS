@@ -41,7 +41,8 @@ def exercise(state, peer):
     else:
         raise AssertionError('gateway did not start')
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(channel='chrome', headless=True)
+        browser = pw.chromium.launch(channel='chrome', headless=True,
+            args=['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'])
         page = browser.new_page(viewport={'width': 1400, 'height': 900})
         page.set_default_timeout(6000)
         errors = []
@@ -63,11 +64,55 @@ def exercise(state, peer):
             page.fill('#' + tier, 'lab-' + tier)
         page.click('#save')
         page.fill('#draft', 'Проверка')
+        previous = post({'op':'provider'}).json()['ok']
+        replacement = {k:previous[k] for k in ('kind','base_url','models','allow_public','limit','max_output')}
+        replacement['models'] = dict(replacement['models'], t2='changed')
+        assert post({'op':'save_provider','data':replacement}).status == 200
+        page.click('#send')
+        page.get_by_text('Настройки модели изменились. Откройте раздел «Модели» заново.', exact=True).wait_for()
+        assert not Peer.seen
+        replacement['models'] = previous['models']
+        assert post({'op':'save_provider','data':replacement}).status == 200
+        page.click('[data-page=chat]')
+        page.get_by_text('Очистить чат',exact=True).click()
+        page.fill('#draft', 'Проверка')
         page.select_option('#tier', 't2')
         page.click('#send')
         page.get_by_text('Слышу вас.', exact=True).wait_for()
         assert len(Peer.seen) == 1 and Peer.seen[0]['model'] == 'lab-t2'
         page.screenshot(path='target/r16-chat.png')
+        page.on('dialog',lambda dialog: dialog.accept())
+        # Disposable protocol peer reads the actual browser recording and validates PCM length.
+        bin_dir = state / 'core/bin'
+        bin_dir.mkdir(mode=0o700)
+        listener = bin_dir / 'jarvis-listen'
+        listener.write_text('''#!/usr/bin/python3
+import json,sys
+pcm=sys.stdin.buffer.read()
+assert 1600 < len(pcm) <= 960000 and not len(pcm)%2
+print(json.dumps(dict(text='Диктовка',samples=len(pcm)//2,stt_ms=1)))
+''')
+        listener.chmod(0o700)
+        page.fill('#draft','Текст')
+        for cancel in (True, False):
+            page.get_by_text('Диктовать',exact=True).click()
+            stop = page.get_by_text('Завершить · идёт запись',exact=True)
+            stop.wait_for()
+            if cancel:
+                page.keyboard.press('Escape')
+                page.get_by_text('Диктовать',exact=True).wait_for()
+                assert page.input_value('#draft')=='Текст'
+            else:
+                page.wait_for_timeout(800)  # supply enough audio for a full Opus frame
+                stop.click()
+                page.wait_for_function("document.querySelector('#draft').value === 'Текст Диктовка'")
+        assert len(Peer.seen)==1
+        page.click('[data-page=memory]')
+        page.get_by_label('Хост или псевдоним').fill('webtest')
+        page.get_by_text('Новый хост',exact=True).click()
+        page.locator('textarea').first.fill('Запись из браузера')
+        page.get_by_text('Добавить',exact=True).first.click()
+        page.get_by_text('Запись из браузера',exact=True).first.wait_for()
         for name in ['tasks','memory','skills','devices','automation','system','voice','security','home']:
             page.click(f'[data-page={name}]')
             page.wait_for_selector('#content:not([aria-busy])')

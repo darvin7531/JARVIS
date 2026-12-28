@@ -222,7 +222,7 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
     }
     let text = data["text"].as_str().ok_or("invalid_prompt")?;
     let fields = data.as_object().ok_or(INVALID)?;
-    if fields.len() != 3 || text.trim().is_empty() || text.len() > 32768 {
+    if fields.len() != 4 || text.trim().is_empty() || text.len() > 32768 {
         return Err("invalid_prompt");
     }
     let tier = match data["tier"].as_str() {
@@ -245,6 +245,10 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
     let model = route(&models, tier, None, Capability::Text, DataClass::Public)
         .map_err(|_| INVALID)?
         .name;
+    let destination = json!({"kind":c.kind,"base_url":c.base_url,"model":model});
+    if data["destination"] != destination {
+        return Err("provider_changed");
+    }
     let mut body = json!({"model":model,"stream":true,
         "messages":[{"role":"user","content":text}]});
     if c.kind == "openai" && c.base_url == "https://api.openai.com/v1" {

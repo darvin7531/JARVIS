@@ -48,7 +48,7 @@ function orbit(){
 }
 let timer,session,config,section,turns=[],pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
-const messages={denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',local_only:'Сервер запрещает отправку в облако.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
+const messages={provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',local_only:'Сервер запрещает отправку в облако.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
 const explain=e=>messages[e.message]||'Операция не выполнена: '+e.message;
 async function api(op,data={},delta){
   const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'1'},body:JSON.stringify({op,data})});
@@ -112,7 +112,7 @@ async function go(key){
   window.scrollTo(0,0);
   try{
     if(key==='home')await home(view);
-    else if(key==='models')models(view);
+    else if(key==='models'){config=await api('provider');models(view)}
     else if(key==='chat')chat(view);
     else if(key==='voice'){
       await renderVoice(view,helpers);
@@ -211,7 +211,7 @@ function chat(view){
     pending=send.disabled=tier.disabled=mic.disabled=clear.disabled=true;
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
-      const answer=await api('chat',{tier:tier.value,text:turn.text,class:'public'},delta=>{
+      const answer=await api('chat',{tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
       });turn.tokens=answer.tokens;

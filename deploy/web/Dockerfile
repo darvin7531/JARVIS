@@ -3,7 +3,7 @@ RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     python3-aiohttp python3-pyotp curl ca-certificates libgomp1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* && install -d -o 10001 -g 10001 -m 0700 /data/private
 COPY --chmod=0555 jarvis /usr/local/bin/jarvis
-COPY web /opt/web
-COPY speech /opt/speech
+COPY --chown=10001:10001 web /opt/web
+COPY --chown=10001:10001 speech /opt/speech
 USER 10001:10001
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/web/server.py", "--binary", "/usr/local/bin/jarvis", "--state", "/data/private", "--container"]

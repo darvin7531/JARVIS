@@ -6,6 +6,7 @@ cd "dist/$rev"
 export JARVIS_IMAGE="jarvis-web:$rev" COMPOSE_PROJECT_NAME="ci-r16-$GITHUB_RUN_ID"
 compose() { docker compose --env-file /dev/null -f compose.yaml "$@"; }
 trap 'compose down -v' EXIT
+trap 'compose ps; compose logs --tail 20 core panel' ERR
 bash start.sh init
 bash start.sh status
 [[ $(docker inspect -f '{{.HostConfig.NetworkMode}}' "$(compose ps -q core)") == none ]]
@@ -35,8 +36,9 @@ assert 'M1' in post('voice.status')['styles']
 text='Сегодня утром на улице хорошая погода'
 raw=bytes.fromhex(post('voice.speak',style='M1',text=text)['pcm'])
 assert len(raw)>44100
-import audioop
-pcm=audioop.ratecv(raw,2,1,44100,16000,None)[0]
+import array
+samples=array.array('h',raw)
+pcm=array.array('h',(samples[i*441//160] for i in range(len(samples)*160//441))).tobytes()
 heard=post('voice.transcribe',stt='',pcm=pcm.hex())['text'].lower()
 assert any(word in heard for word in ('сегодня','утром','улиц','хорош','погод'))
 print('Packaged speech: verified download, Supertonic 3 to Parakeet RU OK')

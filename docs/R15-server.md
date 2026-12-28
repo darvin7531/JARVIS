@@ -2,6 +2,8 @@
 
 Use a trusted Linux x86-64 Docker Engine with local volumes, BuildKit and Compose v2 supporting `up --wait`. No SSH, ports, network, model, credentials or desktop session are needed at runtime. Administer the daemon through `compose exec`. Docker administrators and processes sharing the Core UID are trusted; this is not a boundary for untrusted tools.
 
+For a browser and cloud chat, use the [web deployment](R16.md) instead of the offline installation below. Both use the same release build.
+
 ## Build on a small server
 
 For a temporary **4 GB RAM / 40 GB disk / 2–4 vCPU** machine, use a fresh Ubuntu 24.04 x86-64 checkout under an unprivileged user. The full build compiles the release CLI and daemon (including the screen renderer), the default listener and the speaker sequentially. It fetches build dependencies, not models. No GPU, display, Docker, credentials for inference or production workspace are needed. Do not copy your real workspace to a borrowed server.
@@ -32,7 +34,8 @@ systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
 Save `dist/<commit>/` before returning the machine. The directory is published only on success and a repeat build will not overwrite it. Check the revision against your trusted checkout. After transfer, run `sha256sum --strict -c SHA256SUMS` inside that directory to detect corruption. Checksums supplied by a borrowed machine do not establish its trustworthiness.
 
 - `jarvis-linux-x86_64-<commit>.tar.gz`: [standalone Core](R15.md). For Compose, use its extracted `jarvis-linux-x86_64-<commit>` directory instead of `target/release` as the build context below.
-- `jarvis-speech-linux-x86_64-<commit>.tar.gz`: optional desktop `bin/`, `lib/` and `share/` trees, including native notices. Extract into a fresh staging directory and copy those trees together to a private desktop workspace without replacing local customizations. Install [models and configure voice](R13.md) separately. Neither archive includes third-party STT adapters, model weights or personal data.
+- `jarvis-speech-linux-x86_64-<commit>.tar.gz`: optional desktop `bin/`, `lib/` and `share/` trees, including native notices. Extract into a fresh staging directory and copy those trees together to a private desktop workspace without replacing local customizations. Install [models and configure voice](R13.md) separately. The web installer also uses these helpers.
+- `jarvis-web-<commit>.tar.gz`, `compose.yaml`, `start.sh`: [browser gateway and installer](R16.md). Keep all three archives together. The release includes no third-party STT adapters, model weights or personal data.
 
 ## Install once
 

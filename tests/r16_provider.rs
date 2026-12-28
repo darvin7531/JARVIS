@@ -115,7 +115,8 @@ fn blocked_or_ambiguous_submissions_do_not_reserve_or_dispatch() {
     let mut c = config("anthropic", "https://api.example.org/v1");
     c["key"] = KEY.into();
     assert_eq!(lab.call("save_provider", &c)["ok"]["has_key"], true);
-    let chat = json!({"tier":"t1","class":"public","text":"test"});
+    let chat = json!({"tier":"t1","class":"public","text":"test",
+        "destination":{"kind":"anthropic","base_url":"https://api.example.org/v1","model":"one"}});
     assert_eq!(lab.call("chat", &chat)["error"], "local_only");
     fs::File::options()
         .create_new(true)
@@ -223,7 +224,8 @@ fn loopback_stream_is_incremental_and_charged_once_even_with_local_only() {
     let url = format!("http://{}/v1", peer.local_addr().unwrap());
     let c = config("local", &url);
     assert_eq!(lab.call("save_provider", &c)["ok"]["has_key"], false);
-    let data = json!({"tier":"t2","class":"public","text":"hello\n\"test\""});
+    let data = json!({"tier":"t2","class":"public","text":"hello\n\"test\"",
+        "destination":{"kind":"local","base_url":url,"model":"lab/two:1"}});
     let mut child = lab.start("chat", &data);
     let mut stream = request(&peer);
     let chunk = json!({"choices":[{"index":0,"delta":{"content":"Привет"}}]});
