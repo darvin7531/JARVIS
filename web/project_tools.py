@@ -135,4 +135,13 @@ class Project:
             return json.dumps(value, indent=2)
         if name.startswith('github_'):
             return await github(self.policy['repo'], name, args)
-        return await project(name, args)
+        text = await project(name, args)
+        # An empty successful lookup must still be a shareable agent observation.
+        if not text.strip():
+            if name == 'file_search':
+                return 'Совпадений нет.'
+            if name == 'file_list':
+                return 'Папка пуста.'
+            if name == 'file_read':
+                return json.dumps(text)
+        return text

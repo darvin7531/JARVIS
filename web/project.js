@@ -57,6 +57,7 @@ export async function renderProject(view,{api,el,row,div,stack,panel,button,fiel
     const spec=policy.tools.find(t=>t.name===name);
     fields={};args.replaceChildren();result.replaceChildren();
     tip.textContent=name.startsWith('github_')?'GitHub · '+policy.repo:name==='ssh_read'?'SSH · '+policy.node:
+      name==='file_create'?'Если файл уже есть, он останется без изменений.':
       name==='git_commit'?'Коммит всех изменений в локальном репозитории. Публикации не будет.':
       name==='terminal_run'||name==='process_start'?'Без сети, записи и запуска дочерних программ. В sh доступны встроенные команды.':'';
     tip.hidden=!tip.textContent;

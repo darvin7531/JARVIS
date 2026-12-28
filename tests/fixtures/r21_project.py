@@ -12,15 +12,19 @@ def peer():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             messages = body['messages']
-            assert [tool['function']['name'] for tool in body['tools']] == ['file_read']
+            name, = [tool['function']['name'] for tool in body['tools']]
+            assert name in ('file_read','file_search')
+            search = name == 'file_search'
             assert 'private-field' not in str(body) and 'lab-node' not in str(body)
             if len(messages) == 1:
+                args = {'query':'never-present'} if search else {'path':'manual.txt'}
                 proposal = {'index':0,'id':'file1','type':'function',
-                    'function':{'name':'file_read','arguments':json.dumps({'path':'manual.txt'})}}
+                    'function':{'name':name,'arguments':json.dumps(args)}}
                 delta, reason = {'tool_calls':[proposal]}, 'tool_calls'
             else:
-                assert messages[-1]['content'] == 'Atlas' and messages[-1]['role'] == 'tool'
-                delta, reason = {'content':'Проект Atlas [1]'}, 'stop'
+                assert messages[-1]['role']=='tool'
+                assert messages[-1]['content']==('Совпадений нет.' if search else 'Atlas')
+                delta, reason = {'content':'Нет совпадений [1]' if search else 'Проект Atlas [1]'}, 'stop'
             self.send_response(200)
             self.send_header('Content-Type','text/event-stream')
             self.end_headers()
@@ -109,6 +113,14 @@ def browser():
         expect(page.locator('#agent-answer')).to_have_text('Проект Atlas [1]')
         page.click('#agent-clear');page.wait_for_selector('#agent-goal')
         assert ok('ctl.summary')['usage']['tool']['used']==3
+        page.fill('#agent-goal','Найди never-present')
+        page.get_by_label('Проект / file_search',exact=False).check()
+        page.locator('.agent-auto:visible').fill('[{"query":"never-present"}]')
+        expect(page.locator('#agent-consent')).to_be_enabled()
+        page.check('#agent-consent');page.click('#agent-run')
+        expect(page.locator('#agent-answer')).to_have_text('Нет совпадений [1]')
+        assert ok('agent.status')['events'][0]['auto']
+        assert ok('ctl.summary')['usage']['tool']['used']==4
         assert ok('session.list',query='private-field')==[]
         page.click('[data-page=project]');page.select_option('#project-tool','terminal_run')
         page.fill('#arg-source','print(42)');page.click('#project-review');page.click('#approve-call')
