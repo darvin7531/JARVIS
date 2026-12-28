@@ -27,6 +27,7 @@ from extensions import Extensions
 from team import Team
 from agent import Agent
 from sessions import Sessions
+from jobs import Jobs, READ_ONLY
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 MAX = 2_100_000
@@ -73,6 +74,16 @@ async def metrics(root):
             'disk': [disk.used, disk.total], 'daemon': active}
 
 
+async def background_core(op, data):
+    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes'):
+        raise ValueError('invalid_background')
+    response = await invoke(None, op, data)
+    result = json.loads(response.body)
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return result['ok']
+
+
 async def invoke(request, op, data, review=None, save=None):
     payload = json.dumps({'op': op, 'data': data}, ensure_ascii=False).encode()
     if len(payload) > MAX:
@@ -92,7 +103,7 @@ async def invoke(request, op, data, review=None, save=None):
                 if not line:
                     raise ValueError()
                 result = json.loads(line)
-                if not owner.authorized(request):
+                if request is not None and not owner.authorized(request):
                     raise PermissionError()
                 if 'delta' in result and op == 'chat':
                     if save:
@@ -158,7 +169,8 @@ async def api(request):
         return response
     if not owner.authorized(request):
         return fail('login_required', 401)
-    owner.seen = time.monotonic()
+    if op not in READ_ONLY:
+        owner.seen = time.monotonic()
     if op == 'speech.install':
         # No client-supplied URLs, executable names or installation paths.
         if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
@@ -178,10 +190,19 @@ async def api(request):
                 and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
+    if op in READ_ONLY:
+        try:
+            return web.json_response({'ok':await jobs.handle(op,data,None)})
+        except ValueError:
+            return fail('stale_review',409)
+    if jobs.active() and op not in ('jobs.add','jobs.ack','jobs.cancel','jobs.delete','jobs.reject',
+                                    'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog'):
+        return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
         return fail('busy', 429)
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
-                                                  'agent.start', 'agent.approve', 'agent.share')):
+                                                  'agent.start', 'agent.approve', 'agent.share',
+                                                  'jobs.approve','jobs.share')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
         return fail('invalid_request',400)
@@ -197,6 +218,11 @@ async def api(request):
 
         session_id = owner.token
         try:
+            if op.startswith('jobs.'):
+                result = await jobs.handle(op,data,core)
+                if not owner.authorized(request):
+                    return fail('login_required',401)
+                return web.json_response({'ok':result})
             if op.startswith('session.'):
                 return web.json_response({'ok': conversations.handle(op, data)})
             if op.startswith(('team.', 'agent.')):
@@ -229,7 +255,8 @@ async def api(request):
             return fail('session_storage', 503)
         except Exception as error:
             # Never include peer diagnostics, requests or passwords in a response or log.
-            allowed = {'session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
+            allowed = {'queue_full','invalid_schedule','invalid_dependency','job_referenced',
+                       'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
                        'public_required','provider_changed','budget_exhausted','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
@@ -268,6 +295,8 @@ def run():
     app.on_response_prepare.append(headers)
     app.on_cleanup.append(team.close)
     app.on_cleanup.append(agent.close)
+    app.on_startup.append(jobs.start)
+    app.on_cleanup.append(jobs.close)
     app.on_cleanup.append(conversations.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
@@ -328,4 +357,6 @@ if __name__ == '__main__':
         owner = Owner(state, secure)
         downloads = asyncio.Lock()
         gate = asyncio.Lock()
+        jobs = Jobs(conversations.db, extensions, background_core,
+                    lambda: owner.profile and not (gate.locked() or agent.active() or team.active()))
         run()

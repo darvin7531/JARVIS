@@ -214,7 +214,7 @@ class Agent:
         self.worker = asyncio.create_task(self.run(core, approved))
         return self.state
 
-    async def start(self, core, session, data):
+    async def prepare(self, core, session, data):
         require(not self.state, 'agent_exists')
         require(data.get('class') == 'public', 'public_required')
         require(set(data)=={'goal','tier','destination','max_output','steps','class','selected','grants'},
@@ -240,6 +240,9 @@ class Agent:
         self.state = dict(id=secrets.token_urlsafe(18), goal=goal, tier=data['tier'], steps=steps,
                           max_output=data['max_output'], destination=data['destination'], tokens=0,
                           events=[], answer='', stopping=False)
+
+    async def start(self, core, session, data):
+        await self.prepare(core, session, data)
         return self.launch(core)
 
     async def handle(self, core, session, op, data):

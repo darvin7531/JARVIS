@@ -39,4 +39,4 @@ compose up -d --wait --wait-timeout 60 panel
 panel=$(compose ps -q panel)
 docker exec -i "$panel" sh -c 'cat > /tmp/peer.py' < tests/fixtures/r21_project.py
 docker exec -d "$panel" /usr/bin/python3 -I /tmp/peer.py
-python3 tests/fixtures/r21_project.py "$panel"
+python3 tests/fixtures/r21_project.py "$panel" "$workspace"

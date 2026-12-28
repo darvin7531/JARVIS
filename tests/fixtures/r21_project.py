@@ -5,6 +5,7 @@ import os
 import secrets
 import subprocess
 import sys
+import time
 
 
 def peer():
@@ -13,11 +14,13 @@ def peer():
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             messages = body['messages']
             name, = [tool['function']['name'] for tool in body['tools']]
-            assert name in ('file_read','file_search')
+            assert name in ('file_read','file_search','terminal_run')
             search = name == 'file_search'
             assert 'private-field' not in str(body) and 'lab-node' not in str(body)
             if len(messages) == 1:
                 args = {'query':'never-present'} if search else {'path':'manual.txt'}
+                if name=='terminal_run':
+                    args={'runtime':'python','source':'import time; time.sleep(20)'}
                 proposal = {'index':0,'id':'file1','type':'function',
                     'function':{'name':name,'arguments':json.dumps(args)}}
                 delta, reason = {'tool_calls':[proposal]}, 'tool_calls'
@@ -56,7 +59,8 @@ def browser():
             return resp.json()['ok']
         assert post('ext.project').status==401
         invite = subprocess.check_output(['docker','exec',sys.argv[1],'cat','/data/private/invite'],text=True)
-        page.fill('#invite',invite.strip());page.fill('#password',secrets.token_urlsafe(24));page.click('#enter')
+        login=secrets.token_urlsafe(24)
+        page.fill('#invite',invite.strip());page.fill('#password',login);page.click('#enter')
         page.wait_for_selector('#kind')
         initial = ok('ext.project')
         assert initial['available'] and not initial['allow'] and ok('ext.list')['project']==[]
@@ -130,6 +134,36 @@ def browser():
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r21-terminal.png',full_page=True)
         assert not errors,errors
+        # Kill only the disposable gateway after the isolated interpreter actually starts.
+        queued,=ok('jobs.add',task=dict(task,selected=[dict(item,tool='terminal_run')],grants=[]),
+                   background=True,after=[],count=1,interval=0,at=0)
+        until=time.monotonic()+12
+        while time.monotonic()<until:
+            saved=ok('jobs.open',id=queued['id'])
+            if saved['status']=='review':
+                break
+            time.sleep(.08)
+        assert saved['status']=='review',saved.get('error')
+        ok('jobs.approve',id=queued['id'],revision=saved['revision'])
+        until=time.monotonic()+5
+        while time.monotonic()<until:
+            processes=subprocess.check_output(['docker','top',sys.argv[2],'-eo','args'],text=True)
+            if '/usr/bin/python3 -ISBu -' in processes:
+                break
+            time.sleep(.05)
+        else:
+            raise AssertionError('no approved interpreter launched')
+        subprocess.run(['docker','restart','--signal','SIGKILL',sys.argv[1]],check=True,stdout=subprocess.DEVNULL)
+        for _ in range(80):
+            if subprocess.run(['curl','-fs','-o','/dev/null',origin+'/session']).returncode==0:
+                break
+            time.sleep(.1)
+        ok('login',password=login)
+        recovered=ok('jobs.open',id=queued['id'])
+        assert recovered['status']=='failed' and recovered['error']=='uncertain_result'
+        assert post('jobs.approve',id=queued['id'],revision=saved['revision']).status>=400
+        assert ok('ctl.summary')['usage']['tool']['used']==6
+        print('R22: gateway killed while real interpreter ran; no second dispatch or charge')
         browser.close()
 
 

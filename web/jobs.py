@@ -1,0 +1,256 @@
+"""Durable owner opt-in for the local R19 loop. One panel lock, one active slice."""
+import asyncio
+import copy
+import json
+import re
+import secrets
+import time
+
+from agent import Agent, WAITING, encoded
+from extensions import require
+from team import code
+
+TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
+READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open')
+SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
+
+
+def summary(row):
+    value = dict(row)
+    value['after'] = json.loads(value.pop('parents'))
+    value['unread'] = bool(value['unread'])
+    return value
+
+
+class Jobs:
+    def __init__(self, db, extensions, core, idle):
+        self.db = db
+        self.core = core
+        self.idle = idle
+        # A detached review never borrows or evicts the interactive owner's tickets.
+        self.extensions = copy.copy(extensions)
+        self.extensions.pending = {}
+        self.wake = asyncio.Event()
+        self.current = self.worker = self.scheduler = None
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS agent_jobs(
+                id TEXT PRIMARY KEY, revision INTEGER NOT NULL, goal TEXT NOT NULL,
+                status TEXT NOT NULL, at INTEGER NOT NULL, parents TEXT NOT NULL,
+                unread INTEGER NOT NULL, tokens INTEGER NOT NULL, error TEXT, updated INTEGER NOT NULL,
+                task TEXT NOT NULL, progress TEXT NOT NULL, expires INTEGER, phase TEXT);
+        """)
+        # Never replay a claim: an interrupted transport may have taken effect.
+        with db:
+            db.execute("""UPDATE agent_jobs SET status='failed', revision=revision+1, unread=1,
+                updated=?, error=CASE WHEN phase='tool' THEN 'uncertain_result' ELSE 'agent_interrupted' END
+                WHERE status='running'""", (int(time.time()),))
+
+    async def start(self, app):
+        self.scheduler = asyncio.create_task(self.schedule())
+
+    async def close(self, app):
+        self.scheduler.cancel()
+        await asyncio.gather(self.scheduler, return_exceptions=True)
+        if self.worker:
+            self.worker.cancel()
+            await asyncio.gather(self.worker, return_exceptions=True)
+
+    def active(self):
+        return self.current is not None
+
+    def rows(self):
+        return [summary(row) for row in self.db.execute(
+            f'SELECT {SUMMARY} FROM agent_jobs ORDER BY rowid DESC')]
+
+    def get(self, identity):
+        require(type(identity) is str, 'invalid_request')
+        row = self.db.execute('SELECT * FROM agent_jobs WHERE id=?', (identity,)).fetchone()
+        require(row, 'stale_review')
+        return row
+
+    async def add(self, data, owner_core):
+        require(set(data)=={'task','background','at','after','count','interval'}
+                and data['background'] is True, 'invalid_background')
+        task, after = data['task'], data['after']
+        require(type(task) is dict and type(task.get('destination')) is dict
+                and task['destination'].get('kind')=='local' and type(task.get('selected')) is list,
+                'invalid_background')
+        require(len(encoded(task)) <= 65536, 'too_large')
+        for item in task['selected']:
+            require(type(item) is dict and ('project' in item or
+                    (item.get('builtin')=='memory' and type(item.get('host')) is str
+                     and re.fullmatch(r'[a-zA-Z0-9._-]{1,128}', item['host']))), 'invalid_background')
+        at, count, interval = data['at'], data['count'], data['interval']
+        now = int(time.time())
+        require(type(at) is int and (at == 0 or at >= now-60) and type(count) is int and 1<=count<=12
+                and type(interval) is int and (interval==0 if count==1 else 60<=interval<=2592000)
+                and (at or now)+(count-1)*interval <= now+90*86400, 'invalid_schedule')
+        require(type(after) is list and len(after)<=8 and all(type(i) is str for i in after)
+                and len(set(after))==len(after), 'invalid_dependency')
+        await Agent(self.extensions).prepare(owner_core, None, task)
+        with self.db:
+            existing = {row['id'] for row in self.rows()}
+            require(set(after)<=existing, 'invalid_dependency')
+            require(len(existing)+count<=64, 'queue_full')
+            inserted = []
+            for i in range(count):
+                identity = secrets.token_urlsafe(18)
+                self.db.execute("""INSERT INTO agent_jobs
+                    (id,revision,goal,status,at,parents,unread,tokens,updated,task,progress)
+                    VALUES (?,1,?,'queued',?,?,0,0,?,?,'{}')""",
+                    (identity,task['goal'],(at or now)+i*interval,json.dumps(after),now,encoded(task).decode()))
+                inserted.append(identity)
+        self.wake.set()
+        return [row for row in reversed(self.rows()) if row['id'] in inserted]
+
+    def finish(self, row, status, error=None, progress=None):
+        with self.db:
+            changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,revision=revision+1,
+                updated=?,unread=1,progress=?,tokens=?,phase=NULL WHERE id=? AND revision=?""",
+                (status,error,int(time.time()),encoded(progress).decode() if progress else row['progress'],
+                 progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
+            require(changed.rowcount==1,'stale_review')
+        self.wake.set()
+
+    def claim(self, row, decision=None, progress=None):
+        require(not self.active(), 'busy')
+        now = int(time.time())
+        with self.db:
+            changed = self.db.execute("""UPDATE agent_jobs SET status='running',revision=revision+1,
+                updated=?,unread=0,expires=coalesce(expires,?),phase='prepare',progress=?
+                WHERE id=? AND revision=? AND (expires IS NULL OR expires>?)""",
+                (now,now+900,encoded(progress).decode() if progress else row['progress'],row['id'],row['revision'],now))
+            require(changed.rowcount==1, 'stale_review')
+        self.current = row['id']
+        self.worker = asyncio.create_task(self.run(self.get(row['id']), decision))
+        self.worker.add_done_callback(self.release)
+
+    def release(self, worker):
+        self.worker = self.current = None
+        self.wake.set()
+
+    async def schedule(self):
+        while True:
+            self.wake.clear()
+            now = int(time.time())
+            delay = 60  # Recheck wall-clock changes, including while idle.
+            for row in self.db.execute("SELECT * FROM agent_jobs WHERE status IN ('review','share')").fetchall():
+                if row['expires'] <= now:
+                    self.finish(row,'failed','agent_expired')
+                else:
+                    delay = min(delay,row['expires']-now)
+            if not self.active():
+                states = {row['id']:row['status'] for row in self.rows()}
+                for row in self.db.execute("SELECT * FROM agent_jobs WHERE status='queued' ORDER BY at,rowid").fetchall():
+                    parents = [states[i] for i in json.loads(row['parents'])]
+                    if any(s in ('failed','cancelled','blocked') for s in parents):
+                        self.finish(row,'blocked','dependency_failed')
+                        continue
+                    if row['at'] > now:
+                        delay = min(delay,row['at']-now)
+                        break
+                    if all(s=='done' for s in parents):
+                        if self.idle():
+                            self.claim(row)
+                        else:
+                            delay = 1
+                        break
+            try:
+                await asyncio.wait_for(self.wake.wait(), delay)
+            except TimeoutError:
+                pass
+
+    async def run(self, row, decision):
+        agent = Agent(self.extensions)
+        task = json.loads(row['task'])
+        progress = json.loads(row['progress'])
+        async def core(op, data):
+            if op in ('panel.batch','panel.charge'):
+                # Commit intent before either metered boundary. No ticket is durable.
+                agent.check_time()
+                with self.db:
+                    self.db.execute('UPDATE agent_jobs SET phase=?,tokens=? WHERE id=?',
+                                    ('tool' if op=='panel.charge' else 'model',agent.state['tokens'],row['id']))
+            return await self.core(op, data)
+
+        try:
+            await agent.prepare(core, row['id'], task)
+            agent.state.update(progress, id=row['id'], status='running')
+            agent.deadline = time.monotonic() + min(900, row['expires']-time.time())
+            agent.check_time()
+            catalog = self.extensions.catalog(agent.selected)
+            for event in agent.state['events']:
+                item = catalog[event['name']][1]
+                args = json.loads(event['arguments'])
+                agent.seen.add(encoded([item,args]))
+                if 'shared' in event:
+                    agent.observations.append(dict(name=event['name'],arguments=args,result=event['shared']))
+            if decision == 'approve':
+                review = await self.extensions.propose(core,row['id'],item,args,purpose='agent.approve')
+                ticket = review.pop('ticket')
+                require(all(event[k]==v for k,v in review.items()), 'stale_review')
+                agent.state['ticket'] = ticket
+            await agent.run(core,decision=='approve')
+            agent.invalidate()
+            state = agent.state
+            if state['status']=='cancelled' and state.get('notice')=='uncertain_result':
+                state.update(status='failed',error='uncertain_result')
+            progress = {k:state[k] for k in ('events','answer','tokens')}
+            self.finish(row,state['status'],state.get('error'),progress)
+        except asyncio.CancelledError:
+            self.finish(row,'cancelled')
+            raise
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            self.finish(row,'failed',code(exc))
+        finally:
+            self.extensions.pending.clear()
+
+    async def handle(self, op, data, owner_core):
+        if op=='jobs.add':
+            return await self.add(data, owner_core)
+        if op in ('jobs.list','jobs.badge'):
+            require(not data,'invalid_request')
+            if op=='jobs.badge':
+                return self.db.execute('SELECT count(*) FROM agent_jobs WHERE unread=1').fetchone()[0]
+            return self.rows()
+        row = self.get(data.get('id'))
+        status = row['status']
+        if op=='jobs.open':
+            require(set(data)=={'id'},'invalid_request')
+            meta = {k:row[k] for k in SUMMARY.split(',')}
+            return {'events':[],'answer':'',**json.loads(row['task']),**json.loads(row['progress']),**summary(meta)}
+        keys = {'id','revision','text','class'} if op=='jobs.share' else {'id','revision'}
+        require(set(data)==keys and type(data['revision']) is int and data['revision']==row['revision'], 'stale_review')
+        if op=='jobs.ack':
+            with self.db:
+                self.db.execute('UPDATE agent_jobs SET unread=0 WHERE id=?',(row['id'],))
+        elif op=='jobs.delete':
+            require(status in TERMINAL,'stale_review')
+            require(not any(row['id'] in item['after'] for item in self.rows()), 'job_referenced')
+            with self.db:
+                self.db.execute('DELETE FROM agent_jobs WHERE id=?',(row['id'],))
+        elif op in ('jobs.cancel','jobs.reject'):
+            require(status not in TERMINAL and (op=='jobs.cancel' or status=='review'),'stale_review')
+            if status=='running':
+                require(row['id']==self.current,'stale_review')
+                self.worker.cancel()
+                await asyncio.gather(self.worker,return_exceptions=True)
+                if self.get(row['id'])['status']=='running':
+                    self.finish(row,'cancelled')
+            else:
+                self.finish(row,'cancelled')
+        elif op in ('jobs.approve','jobs.share'):
+            require(status==('review' if op=='jobs.approve' else 'share'),'stale_review')
+            progress = None
+            if op=='jobs.share':
+                require(data['class']=='public','public_required')
+                progress = json.loads(row['progress'])
+                agent = Agent(self.extensions)
+                agent.state = progress
+                agent.observations = [dict(name=e['name'],arguments=json.loads(e['arguments']),result=e['shared'])
+                                      for e in progress['events'] if 'shared' in e]
+                agent.observation(data['text'])
+            self.claim(row,'approve' if op=='jobs.approve' else 'share',progress)
+        else:
+            raise ValueError('invalid_request')
+        return True
