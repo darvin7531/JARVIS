@@ -217,6 +217,13 @@ mod tests {
         assert_eq!(report["groups"][0]["input_tokens"], 10);
         assert_eq!(report.as_object().unwrap().len(), 1);
         assert!(!report.to_string().contains("private-backend"));
+        // Old databases could record the first call after a restore as ID 0.
+        Connection::open(root.join("jarvis.sqlite3"))
+            .unwrap()
+            .execute("UPDATE inference_budget SET id=0 WHERE id=?", [id])
+            .unwrap();
+        db.execute("UPDATE calls SET reservation=0", []).unwrap();
+        assert_eq!(scheduled_stats(&root, "small").unwrap(), report);
         assert!(scheduled_stats(&root, "other").is_err());
         let other = root.join("other");
         fs::create_dir(&other).unwrap();
