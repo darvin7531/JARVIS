@@ -1,0 +1,129 @@
+"""Exercise the packaged gateway, production project socket and native model calls."""
+import http.server
+import json
+import os
+import secrets
+import subprocess
+import sys
+
+
+def peer():
+    class Model(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            messages = body['messages']
+            assert [tool['function']['name'] for tool in body['tools']] == ['file_read']
+            assert 'private-field' not in str(body) and 'lab-node' not in str(body)
+            if len(messages) == 1:
+                proposal = {'index':0,'id':'file1','type':'function',
+                    'function':{'name':'file_read','arguments':json.dumps({'path':'manual.txt'})}}
+                delta, reason = {'tool_calls':[proposal]}, 'tool_calls'
+            else:
+                assert messages[-1]['content'] == 'Atlas' and messages[-1]['role'] == 'tool'
+                delta, reason = {'content':'Проект Atlas [1]'}, 'stop'
+            self.send_response(200)
+            self.send_header('Content-Type','text/event-stream')
+            self.end_headers()
+            for event in [{'choices':[{'index':0,'delta':delta,'finish_reason':None}]},
+                          {'choices':[{'index':0,'delta':{},'finish_reason':reason}]},
+                          {'choices':[], 'usage':{'prompt_tokens':14,'completion_tokens':9,'total_tokens':23}}]:
+                self.wfile.write(('data: '+json.dumps(event)+'\n\n').encode())
+            self.wfile.write(b'data: [DONE]\n\n')
+    http.server.HTTPServer(('127.0.0.1',18124), Model).serve_forever()
+
+
+def browser():
+    from playwright.sync_api import sync_playwright, expect
+    origin = 'http://127.0.0.1:8787'
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel='chrome',headless=True)
+        page = browser.new_page(viewport={'width':1360,'height':968})
+        page.set_default_timeout(12000)
+        errors=[]
+        page.on('pageerror',lambda e: errors.append(str(e)))
+        page.on('dialog',lambda dialog: dialog.accept())
+        page.goto(origin)
+        def post(op, **data):
+            return page.request.post(origin+'/api',data=dict(op=op,data=data),
+                                     headers={'Origin':origin,'X-Panel':'1'})
+        def ok(op, **data):
+            resp=post(op,**data)
+            assert resp.status==200,(op,resp.status,resp.json().get('error'))
+            return resp.json()['ok']
+        assert post('ext.project').status==401
+        invite = subprocess.check_output(['docker','exec',sys.argv[1],'cat','/data/private/invite'],text=True)
+        page.fill('#invite',invite.strip());page.fill('#password',secrets.token_urlsafe(24));page.click('#enter')
+        page.wait_for_selector('#kind')
+        initial = ok('ext.project')
+        assert initial['available'] and not initial['allow'] and ok('ext.list')['project']==[]
+        assert post('panel.node',id='lab-node',capability='heartbeat').status==400
+        assert post('ext.propose',project=initial['revision'],tool='file_read',arguments={'path':'manual.txt'}).status>=400
+        for extra in [dict(allow=['*']),dict(allow=['ssh_read']),dict(repo='user/..'),dict(node='host;ls'),
+                      dict(allow=['file_read'],path='/data'),dict(revision='other')]:
+            settings=dict(revision=initial['revision'],allow=[],repo='',node='')
+            assert post('ext.policy',**(settings|extra)).status>=400
+        ok('ctl.budget',kind='tool',expected=0,limit=8,offline=True)
+        page.click('[data-page=project]')
+        for tool in ['file_read','file_create','file_search','git_status','terminal_run']:
+            page.check('#allow-'+tool)
+        page.click('#project-save')
+        page.wait_for_selector('#project-tool')
+        policy=ok('ext.project')
+        assert len(policy['allow'])==5
+        item=dict(project=policy['revision'],tool='file_create')
+        args=dict(path='manual.txt',text='Atlas\nprivate-field')
+        assert post('ext.propose',**item,arguments=dict(args,extra='x')).status>=400
+        assert post('ext.catalog',items=[dict(item,tool='file_edit')]).status>=400
+        assert post('ext.catalog',items=[dict(item,builtin='tasks')]).status>=400
+        proposal=ok('ext.propose',**item,arguments=args)
+        assert post('ext.execute',ticket=proposal['ticket'],arguments=args).status>=400
+        policy=ok('ext.policy',revision=item['project'],allow=policy['allow'],repo='',node='')
+        assert post('ext.execute',ticket=proposal['ticket']).status>=400
+        assert ok('ctl.summary')['usage']['tool']['used']==0
+        page.click('[data-page=project]')
+        page.select_option('#project-tool','file_create')
+        page.fill('#arg-path',args['path']);page.fill('#arg-text',args['text'])
+        page.click('#project-review');page.wait_for_selector('#approve-call')
+        page.screenshot(path='target/r21-review.png',full_page=True)
+        page.click('#approve-call');page.get_by_text('Результат · только в браузере').wait_for()
+        assert ok('ctl.summary')['usage']['tool']['used']==1
+        item=dict(project=policy['revision'],tool='file_read')
+        review=ok('ext.propose',**item,arguments={'path':args['path']})
+        assert 'private-field' in ok('ext.execute',ticket=review['ticket'])
+        assert post('ext.execute',ticket=review['ticket']).status>=400
+        url='http://127.0.0.1:18124/v1'
+        ok('save_provider',kind='local',base_url=url,models=dict.fromkeys(('t1','t2','t3'),'lab'),
+           limit=100000,max_output=512,allow_public=True)
+        task={'class':'public','tier':'t2','max_output':512,'goal':'read','steps':2,
+              'destination':dict(kind='local',base_url=url,model='lab')}
+        for tool in ['file_create','terminal_run']:
+            assert post('agent.start',**task,selected=[dict(item,tool=tool)],
+                        grants=[dict(index=0,arguments=args)]).json()['error']=='invalid_grant'
+        page.click('[data-page=agent]');page.fill('#agent-goal','Как называется проект в manual.txt?')
+        page.get_by_label('Проект / file_read',exact=False).check()
+        expect(page.locator('#agent-consent')).to_be_enabled()
+        page.check('#agent-consent');page.click('#agent-run');page.click('#agent-approve')
+        page.wait_for_selector('#agent-share')
+        assert 'private-field' in page.input_value('#agent-result')
+        page.fill('#agent-result','Atlas');page.check('#agent-public');page.click('#agent-share')
+        expect(page.locator('#agent-answer')).to_have_text('Проект Atlas [1]')
+        page.click('#agent-clear');page.wait_for_selector('#agent-goal')
+        assert ok('ctl.summary')['usage']['tool']['used']==3
+        assert ok('session.list',query='private-field')==[]
+        page.click('[data-page=project]');page.select_option('#project-tool','terminal_run')
+        page.fill('#arg-source','print(42)');page.click('#project-review');page.click('#approve-call')
+        page.get_by_text('Результат · только в браузере').wait_for()
+        assert '42' in page.inner_text('#project-result')
+        page.set_viewport_size({'width':390,'height':844})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path='target/r21-terminal.png',full_page=True)
+        assert not errors,errors
+        browser.close()
+
+
+if __name__ == '__main__':
+    if len(sys.argv)==1:
+        peer()
+    else:
+        assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
+        browser()

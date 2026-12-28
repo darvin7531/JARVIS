@@ -57,6 +57,15 @@ async def exercise(tls):
 
     async def serve(request):
         paths.append(request.path_qs)
+        if request.path.startswith('/repos/'):
+            assert 'Authorization' not in request.headers and request.method=='GET'
+            if request.path.endswith('/actions/runs'):
+                return web.json_response({'workflow_runs':[{'id':48,'name':'Checks','conclusion':'success','actor':{'id':9}}]})
+            if request.path.endswith('/issues/7'):
+                return web.json_response({'number':7,'title':'Build','body':'Inspect the build','user':{'id':55}})
+            if request.path.endswith('/pulls'):
+                return web.json_response([{'number':22,'title':'Work','state':'open'}])
+            raise AssertionError(request.path)
         assert request.headers.get('Authorization') == AUTH['Authorization']
         if request.path == '/file':
             return web.Response(body=b'abc')
@@ -154,6 +163,14 @@ async def exercise(tls):
                 addresses.pop()
                 await denied(client.fetch(f'https://other.example:{port}/file', 3, AUTH))
                 assert not paths  # trusted certificate, wrong hostname
+                import project_tools as tools
+                with patch.object(tools, 'GITHUB', base):
+                    for action, args, expected in [('github_runs',{},'Checks'),('github_pulls',{},'Work'),
+                                                   ('github_issue',{'number':7},'Inspect the build')]:
+                        text=await tools.github('lab/demo',action,args)
+                        assert expected in text and 'actor' not in text and 'user' not in text
+                    assert paths==['/repos/lab/demo/actions/runs','/repos/lab/demo/pulls','/repos/lab/demo/issues/7']
+                    paths.clear()
                 assert await client.fetch(base + '/file', 3, AUTH) == b'abc'
                 await denied(client.fetch(base + '/file', 2, AUTH))
                 assert await client.post(base + '/token', CALL['arguments'], AUTH, 5) == b'token'

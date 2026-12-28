@@ -44,4 +44,5 @@ jobs:
           path: |
             target/r1[6789]-*.png
             target/r20-*.png
+            target/r21-*.png
           retention-days: 1
