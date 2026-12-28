@@ -130,6 +130,10 @@ print(json.dumps(dict(text='Диктовка',samples=len(pcm)//2,stt_ms=1)))
         assert post({'op': 'speech.install'}).status == 409
         data = {'password': password}
         seed = post({'op': 'otp.begin', 'data': data}).json()['ok']['seed']
+        # Leave time for the owner password check before the TOTP interval rolls over.
+        remaining = 30 - time.time() % 30
+        if remaining < 4:
+            time.sleep(remaining + .05)
         code = sp.check_output(['/usr/bin/python3', '-I', '-c',
             'import sys,pyotp;print(pyotp.TOTP(sys.stdin.read()).now())'],input=seed,text=True).strip()
         assert post({'op': 'otp.enable', 'data': dict(data,code=code)}).status == 200
