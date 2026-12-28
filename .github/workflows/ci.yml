@@ -12,6 +12,8 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Check R15 installation and recovery
+        run: cargo test --locked --test r15_deployment -- --nocapture
       - name: Check R14 Control Center
         run: |
           cargo test --locked --no-fail-fast --test scheduler_worker --test r09_context center_ -- --nocapture
