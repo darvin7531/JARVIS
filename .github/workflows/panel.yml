@@ -33,6 +33,7 @@ jobs:
           python3 tests/fixtures/r16_web.py
           python3 tests/fixtures/r17_panel.py
           python3 tests/fixtures/r20_sessions.py
+          python3 tests/fixtures/r22_queue.py
       - name: Isolated stdio worker over Compose socket
         if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
         run: bash tests/fixtures/r17_stdio.sh
@@ -45,4 +46,5 @@ jobs:
             target/r1[6789]-*.png
             target/r20-*.png
             target/r21-*.png
+            target/r22-*.png
           retention-days: 1
