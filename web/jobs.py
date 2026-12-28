@@ -125,9 +125,8 @@ class Jobs:
     def finish(self, row, status, error=None, progress=None):
         with self.db:
             changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,revision=revision+1,
-                updated=?,unread=(?<>'queued'),progress=?,tokens=?,phase=NULL,
-                expires=CASE WHEN ?='queued' THEN NULL ELSE expires END WHERE id=? AND revision=?""",
-                (status,error,int(time.time()),status,status,encoded(progress).decode() if progress else row['progress'],
+                updated=?,unread=?,progress=?,tokens=?,phase=NULL WHERE id=? AND revision=?""",
+                (status,error,int(time.time()),status!='queued',encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
         self.wake.set()
