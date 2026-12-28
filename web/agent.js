@@ -266,8 +266,8 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
   }
   const title=state.stopping&&running?'Останавливаем…':labels[status];
   const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('agent-text',state.goal),
-    div('row spread',muted(`Шаги: ${events.length} из ${steps}`),muted(`Токены: ${tokens.toLocaleString('ru-RU')}`)),
-    div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})),
+    div('row spread',steps?muted(`Шаги: ${events.length} из ${steps}`):null,muted(`Токены: ${tokens.toLocaleString('ru-RU')}`)),
+    steps?div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})):null,
     muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
   if(state.error)header.append(div('failure',error(state.error)));
   if(state.notice)header.append(div('warn',error(state.notice)));
@@ -275,7 +275,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
   const cards=[header];
   if(waiting)cards.push(decision());
   if(state.answer)cards.push(panel(h('Ответ агента'),el('div',{id:'agent-answer',className:'agent-text'},state.answer),
-    muted('Номера в скобках указывают на шаги ниже. Сверьте выводы модели с переданными данными.')));
+    steps?muted('Номера в скобках указывают на шаги ниже. Сверьте выводы модели с переданными данными.'):null));
   const history=waiting?events.slice(0,-1):events;
   if(history.length)cards.push(panel(h('Ход работы'),...history.map(evidence)));
   return cards;
