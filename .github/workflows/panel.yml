@@ -19,7 +19,7 @@ jobs:
           toolchain: 1.89.0
       - name: Control, audio and provider boundary
         run: |
-          cargo test --locked --test r16_controls --test r16_provider --test r16_voice --test r17_agent --test r18_batch --no-fail-fast
+          cargo test --locked --test r16_controls --test r16_provider --test r16_voice --test r17_agent --test r18_batch --test r19_observations --no-fail-fast
           cargo test --locked --bin jarvis panel::provider
       - name: Browser lifecycle and loopback inference
         run: |
