@@ -158,7 +158,7 @@ async def api(request):
         return web.json_response({'ok': await metrics(root)})
     if gate.locked():
         return fail('busy', 429)
-    if op.startswith('panel.') or (op=='chat' and 'tools' in data):
+    if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and 'tools' in data):
         return fail('invalid_request',400)
     async with gate:
         async def core(operation, arguments):
