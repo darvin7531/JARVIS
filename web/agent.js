@@ -1,26 +1,36 @@
-export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},goal=''){
-  const root=el('fieldset',{className:'agent stack',ariaLabel:'Агент'});
-  view.append(root);
-  const ready=config?.configured&&!config.blocked&&config.allow_public&&(config.kind==='local'||config.has_key);
+const messages={
+  step_limit:'Достигнут лимит шагов. Для ответа не хватило данных.',
+  repeated_call:'Модель повторила тот же запрос. Повторный вызов остановлен.',
+  missing_evidence:'В ответе нет нужных ссылок на результаты. Проверьте шаги ниже.',
+  invalid_grant:'Проверьте разрешения: до 8 точных наборов аргументов в виде JSON-объектов, без шаблонов.',
+  agent_expired:'Срок подтверждения истёк. Обновите статус.',
+  agent_exists:'Уже есть задание. Откройте раздел «Агент» заново.',
+  invalid_request:'Проверьте цель, лимиты и выбор инструментов.',
+  tool_reported_error:'Инструмент сообщил об ошибке. Диагностика скрыта. Этот шаг нельзя использовать как подтверждение.',
+  uncertain_result:'Вызов мог выполниться. Проверьте результат у исполнителя, прежде чем повторять действие.',
+  agent_failed:'Не удалось завершить задание. Проверьте ход работы.',
+  disabled:'Инструмент отключён. Проверьте доступ в проекте или расширениях.',
+  too_large:'Сократите текст или число инструментов.'};
+export const agentError=(code,explain)=>messages[code]||explain(Error(code));
+export const labels={queued:'В очереди',blocked:'Заблокировано',running:'В работе',review:'Подтвердите вызов',share:'Проверьте результат',done:'Готово',
+  failed:'Ошибка',cancelled:'Остановлено',sent:'Передано модели',rejected:'Отклонено'};
+
+function agentFields(el){
   const check=(box,label)=>el('label',{className:'check'},box,label);
   const checkbox=(id='')=>el('input',{id,type:'checkbox',autocomplete:'off'});
   const pre=value=>el('pre',{className:'review'},typeof value==='string'?value:JSON.stringify(value,null,2));
-  const messages={
-    step_limit:'Достигнут лимит шагов. Для ответа не хватило данных.',
-    repeated_call:'Модель повторила тот же запрос. Повторный вызов остановлен.',
-    missing_evidence:'В ответе нет нужных ссылок на результаты. Проверьте шаги ниже.',
-    invalid_grant:'Проверьте разрешения: до 8 точных наборов аргументов в виде JSON-объектов, без шаблонов.',
-    agent_expired:'Срок подтверждения истёк. Обновите статус.',
-    agent_exists:'Уже есть задание. Откройте раздел «Агент» заново.',
-    invalid_request:'Проверьте цель, лимиты и выбор инструментов.',
-    tool_reported_error:'Инструмент сообщил об ошибке. Диагностика скрыта. Этот шаг нельзя использовать как подтверждение.',
-    uncertain_result:'Вызов мог выполниться. Проверьте результат у исполнителя, прежде чем повторять действие.',
-    agent_failed:'Не удалось завершить задание. Проверьте ход работы.',
-    disabled:'Инструмент отключён. Проверьте доступ в проекте или расширениях.',
-    too_large:'Сократите текст или число инструментов.'};
-  const error=code=>messages[code]||explain(Error(code));
-  const labels={running:'В работе',review:'Подтвердите вызов',share:'Проверьте результат',done:'Готово',
-    failed:'Ошибка',cancelled:'Остановлено',sent:'Передано модели',rejected:'Отклонено'};
+  return {check,checkbox,pre};
+}
+
+export const jobTime=at=>at?new Date(at*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Сразу';
+
+export async function renderAgent(view,ui,goal=''){
+  const {api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config}=ui;
+  const root=el('fieldset',{className:'agent stack',ariaLabel:'Агент'});
+  view.append(root);
+  const ready=config?.configured&&!config.blocked&&config.allow_public&&(config.kind==='local'||config.has_key);
+  const {check,checkbox,pre}=agentFields(el);
+  const error=code=>agentError(code,explain);
   let timer;
   function action(op,title,data,cls=''){
     const control=button(title,async()=>{
@@ -28,8 +38,9 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
       if(!args)return;
       clearTimeout(timer);root.disabled=true;
       try{
-        const next=await api('agent.'+op,args);
+        const next=await api(args.background?'jobs.add':'agent.'+op,args);
         if(!view.isConnected)return;
+        if(args.background)return go('jobs',next[0].id);
         if(op==='start')goal='';
         if(op==='clear')await setup();else show(next);
         window.scrollTo(0,0);
@@ -56,6 +67,7 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
     const tools=div('agent-tools stack'),schemas=stack(),choices=[],host=input('agent-host','text','web');
     const consent=checkbox('agent-consent'),statement=el('span'),permit=check(consent,statement);
     const itemFor=({item})=>item.builtin==='memory'?{...item,host:host.value}:item;
+    const background=checkbox('agent-background');
     let selected=[];
     function add(item,label,source,allowGrant=true){
       const box=checkbox(),extra=div('agent-extra stack');
@@ -69,13 +81,14 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
         extra.append(field('Без подтверждения · точные аргументы в массиве JSON',auto),
           muted('Пусто — спрашивать каждый раз. До 8 наборов на задание, без шаблонов. Локальная модель получит результаты целиком.'));
       }
-      choices.push({box,item,auto});
+      const line=div('agent-tool stack',check(box,label),extra);
+      choices.push({box,item,auto,line});
       box.onchange=()=>{
         extra.hidden=!box.checked;
         if(auto&&!box.checked)auto.value='';
         catalog();
       };
-      tools.append(div('agent-tool stack',check(box,label),extra));
+      tools.append(line);
     }
     const {servers,project}=await api('ext.list');
     for(const entry of project)add(entry.item,entry.label,'',entry.auto);
@@ -89,10 +102,11 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
       consent.checked=false;
       const auto=selected.some(c=>c.auto?.value.trim());
       statement.textContent=`Цель и выбранные схемы публичны. Разрешаю отправить их модели ${models[tier.value]} на ${base_url}.`+
-        (auto?' Разрешаю без подтверждения выполнить вызовы с указанными аргументами и передать их публичные результаты целиком этой локальной модели.':'');
+        (auto?' Разрешаю без подтверждения выполнить вызовы с указанными аргументами и передать их публичные результаты целиком этой локальной модели.':'')+
+        (background.checked?' Разрешаю сохранить задание и результаты на сервере и выполнять все запуски по расписанию даже после выхода или перезапуска сервера.':'');
     }
     async function catalog(){
-      const picked=choices.filter(c=>c.box.checked);
+      const picked=choices.filter(c=>!c.line.hidden&&c.box.checked);
       selected=picked;reset();consent.disabled=true;
       if(!picked.length)return schemas.replaceChildren();
       schemas.replaceChildren(muted('Загружаем схемы…'));
@@ -104,6 +118,47 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
       }catch(e){
         if(picked===selected)schemas.replaceChildren(div('failure',error(e.message)),row(button('Повторить',catalog)));
       }
+    }
+    const at=input('job-at','datetime-local'),count=input('job-count','number',1),interval=input('job-interval','number',3600);
+    at.required=false;count.min=1;count.max=12;interval.min=60;interval.max=2592000;
+    interval.disabled=true;interval.title='От 60 до 2 592 000 секунд';
+    count.oninput=()=>interval.disabled=count.valueAsNumber<=1;
+    const dependencies=stack(),schedule=stack(
+      muted('Только локальная модель, память и инструменты проекта. Без даты — сразу после выполнения зависимостей. Все запуски — в пределах 90 дней.'),
+      row(field('Начало · местное время',at),field('Запусков · 1–12',count),field('Интервал · секунды',interval)),dependencies);
+    schedule.hidden=true;
+    async function loadDependencies(){
+      dependencies.replaceChildren(muted('Загружаем очередь…'));
+      try{
+        const jobs=(await api('jobs.list')).filter(j=>!['cancelled','failed','blocked'].includes(j.status));
+        dependencies.replaceChildren();
+        if(!jobs.length)return;
+        const list=div('jobs-after stack');
+        for(const job of jobs){
+          const box=checkbox();box.value=job.id;
+          list.append(check(box,`${labels[job.status]} · ${job.goal} · ${jobTime(job.at)}`));
+        }
+        dependencies.append(el('strong',{},'После успешного завершения · до 8 заданий'),list);
+      }catch(e){dependencies.replaceChildren(div('failure',error(e.message)),row(button('Повторить',loadDependencies)))}
+    }
+    const run=action('start','Запустить агента',launch,'primary');
+    background.onchange=()=>{
+      schedule.hidden=!background.checked;
+      run.textContent=background.checked?'Добавить в очередь':'Запустить агента';
+      for(const {item,line} of choices)line.hidden=background.checked&&!item.project&&item.builtin!=='memory';
+      if(background.checked&&!dependencies.childElementCount)loadDependencies();
+      catalog();
+    };
+    function timing(){
+      if(!at.reportValidity()||!count.reportValidity()||!interval.reportValidity())return;
+      const start=at.value?new Date(at.value).getTime()/1000:0,now=Date.now()/1000;
+      const n=count.valueAsNumber,seconds=n>1?interval.valueAsNumber:0;
+      if((at.value&&!(start>now))||(start||now)+(n-1)*seconds>now+90*86400){
+        at.focus();return toast('Выберите будущее время. Последний запуск должен состояться в течение 90 дней.');
+      }
+      const after=Array.from(dependencies.querySelectorAll('input:checked'),box=>box.value);
+      if(after.length>8)return toast('Выберите не более 8 заданий.');
+      return {background:true,at:start,count:n,interval:seconds,after};
     }
     function launch(){
       if(!target.value.trim()){target.focus();return toast('Укажите цель задания.')}
@@ -125,19 +180,57 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
           }
         }catch{auto.focus();return toast(messages.invalid_grant)}
       }
+      const plan=background.checked&&timing();
+      if(background.checked&&!plan)return;
       if(consent.disabled||!consent.checked){consent.focus();return toast('Подтвердите передачу публичных данных.')}
       consent.checked=false;
-      return {goal:target.value,tier:tier.value,destination:{kind,base_url,model:models[tier.value]},
+      const task={goal:target.value,tier:tier.value,destination:{kind,base_url,model:models[tier.value]},
         max_output:limit.valueAsNumber,steps:steps.valueAsNumber,class:'public',selected:selected.map(itemFor),grants};
+      return plan?{task,...plan}:task;
     }
-    const form=stack(panel(field('Цель задания',target),div('agent-options',field('Модель',tier),field('Токенов на ответ',limit),field('Шагов · 1–8',steps))),
+    const form=stack(panel(field('Цель задания',target),div('agent-options',field('Модель',tier),field('Токенов на ответ',limit),field('Шагов · 1–8',steps)),
+      local?check(background,'Запустить в фоне · очередь и расписание'):muted('Фоновые задания доступны только с локальной моделью.'),schedule),
       panel(h('Инструменты на это задание'),muted('По умолчанию вы решаете, выполнять ли каждый вызов и что передать модели.'),tools,schemas),
-      panel(permit,row(action('start','Запустить агента',launch,'primary'))));
+      panel(permit,row(run)));
     form.oninput=e=>{if(e.target!==consent)reset()};
     root.replaceChildren(form);catalog();
   }
-  function decision({id,ticket,status,events,destination}){
-    const event=events.at(-1),request=()=>({id,ticket});
+  function show(state){
+    if(!view.isConnected)return;
+    const {id,status,ticket}=state;
+    const running=status==='running',waiting=status==='review'||status==='share';
+    const controls=row();
+    if(running||waiting){
+      if(!state.stopping)controls.append(action('cancel','Остановить',()=>({id}),'danger'));
+    }else controls.append(action('clear','Очистить и начать заново',()=>({id})));
+    const [header,...rest]=agentPanels(ui,state,action,()=>({id,ticket}),controls,goal);
+    root.replaceChildren(header,...rest);
+    if(!running)return;
+    async function poll(){
+      if(!header.isConnected)return;
+      try{
+        const next=await api('agent.status',{});
+        if(!header.isConnected||root.disabled)return;
+        if(!next)return await setup();
+        if(JSON.stringify(next)===JSON.stringify(state))timer=setTimeout(poll,600);
+        else show(next);
+      }catch(e){
+        if(header.isConnected&&!root.disabled)header.append(div('failure',error(e.message)),row(button('Обновить статус',()=>go('agent',goal))));
+      }
+    }
+    timer=setTimeout(poll,600);
+  }
+  const state=await api('agent.status',{});
+  if(state)show(state);else await setup();
+}
+
+export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain},state,action,request,controls,goal=''){
+  const {status,destination,events,steps,tokens}=state;
+  const running=status==='running',waiting=status==='review'||status==='share';
+  const error=code=>agentError(code,explain);
+  const {check,checkbox,pre}=agentFields(el);
+  function decision(){
+    const event=events.at(-1);
     const card=panel(h(`[${events.length}] ${event.label}`));
     if(status==='review'){
       card.append(muted('Аргументы для инструмента'),pre(event.arguments));
@@ -152,7 +245,7 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
         if(!draft.value.trim()){draft.focus();return toast('Оставьте фрагмент для модели или остановите задание.')}
         if(!consent.checked){consent.focus();return toast('Подтвердите отправку публичного фрагмента.')}
         consent.checked=false;
-        return {id,ticket,text:draft.value,class:'public'};
+        return {...request(),text:draft.value,class:'public'};
       }
       card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. В следующих запросах модель снова получит аргументы и все одобренные фрагменты этого задания.'),
         field('Текст для модели',draft),check(consent,`Текст публичный. Разрешаю передать его модели ${destination.model} на ${destination.base_url}.`),
@@ -171,43 +264,19 @@ export async function renderAgent(view,{api,el,row,div,stack,panel,button,field,
     if(event.shared)summary.append(el('span',{className:'agent-excerpt'},event.shared));
     return el('details',{className:'agent-event'},summary,body);
   }
-  function show(state){
-    if(!view.isConnected)return;
-    const {id,status,destination,events,steps,tokens}=state;
-    const running=status==='running',waiting=status==='review'||status==='share';
-    const controls=row();
-    if(running||waiting){
-      if(!state.stopping)controls.append(action('cancel','Остановить',()=>({id}),'danger'));
-    }else controls.append(action('clear','Очистить и начать заново',()=>({id})));
-    const title=state.stopping&&running?'Останавливаем…':labels[status];
-    const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('agent-text',state.goal),
-      div('row spread',muted(`Шаги: ${events.length} из ${steps}`),muted(`Токены: ${tokens.toLocaleString('ru-RU')}`)),
-      div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})),
-      muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url} · до ${state.max_output} токенов на ответ`));
-    if(state.error)header.append(div('failure',error(state.error)));
-    if(state.notice)header.append(div('warn',error(state.notice)));
-    if(goal)header.append(muted('Новая цель ждёт. Завершите текущее задание и нажмите «Очистить и начать заново».'));
-    root.replaceChildren(header);
-    if(waiting)root.append(decision(state));
-    if(state.answer)root.append(panel(h('Ответ агента'),el('div',{id:'agent-answer',className:'agent-text'},state.answer),
-      muted('Номера в скобках указывают на шаги ниже. Сверьте выводы модели с переданными данными.')));
-    const history=waiting?events.slice(0,-1):events;
-    if(history.length)root.append(panel(h('Ход работы'),...history.map(evidence)));
-    if(!running)return;
-    async function poll(){
-      if(!header.isConnected)return;
-      try{
-        const next=await api('agent.status',{});
-        if(!header.isConnected||root.disabled)return;
-        if(!next)return await setup();
-        if(JSON.stringify(next)===JSON.stringify(state))timer=setTimeout(poll,600);
-        else show(next);
-      }catch(e){
-        if(header.isConnected&&!root.disabled)header.append(div('failure',error(e.message)),row(button('Обновить статус',()=>go('agent',goal))));
-      }
-    }
-    timer=setTimeout(poll,600);
-  }
-  const state=await api('agent.status',{});
-  if(state)show(state);else await setup();
+  const title=state.stopping&&running?'Останавливаем…':labels[status];
+  const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('agent-text',state.goal),
+    div('row spread',muted(`Шаги: ${events.length} из ${steps}`),muted(`Токены: ${tokens.toLocaleString('ru-RU')}`)),
+    div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})),
+    muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
+  if(state.error)header.append(div('failure',error(state.error)));
+  if(state.notice)header.append(div('warn',error(state.notice)));
+  if(goal)header.append(muted('Новая цель ждёт. Завершите текущее задание и нажмите «Очистить и начать заново».'));
+  const cards=[header];
+  if(waiting)cards.push(decision());
+  if(state.answer)cards.push(panel(h('Ответ агента'),el('div',{id:'agent-answer',className:'agent-text'},state.answer),
+    muted('Номера в скобках указывают на шаги ниже. Сверьте выводы модели с переданными данными.')));
+  const history=waiting?events.slice(0,-1):events;
+  if(history.length)cards.push(panel(h('Ход работы'),...history.map(evidence)));
+  return cards;
 }

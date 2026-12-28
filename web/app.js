@@ -1,3 +1,4 @@
+import {renderJobs, monitorJobs} from './jobs.js';
 import {renderProject} from './project.js';
 import {sessions} from './sessions.js';
 import {renderAgent} from './agent.js';
@@ -11,6 +12,7 @@ const pages = {
   home:['Обзор','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
   chat:['Чат','M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2 M8 10h8 M8 14h5'],
   agent:['Агент','M12 3v4 M9 3h6 M4 8h16v12H4z M8 12v2 M16 12v2 M9 17h6 M2 13h2 M20 13h2'],
+  jobs:['Очередь','M4 5h10 M4 11h7 M4 17h5 M21 15a5 5 0 1 1-10 0 5 5 0 0 1 10 0 M16 12v3l2 1'],
   team:['Команда','M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4a3.5 3.5 0 0 1 0 7 M18 14a5 5 0 0 1 4 5'],
   project:['Проект','M3 5h7l2 3h9v12H3z M7 12l3 2-3 2 M13 16h4'],
   tasks:['Задачи','M9 5h12 M9 12h12 M9 19h12 M2 5l1 1 3-3 M2 12l1 1 3-3 M2 19h3'],
@@ -60,6 +62,10 @@ function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;cl
 const messages={
   invalid_project:'Проверьте параметры действия, репозиторий и идентификатор узла.',
   project_failed:'Проверьте путь, параметры и состояние проекта. Перед повтором проверьте результат.',
+  invalid_background:'Для фоновой работы выберите локальную модель, публичную память или инструменты проекта и подтвердите запуск.',
+  invalid_schedule:'Проверьте время, интервал и число запусков.',invalid_dependency:'Выберите до восьми разных заданий из очереди.',
+  queue_full:'В очереди нет места. Удалите завершённые задания.',job_referenced:'Сначала удалите зависимые задания.',
+  agent_interrupted:'Работа прервана. Автоматического повтора не будет.',dependency_failed:'Предыдущее задание не завершилось успешно.',
   project_unknown:'Связь с исполнителем прервалась. Проверьте результат, прежде чем повторить действие.',
   project_offline:'Исполнитель проекта недоступен. Проверьте сервис project.',
   node_busy:'На узле есть незавершённый запрос. Проверьте очередь узла.',
@@ -121,6 +127,7 @@ async function mount(){
   const head=el('header',{className:'row spread'},row(menu,el('h1',{id:'title'})),el('span',{id:'mode',className:'pill'}));
   $('root').replaceChildren(el('div',{id:'shell'},el('aside',{},brand(),nav,exit),el('div',{className:'backdrop',onclick:()=>$('shell').classList.remove('open')}),el('main',{},head,div('stack'))));
   document.querySelector('main > div').id='content';
+  monitorJobs(nav,{api,el});
   try{config=await api('provider');await go(config.configured?'home':'models')}
   catch(e){await go('system');toast(explain(e))}
 }
@@ -147,6 +154,7 @@ async function go(key,link){
       await render(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }
     else if(key==='extensions')await extensions.render(view,link);
+    else if(key==='jobs')await renderJobs(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     else if(key==='project')await renderProject(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,approval:extensions.approval});
     else if(key==='voice'){
       await renderVoice(view,helpers);
