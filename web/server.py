@@ -161,6 +161,7 @@ async def api(request):
         session_id = owner.token
         response = await owner.account(request, op, data)
         if session_id != owner.token:
+            jobs.plans.preview = None
             agent.forget()
             if team.active():
                 team.stop()
@@ -196,14 +197,14 @@ async def api(request):
         except ValueError:
             return fail('stale_review',409)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
-                                    'jobs.ack','jobs.cancel','jobs.delete','jobs.reject',
+                                    'jobs.ack','jobs.cancel','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog'):
         return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
         return fail('busy', 429)
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.approve', 'agent.share',
-                                                  'jobs.approve','jobs.share')):
+                                                  'jobs.approve','jobs.share','jobs.plan')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
         return fail('invalid_request',400)
@@ -220,7 +221,7 @@ async def api(request):
         session_id = owner.token
         try:
             if op.startswith('jobs.'):
-                result = await jobs.handle(op,data,core)
+                result = await jobs.handle(op,data,core,session_id)
                 if not owner.authorized(request):
                     return fail('login_required',401)
                 return web.json_response({'ok':result})

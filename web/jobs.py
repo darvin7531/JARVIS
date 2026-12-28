@@ -10,6 +10,7 @@ from agent import Agent, encoded
 from extensions import require
 from team import code
 from specialists import Specialists
+from plans import Plans, advance, prepare_turn
 
 TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
 READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles')
@@ -43,6 +44,8 @@ class Jobs:
                 task TEXT NOT NULL, progress TEXT NOT NULL, expires INTEGER, phase TEXT);
         """)
         self.specialists = Specialists(db)
+        self.plans = Plans(self.specialists)
+        self.wave = set()
         # Never replay a claim: an interrupted transport may have taken effect.
         with db:
             db.execute("""UPDATE agent_jobs SET status='failed', revision=revision+1, unread=1,
@@ -107,10 +110,11 @@ class Jobs:
             now = int(time.time())
             for identity, task, at, after, assignment in entries:
                 require(set(after)<=existing, 'invalid_dependency')
+                initial = {'stage':assignment[1]['stage'],'tokens':0} if assignment and assignment[0].get('plan') else {}
                 self.db.execute("""INSERT INTO agent_jobs
                     (id,revision,goal,status,at,parents,unread,tokens,updated,task,progress)
-                    VALUES (?,1,?,'queued',?,?,0,0,?,?,'{}')""",
-                    (identity,task['goal'],at,json.dumps(after),now,encoded(task).decode()))
+                    VALUES (?,1,?,'queued',?,?,0,0,?,?,?)""",
+                    (identity,task['goal'],at,json.dumps(after),now,encoded(task).decode(),json.dumps(initial)))
                 if assignment:
                     self.specialists.attach(identity,*assignment)
                 existing.add(identity)
@@ -121,8 +125,9 @@ class Jobs:
     def finish(self, row, status, error=None, progress=None):
         with self.db:
             changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,revision=revision+1,
-                updated=?,unread=1,progress=?,tokens=?,phase=NULL WHERE id=? AND revision=?""",
-                (status,error,int(time.time()),encoded(progress).decode() if progress else row['progress'],
+                updated=?,unread=(?<>'queued'),progress=?,tokens=?,phase=NULL,
+                expires=CASE WHEN ?='queued' THEN NULL ELSE expires END WHERE id=? AND revision=?""",
+                (status,error,int(time.time()),status,status,encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
         self.wake.set()
@@ -143,6 +148,7 @@ class Jobs:
         self.worker.add_done_callback(self.release)  # Also runs if cancelled before its first await.
 
     def release(self, worker):
+        self.wave.clear()
         self.worker = self.current = self.runner = None
         self.wake.set()
 
@@ -160,7 +166,7 @@ class Jobs:
                 states = dict(self.db.execute('SELECT id,status FROM agent_jobs'))
                 # FIFO within each ready lane, round robin between specialists and ordinary work.
                 ready = {}
-                queued = self.db.execute("""SELECT j.*,a.specialist FROM agent_jobs j
+                queued = self.db.execute("""SELECT j.*,a.specialist,a.metadata FROM agent_jobs j
                     LEFT JOIN assignments a ON a.job=j.id WHERE status='queued' ORDER BY at,j.rowid""")
                 for row in queued.fetchall():
                     parents = [states[i] for i in json.loads(row['parents'])]
@@ -180,13 +186,75 @@ class Jobs:
                     if self.last_lane in ready:
                         self.lanes.append(self.last_lane)
                     self.last_lane = self.lanes.pop(0)
-                    self.claim(ready[self.last_lane])
+                    first = ready[self.last_lane]
+                    meta = json.loads(first['metadata'] or '{}')
+                    if meta.get('plan'):
+                        peers = [r for key,r in ready.items() if key!=self.last_lane and r['metadata']
+                                 and json.loads(r['metadata'])['chain']==meta['chain']]
+                        self.claim_wave([first]+peers[:3])
+                    else:
+                        self.claim(first)
                 elif ready:
                     delay = 1
             try:
                 await asyncio.wait_for(self.wake.wait(), delay)
             except TimeoutError:
                 pass
+
+    def claim_wave(self, rows):
+        # Persist every intent before dispatching a single metered Core batch.
+        with self.db:
+            for row in rows:
+                changed = self.db.execute("""UPDATE agent_jobs SET status='running',phase='model',
+                    revision=revision+1,updated=?,unread=0 WHERE id=? AND revision=? AND status='queued'""",
+                    (int(time.time()),row['id'],row['revision']))
+                require(changed.rowcount==1,'stale_review')
+        self.current = rows[0]['id']
+        self.wave = {row['id'] for row in rows}
+        self.worker = asyncio.create_task(self.run_wave([self.get(row['id']) for row in rows]))
+        self.worker.add_done_callback(self.release)
+
+    async def run_wave(self, rows):
+        calls, pending = [], []
+        for row in rows:
+            if self.get(row['id'])['phase']=='stopping':
+                self.finish(row,'cancelled')
+                continue
+            try:
+                details = self.specialists.details(row,self.get)
+                calls.append(prepare_turn(row,details,self.get))
+                pending.append(row)
+            except ValueError as exc:
+                self.finish(row,'failed',code(exc))
+        if not calls:
+            return
+        try:
+            replies = await self.core('panel.batch',dict(calls=calls))
+        except (ValueError,OSError) as exc:
+            replies = [{'error':code(exc)} for row in pending]
+        for row, reply in zip(pending,replies,strict=True):
+            progress = json.loads(row['progress'])
+            progress['tokens'] += reply.get('tokens',0)
+            if self.get(row['id'])['phase']=='stopping':
+                self.finish(row,'cancelled',progress=progress)
+                continue
+            try:
+                status = advance(progress,reply)
+            except ValueError as exc:
+                reason = 'revision_failed' if str(exc)=='revision_failed' else code(exc)
+                self.finish(row,'failed',reason,progress)
+            else:
+                self.finish(row,status,progress=progress)
+
+    def stop_wave(self, ids):
+        with self.db:
+            for key in ids:
+                if key in self.wave:
+                    self.db.execute("UPDATE agent_jobs SET phase='stopping' WHERE id=? AND status='running'",(key,))
+                else:
+                    self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
+                        unread=1,updated=? WHERE id=? AND status='queued'""",(int(time.time()),key))
+        self.wake.set()
 
     async def run(self, row, decision):
         agent = self.runner
@@ -236,7 +304,11 @@ class Jobs:
         finally:
             self.extensions.pending.clear()
 
-    async def handle(self, op, data, owner_core):
+    async def handle(self, op, data, owner_core, session=None):
+        if op=='jobs.plan':
+            return await self.plans.propose(data,owner_core,session)
+        if op=='jobs.launch':
+            return self.enqueue(await self.plans.launch(data,owner_core,session))
         if op=='jobs.profiles':
             require(not data,'invalid_request')
             return self.specialists.profiles()
@@ -257,11 +329,18 @@ class Jobs:
         if op=='jobs.open':
             require(set(data)=={'id'},'invalid_request')
             meta = {k:row[k] for k in SUMMARY.split(',')}
-            return {'events':[],'answer':'',**json.loads(row['task']),**json.loads(row['progress']),
+            progress = json.loads(row['progress'])
+            progress.pop('draft',None)
+            return {'events':[],'answer':'',**json.loads(row['task']),**progress,
                     **summary(meta),**self.specialists.details(row,self.get)}
         keys = {'id','revision','text','class'} if op=='jobs.share' else {'id','revision'}
         require(set(data)==keys and type(data['revision']) is int and data['revision']==row['revision'], 'stale_review')
-        if op=='jobs.ack':
+        if op=='jobs.stop_plan':
+            meta = self.specialists.details(row,self.get)['specialist']
+            require(meta and meta.get('plan'),'invalid_plan')
+            self.stop_wave([r['id'] for r in self.rows() if r['specialist']
+                            and r['specialist']['chain']==meta['chain']])
+        elif op=='jobs.ack':
             with self.db:
                 self.db.execute('UPDATE agent_jobs SET unread=0 WHERE id=?',(row['id'],))
         elif op=='jobs.delete':
@@ -271,7 +350,9 @@ class Jobs:
                 self.db.execute('DELETE FROM agent_jobs WHERE id=?',(row['id'],))
         elif op in ('jobs.cancel','jobs.reject'):
             require(status not in TERMINAL and (op=='jobs.cancel' or status=='review'),'stale_review')
-            if status=='running':
+            if row['id'] in self.wave:
+                self.stop_wave([row['id']])
+            elif status=='running':
                 require(row['id']==self.current,'stale_review')
                 if self.runner.state:
                     # R19 settles an outstanding inference but blocks subsequent steps.

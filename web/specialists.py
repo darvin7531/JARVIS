@@ -118,6 +118,8 @@ class Specialists:
         if not assignment:
             return {'specialist':None}
         metadata, brief = map(json.loads,assignment)
+        if metadata.get('plan'):
+            return dict(specialist=metadata,brief=brief)
         if metadata['position']>1:
             previous = get(json.loads(row['parents'])[0])
             if previous['status']=='done':

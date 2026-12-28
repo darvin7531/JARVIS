@@ -112,6 +112,27 @@ async def exercise(state):
         assert settled['inference']['used']==after['inference']['used']+sender['tokens']+receiver['tokens']
         assert settled['tool']['used']==after['tool']['used']
         print('R23: two specialist turns, received destination:',receiver['answer'])
+        roles = []
+        for name, fact in [('Origin','Oslo'),('Destination','Kyoto')]:
+            profile = await queue.handle('jobs.profile.save',dict(role=name,
+                instructions=f'The {name.lower()} city is {fact}. Report this city name.',
+                tier='t2',max_output=128,capacity=1,steps=1,host=''),core)
+            roles.append(dict(id=profile['id'],revision=profile['revision']))
+        goal = ('Determine the origin and destination cities of the trip. Each specialist knows '
+                'their own city and should report only that city independently. Combine both city names in the final answer.')
+        draft = await queue.handle('jobs.plan',{'goal':goal,'profiles':roles,'class':'public',
+            'destination':dest,'tier':'t2','max_output':256},core)
+        rows = await queue.handle('jobs.launch',{'ticket':draft['ticket'],'class':'public','background':True},core)
+        while any(queue.get(r['id'])['status'] in ('queued','running') for r in rows):
+            await asyncio.sleep(.1)
+        reports = [await queue.handle('jobs.open',dict(id=row['id']),core) for row in rows]
+        assert len(reports)==3 and all(r['status']=='done' for r in reports),[(r['status'],r['error']) for r in reports]
+        answer = reports[-1]['answer']
+        assert all(city in answer.lower() for city in ('oslo','kyoto')),answer
+        charged = (await core('ctl.summary', {}))['usage']
+        assert charged['inference']['used']==settled['inference']['used']+draft['tokens']+sum(r['tokens'] for r in reports)
+        assert charged['tool']['used']==settled['tool']['used']
+        print('R24: proposed, verified and combined both cities:',answer)
     finally:
         await queue.close(None)
         await saved.close(None)
