@@ -100,6 +100,10 @@ class Plans:
         self.preview = None
         context = dict(goal=goal,roles=list(profiles))
         instructions = PLAN
+        if len(profiles)==2:
+            instructions += (' Return exactly two nodes, one per role. No extra node for merging or reporting. '
+                             'A coordinator combines answers separately. The only possible dependency is '
+                             'the second node on the first: [1]. For independent tasks both after arrays are [].')
         if 'guide' in data:
             guide = data['guide']
             require(type(guide) is dict and set(guide)=={'host','digest','text'},'invalid_plan')
