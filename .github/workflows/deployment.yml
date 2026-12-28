@@ -3,6 +3,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      seconds:
+        description: Sustained load in seconds (180 to 3600)
+        default: 3600
+        type: number
 permissions:
   contents: read
 env:
@@ -43,5 +48,45 @@ jobs:
         with:
           name: jarvis-linux-x86_64-${{ env.JARVIS_REVISION }}
           path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+      - run: tar -cf target/binaries.tar target/previous/jarvis target/release/jarvis
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fixture-inputs
+          path: target/binaries.tar
+          if-no-files-found: error
+          retention-days: 1
+  exercise:
+    needs: standalone
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [arch, server, systemd, soak]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.JARVIS_REVISION }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: fixture-inputs
+      - run: tar -xf binaries.tar
+      - name: Exercise packaged Core
+        timeout-minutes: 10
+        if: matrix.target != 'soak'
+        run: bash tests/fixtures/r15_${{ matrix.target }}.sh
+      - name: Exercise concurrent clients and crash recovery
+        if: matrix.target == 'soak'
+        env:
+          R15_SOAK_SECONDS: ${{ inputs.seconds || 180 }}
+        run: python3 tests/fixtures/r15_soak.py "$PWD/target/release/jarvis"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.target == 'arch'
+        with:
+          name: jarvis-arch-${{ env.JARVIS_REVISION }}
+          path: target/arch/*.pkg.tar.zst
           if-no-files-found: error
           retention-days: 14

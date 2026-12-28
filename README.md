@@ -4,6 +4,10 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
+### Installation and recovery (R15)
+
+[Install the standalone build, Arch user service or isolated Compose server](docs/R15.md). For a new workspace run `jarvis setup ROOT`, then `jarvis doctor ROOT`. Start with zero tool calls and an empty worker plan. Use `jarvis backup ROOT NEW_SNAPSHOT` and `jarvis restore SNAPSHOT NEW_ROOT` for Core state. Keep memory recovery separate.
+
 ### Local Control Center (R14)
 
 Run `jarvis center ROOT` in a trusted terminal to [start a bounded job, review a proposal and inspect the result](docs/R14.md). The console works with the existing Core workspace and worker; no web service is needed.

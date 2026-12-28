@@ -1,0 +1,15 @@
+pkgname=jarvis
+pkgver=0.1.0
+pkgrel=2
+pkgdesc='Single-owner JARVIS Core CLI and local daemon'
+arch=('x86_64')
+depends=('glibc' 'gcc-libs' 'systemd')
+options=('!strip' '!debug')
+source=('jarvis' 'jarvis.service')
+noextract=("${source[@]}")
+# Append makepkg -g output in the staging directory for this local build.
+
+package() {
+    install -Dm755 jarvis "$pkgdir/usr/bin/jarvis"
+    install -Dm644 jarvis.service "$pkgdir/usr/lib/systemd/user/jarvis.service"
+}

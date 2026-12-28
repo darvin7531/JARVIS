@@ -1,0 +1,13 @@
+[Unit]
+Description=JARVIS local worker
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/jarvis daemon --config %h/.local/state/jarvis/worker.json --socket %t/jarvis/daemon.sock
+UMask=0077
+RuntimeDirectory=jarvis
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+NoNewPrivileges=yes
+KillMode=mixed
+TimeoutStopSec=10s
