@@ -144,6 +144,7 @@ def exercise(state, peer, mcp):
         page.click('#approve-call')
         page.get_by_text('browser-note: SECRET',exact=False).first.wait_for()
         assert len(Model.seen)==1 and ok('ctl.summary')['usage']['tool']['used']==1
+        assert ok('session.list',query='')==[]  # neither a proposal nor its result is a chat turn
         assert not errors,errors
         page.click('[data-page=extensions]')
         page.wait_for_selector('#ext-url')

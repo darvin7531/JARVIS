@@ -20,7 +20,7 @@ jobs:
           docker exec ollama ollama pull qwen3:4b-instruct-2507-q4_K_M
           curl -fsS http://127.0.0.1:11434/api/tags | python3 -c 'import json,sys; model,=json.load(sys.stdin)["models"]; print(model["name"],model["digest"]); assert model["digest"] == "0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0"'
           docker exec ollama sh -c 'printf "FROM qwen3:4b-instruct-2507-q4_K_M\nPARAMETER temperature 0\nPARAMETER seed 42\n" > /tmp/Modelfile && ollama create jarvis-tools -f /tmp/Modelfile'
-      - name: Follow a public Core note with the pinned model (R19)
+      - name: Read a Core note and resume a saved conversation with the pinned model (R19–R20)
         run: |
           cargo build --locked --bin jarvis
           sudo apt-get update -qq

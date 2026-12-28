@@ -1,4 +1,4 @@
-// Preferences are scoped to this page. Never store audio, replies or transcripts.
+// Voice controls keep no audio or transcripts. Sent drafts follow the chat storage choice.
 const choices = {};
 let stopPlayback;
 let recording = false;

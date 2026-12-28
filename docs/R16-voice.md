@@ -5,7 +5,7 @@ Open **Голос** to select a server recognizer and a synthetic voice. Use **�
 - In chat, click **Диктовать**, confirm which server helper will receive the recording and grant browser microphone permission. Speak after the recording indicator appears. **Завершить** stops recording and sends it for transcription; recording also ends at 30 seconds. Press **Esc** or leave the view during recording to discard it. Review the text appended to your current draft. Only the normal chat send action submits it to the configured chat provider.
 - Click **Озвучить** under a reply to send its text to the server speaker and hear it in the browser. **Остановить** stops playback and prevents later fragments from being requested. A request already in flight may finish on the server.
 
-Use a trusted HTTPS origin or localhost with microphone access enabled. The browser needs MediaRecorder, Web Audio and support for decoding its own recordings. Neither operation uses a server sound device. The voice handlers do not persist audio, text or transcripts. Keep request and response bodies out of proxy logs.
+Use a trusted HTTPS origin or localhost with microphone access enabled. The browser needs MediaRecorder, Web Audio and support for decoding its own recordings. Neither operation uses a server sound device. The voice handlers do not persist audio, text or transcripts. Once sent, dictated text follows [chat history settings](R20.md). Keep request and response bodies out of proxy logs.
 
 ## Server setup
 

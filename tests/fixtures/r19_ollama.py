@@ -10,6 +10,7 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web'))
 from agent import Agent
 from extensions import Extensions
+from sessions import Sessions
 
 
 async def exercise(state):
@@ -22,6 +23,10 @@ async def exercise(state):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         payload = json.dumps(dict(op=op, data=data)).encode()
         out, _ = await proc.communicate(payload)
+        if op == 'chat':
+            frames = [json.loads(line) for line in out.splitlines()]
+            assert proc.returncode == 0 and 'ok' in frames[-1], frames[-1].get('error')
+            return ''.join(frame['delta'] for frame in frames[:-1]), frames[-1]['ok']['tokens']
         response = json.loads(out)
         assert proc.returncode == 0, (op, response.get('error'))
         if op == 'panel.batch':
@@ -50,7 +55,27 @@ async def exercise(state):
     assert usage['tool']['used']==1 and usage['inference']['used']==run['tokens']>0
     print('R19: local model selected memory, cited the stored fact and settled all turns')
 
+    saved = Sessions(state)
+    dest = task['destination']
+    first = {'class':'public','tier':'t2','destination':dest,
+             'text':'The two station names are Redwood and Marigold, in that order. Repeat the two names.'}
+    commit = saved.begin(first,dict(id=None,revision=0,context=False))
+    answer, first_tokens = await core('chat',first)
+    assert 'Marigold' in answer, answer
+    meta = commit(answer,first_tokens)
+    await saved.close(None)
+    saved = Sessions(state)
+    follow = dict(first,text='What was the second station name? Answer only with its name.')
+    commit = saved.begin(follow,dict(id=meta['id'],revision=meta['revision'],context=True))
+    answer, second_tokens = await core('chat',follow)
+    assert 'Marigold' in answer and 'Redwood' not in answer, answer
+    assert commit(answer,second_tokens)['used']==1
+    usage = (await core('ctl.summary', {}))['usage']
+    assert usage['inference']['used']==run['tokens']+first_tokens+second_tokens
+    await saved.close(None)
+    print('R20: resumed and answered the follow-up from the reopened conversation:',answer)
+
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 with tempfile.TemporaryDirectory() as directory:
-    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 220))
+    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 360))

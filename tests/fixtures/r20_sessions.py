@@ -74,6 +74,7 @@ def exercise(state, peer, start, stop):
             page.fill('#'+tier,'lab-'+tier)
         page.click('#save');send('Варианты')
         expect(page.locator('.reply .bubble')).to_have_text('1. Сервер 2. Ноутбук')
+        assert (state/'sessions.sqlite3').stat().st_mode & 0o077 == 0
         first,=chats('ноУтБук')
         assert first['count']==1 and first['revision']==1
         assert Peer.seen[-1]['messages']==[dict(role='user',content='Варианты')]
@@ -131,6 +132,7 @@ def exercise(state, peer, start, stop):
             return meta
         turn('Скрытый контекст',False)
         assert Peer.seen[-1]['messages']==[dict(role='user',content='Скрытый контекст')]
+        assert chats('%')==[]
         big='Начало '+('Ж'*13000)+' конец'
         turn(big,False);turn('Последний '+big,False)
         compact=turn('Продолжай',True)
@@ -139,6 +141,7 @@ def exercise(state, peer, start, stop):
         assert sum(len(m['content'].encode()) for m in messages[:-1])<=32768
         assert messages[-3]['content'].startswith('Последний') and messages[-1]['content']=='Продолжай'
         assert 'Другой разговор' not in str(messages) and 'Atlas' not in str(messages)
+        assert messages[0]['content']=='Варианты' and ' […] ' in messages[-3]['content']
         assert ok('session.open',id=first['id'])['turns'][-3]['text']==big
         failed=post('chat',**dict(req,text='Обрыв'),session=bound)
         assert 'error' in json.loads(failed.text().splitlines()[-1])
@@ -147,8 +150,11 @@ def exercise(state, peer, start, stop):
         page.click('[data-page=chat]');expect(page.locator('.mine')).to_have_count(6)
         page.click('#session-delete');expect(page.locator('.mine')).to_have_count(0)
         assert chats('Варианты')==[] and len(chats())==1
+        assert chats('Ноутбук')==[] and chats('Мои устройства')==[]
         assert post('session.open',id=first['id']).status>=400
         assert not errors,errors
+        assert not any(b'temporary-reply' in f.read_bytes() or b'provisional-only' in f.read_bytes()
+                       for f in state.glob('sessions.sqlite3*'))
         browser.close()
 
 

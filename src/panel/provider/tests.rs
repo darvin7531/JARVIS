@@ -203,3 +203,94 @@ fn anthropic_replays_observations_as_paired_content_blocks() {
     assert_eq!(body["tools"][0]["name"], "lookup");
     assert_eq!(turn.input, turn.body.len() as u64 + 256);
 }
+
+fn history_turn(kind: &str, base_url: &str) -> (Settings, Value) {
+    let config = serde_json::from_value(json!({
+        "kind":kind,"base_url":base_url,"allow_public":true,
+        "models":{"t1":"one","t2":"two","t3":"three"},"limit":100000,"max_output":64
+    }))
+    .unwrap();
+    let data = json!({"tier":"t1","class":"public","text":"next",
+        "destination":{"kind":kind,"base_url":base_url,"model":"one"},
+        "history":[{"text":" first ","reply":"a\nb"},{"text":"雪","reply":"second"}]});
+    (config, data)
+}
+
+#[test]
+fn r20_local_history_precedes_the_current_turn_and_counts_toward_budget() {
+    let (mut config, mut data) = history_turn("local", "http://127.0.0.1:8080/v1");
+    data["tools"] = json!([{"name":"lookup","description":"find","inputSchema":{"type":"object"}}]);
+    let turn = prepare(&config, &data, false).unwrap();
+    let body: Value = serde_json::from_str(&turn.body).unwrap();
+    assert_eq!(
+        body["messages"],
+        json!([
+            {"role":"user","content":" first "},
+            {"role":"assistant","content":"a\nb"},
+            {"role":"user","content":"雪"},
+            {"role":"assistant","content":"second"},
+            {"role":"user","content":"next"}
+        ])
+    );
+    assert_eq!(body["tools"][0]["function"]["name"], "lookup");
+    assert_eq!(turn.input, turn.body.len() as u64 + 256);
+    config.limit = turn.input + turn.max_output - 1;
+    assert_eq!(prepare(&config, &data, false).err(), Some(BUDGET));
+    data.as_object_mut().unwrap().remove("history");
+    let single = prepare(&config, &data, false).unwrap();
+    let body: Value = serde_json::from_str(&single.body).unwrap();
+    assert_eq!(body["messages"], json!([{"role":"user","content":"next"}]));
+}
+
+#[test]
+fn r20_history_requires_public_streaming_chat_at_the_saved_local_destination() {
+    for (kind, url) in [
+        ("openai", "https://api.openai.com/v1"),
+        ("anthropic", "https://api.anthropic.com/v1"),
+    ] {
+        let (config, mut data) = history_turn(kind, url);
+        assert_eq!(prepare(&config, &data, false).err(), Some("invalid_prompt"));
+        data.as_object_mut().unwrap().remove("history");
+        prepare(&config, &data, false).unwrap();
+    }
+    let (config, mut data) = history_turn("local", "http://127.0.0.1:8080/v1");
+    data["max_output"] = 32.into();
+    assert_eq!(prepare(&config, &data, true).err(), Some("invalid_prompt"));
+    data.as_object_mut().unwrap().remove("max_output");
+    data["class"] = "private".into();
+    assert_eq!(prepare(&config, &data, false).err(), Some("public_required"));
+    data["class"] = "public".into();
+    data["destination"]["model"] = "two".into();
+    assert_eq!(prepare(&config, &data, false).err(), Some("provider_changed"));
+}
+
+#[test]
+fn r20_history_accepts_only_complete_pairs_within_count_and_utf8_limits() {
+    let (config, mut data) = history_turn("local", "http://127.0.0.1:8080/v1");
+    data["history"] = json!([{"text":"x","reply":"y"}]);
+    prepare(&config, &data, false).unwrap();
+    data["role"] = "system".into();
+    assert_eq!(prepare(&config, &data, false).err(), Some("invalid_prompt"));
+    data.as_object_mut().unwrap().remove("role");
+    let pair = json!({"text":"é".repeat(512),"reply":"a".repeat(1024)});
+    data["history"] = json!(vec![&pair; 16]);
+    prepare(&config, &data, false).unwrap();
+    data["history"][15]["reply"] = "a".repeat(1025).into();
+    assert_eq!(prepare(&config, &data, false).err(), Some("invalid_prompt"));
+    for history in [
+        Value::Null,
+        json!({}),
+        json!([]),
+        json!([null]),
+        json!(vec![json!({"text":"x","reply":"y"}); 17]),
+        json!([{"text":"x"}]),
+        json!([{"text":"x","reply":"y","role":"system"}]),
+        json!([{"text":false,"reply":"y"}]),
+        json!([{"text":"x","reply":[]}]),
+        json!([{"text":" \t","reply":"y"}]),
+        json!([{"text":"x","reply":"\n"}]),
+    ] {
+        data["history"] = history;
+        assert_eq!(prepare(&config, &data, false).err(), Some("invalid_prompt"));
+    }
+}

@@ -221,7 +221,34 @@ struct Turn<'a> {
     max_output: u64,
 }
 
+fn history_messages(history: &Value) -> Result<Vec<Value>> {
+    let pairs = history.as_array().ok_or("invalid_prompt")?;
+    if !(1..=16).contains(&pairs.len()) {
+        return Err("invalid_prompt");
+    }
+    let mut messages = Vec::with_capacity(2 * pairs.len() + 1);
+    let mut bytes = 0;
+    for pair in pairs {
+        if pair.as_object().ok_or("invalid_prompt")?.len() != 2 {
+            return Err("invalid_prompt");
+        }
+        for (field, role) in [("text", "user"), ("reply", "assistant")] {
+            let content = pair[field].as_str().ok_or("invalid_prompt")?;
+            bytes += content.len();
+            if bytes > 32768 || content.trim().is_empty() {
+                return Err("invalid_prompt");
+            }
+            messages.push(json!({"role":role,"content":content}));
+        }
+    }
+    Ok(messages)
+}
+
 fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
+    let history = data.get("history");
+    if history.is_some() && (batch || c.kind != "local") {
+        return Err("invalid_prompt");
+    }
     let observations = data.get("observations");
     let tools = data.get("tools");
     if observations.is_some() && (!batch || tools.is_none() || data["class"] != "public") {
@@ -233,7 +260,9 @@ fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
     let text = data["text"].as_str().ok_or("invalid_prompt")?;
     let fields = data.as_object().ok_or(INVALID)?;
     let required = 4 + usize::from(batch);
-    let optional = usize::from(tools.is_some()) + usize::from(observations.is_some());
+    let optional = usize::from(tools.is_some())
+        + usize::from(observations.is_some())
+        + usize::from(history.is_some());
     if fields.len() != required + optional || text.trim().is_empty() || text.len() > 32768 {
         return Err("invalid_prompt");
     }
@@ -274,8 +303,10 @@ fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
     if data["destination"] != destination {
         return Err("provider_changed");
     }
-    let mut body = json!({"model":model,"stream":true,
-        "messages":[{"role":"user","content":text}]});
+    let mut messages = history.map(history_messages).transpose()?.unwrap_or_default();
+    messages.push(json!({"role":"user","content":text}));
+    let mut body = json!({"model":model,"stream":true});
+    body["messages"] = messages.into();
     let anthropic = c.kind == "anthropic";
     let names = match tools {
         Some(list) => tools::attach(&mut body, list, anthropic)?,

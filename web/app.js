@@ -1,3 +1,4 @@
+import {sessions} from './sessions.js';
 import {renderAgent} from './agent.js';
 import {renderTeam} from './team.js';
 import {extensionUI, intent} from './extensions.js';
@@ -52,9 +53,12 @@ function orbit(){
   for(let r of [12,22,32,104])mark.append(svg('circle',{r,stroke:'#96f9df','stroke-dasharray':r>32?'1 5':'none',opacity:.36,'stroke-width':1,fill:'none'}));
   mark.append(svg('circle',{r:5,fill:'#96f9df'}));return mark;
 }
-let timer,session,config,section,turns=[],pending=false,refresh;
+let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
-const messages={team_exists:'Сначала завершите текущую команду.',team_failed:'Не удалось получить ответ команды.',
+const messages={session_stale:'Диалог изменён или удалён в другой вкладке. Откройте его заново.',
+  sessions_full:'Недостаточно места в истории. Начните новый диалог или удалите ненужные беседы.',
+  session_storage:'Не удалось открыть историю. Проверьте место на диске и права панели.',
+  team_exists:'Сначала завершите текущую команду.',team_failed:'Не удалось получить ответ команды.',
   skill_changed:'Инструкция изменилась. Выберите навык заново.',tool_budget:'Исчерпан лимит вызовов. Увеличьте его в разделе «Система».',
   stale_review:'Подтверждение устарело. Откройте проверку заново.',local_only:'Сетевой доступ запрещён политикой Core.',
   no_tools:'Сервер не предоставил инструменты.',remote_failed:'Проверьте HTTPS-адрес, доступ и протокол MCP.',
@@ -126,7 +130,7 @@ async function go(key,link){
   try{
     if(key==='home')await home(view);
     else if(key==='models'){config=await api('provider');models(view)}
-    else if(key==='chat')chat(view);
+    else if(key==='chat')await chat(view,link);
     else if(key==='team'||key==='agent'){
       $('toast').hidden=true;
       config=await api('provider');
@@ -192,12 +196,17 @@ function models(view){
     e.preventDefault();submit.disabled=true;
     const data={kind:kind.value,base_url:url.value.trim(),models:Object.fromEntries(ids.map(i=>[i.id,i.value.trim()])),limit:+limit.value,max_output:+out.value,allow_public:kind.value==='local'||allow.checked};
     if(key.value&&kind.value!=='local')data.key=key.value;
-    try{config=await api('save_provider',data);key.value='';turns=[];await go('chat')}
+    try{config=await api('save_provider',data);key.value='';await go('chat',{id:null})}
     catch(e){toast(explain(e))}finally{submit.disabled=false}
   };view.append(form);
 }
-function chat(view){
+async function chat(view,requested){
+  const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config};
+  const thread=div('thread');
   if(!ready()){
+    const saved=await sessions(ui,null,null,requested);
+    view.append(saved.bar,thread);
+    for(const turn of saved.turns)display(turn);
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
     const run=()=>{const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
@@ -205,9 +214,10 @@ function chat(view){
     view.append(panel(h('Подключение модели'),muted(reason),row(button('Настроить модель',()=>go('models'),'primary'))),
       panel(h('Установка без модели'),command,row(button('Открыть проверку',run))));return;
   }
-  const thread=div('thread'),draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
+  const draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
   const tier=select('tier',Object.fromEntries(Object.entries(config.models).map(([id,name])=>[id,`${id.toUpperCase()} · ${name}`])));
   tier.ariaLabel='Модель';tier.value='t2';
+  const saved=await sessions(ui,draft,tier,requested);
   function display(turn){
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(div('pill',turn.model));
     thread.append(mine,div('reply',meta,reply));
@@ -219,11 +229,10 @@ function chat(view){
     draw();return draw;
   }
   const empty=div('empty',orbit(),h('Чем помочь?'),muted('Включите инструменты или напишите «Подключи MCP» и вставьте ссылку.'));
-  if(!turns.length)thread.append(empty);else for(const turn of turns)display(turn);
+  if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
   const send=button('Отправить',submit,'primary');send.id='send';send.append(icon('M4 12h16 M14 6l6 6-6 6'));
   const check=el('input',{type:'checkbox'}),cloud=config.kind!=='local';
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
-  const clear=button('Очистить чат',()=>{if(!pending){turns=[];go('chat')}},'ghost');
   const note=cloud?el('label',{className:'check'},check,`Текст и выбранные схемы публичны. Передать на ${new URL(config.base_url).hostname}`):null;
   draft.oninput=()=>check.checked=false;
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
@@ -235,24 +244,29 @@ function chat(view){
     if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
-    turns.push(turn);empty.remove();draft.value='';check.checked=false;
-    pending=send.disabled=tier.disabled=mic.disabled=clear.disabled=true;
+    const selection=saved.request();
+    empty.remove();draft.value='';check.checked=false;
+    pending=send.disabled=tier.disabled=mic.disabled=true;saved.busy(true);
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
-      const answer=await api('chat',{...tools.consume(),tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
+      const answer=await api('chat',{...tools.consume(),...(selection?{session:selection}:{}),tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
       });turn.tokens=answer.tokens;
+      if(answer.session)saved.commit(answer.session);
+      if(answer.unsaved)turn.failed='Ответ получен, но не сохранён. Проверьте место на диске.';
       if(answer.proposal){
         if(!turn.reply)turn.reply='Предложен вызов инструмента.';
         thread.append(extensions.approval(answer.proposal,draft));
         window.scrollTo(0,document.body.scrollHeight);
       }
-    }catch(e){turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.'}
-    finally{pending=send.disabled=tier.disabled=mic.disabled=clear.disabled=false;draw();draft.focus()}
+    }catch(e){
+      turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
+      if(e.message==='session_stale'&&!draft.value)draft.value=turn.text;
+    }finally{pending=send.disabled=tier.disabled=mic.disabled=false;saved.busy(false);draw();draft.focus()}
   }
-  view.append(div('chat',div('row spread',muted('Только в этой вкладке · история не отправляется'),clear),thread,
-    div('panel compose stack',tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
+  view.append(div('chat',saved.bar,thread,
+    div('panel compose stack',saved.context,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
 }
 function metric(label,value,max,unit,path){
   const n=unit==='%'?value:value/2**30;

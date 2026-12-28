@@ -10,6 +10,7 @@ import resource
 import secrets
 import shutil
 import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -25,6 +26,7 @@ import speech
 from extensions import Extensions
 from team import Team
 from agent import Agent
+from sessions import Sessions
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 MAX = 2_100_000
@@ -71,7 +73,7 @@ async def metrics(root):
             'disk': [disk.used, disk.total], 'daemon': active}
 
 
-async def invoke(request, op, data, review=None):
+async def invoke(request, op, data, review=None, save=None):
     payload = json.dumps({'op': op, 'data': data}, ensure_ascii=False).encode()
     if len(payload) > MAX:
         return fail('too_large', 413)
@@ -79,6 +81,7 @@ async def invoke(request, op, data, review=None):
         env=ENV, start_new_session=True, limit=6_000_000, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     stream = None
+    chunks = []
     try:
         async with asyncio.timeout(90):
             proc.stdin.write(payload)
@@ -92,6 +95,8 @@ async def invoke(request, op, data, review=None):
                 if not owner.authorized(request):
                     raise PermissionError()
                 if 'delta' in result and op == 'chat':
+                    if save:
+                        chunks.append(result['delta'])
                     if stream is None:
                         stream = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson'})
                         await stream.prepare(request)
@@ -102,10 +107,17 @@ async def invoke(request, op, data, review=None):
                     raise ValueError()
                 if review and 'proposal' in result.get('ok', {}):
                     result['ok']['proposal'] = await review(result['ok']['proposal'])
-                    line = (json.dumps(result)+'\n').encode()
+                elif save and 'ok' in result and chunks and not status:
+                    # Persist only complete, metered text. Proposals and partial deltas are not history.
+                    reply = ''.join(chunks)
+                    if reply.strip():
+                        try:
+                            result['ok']['session'] = save(reply, result['ok']['tokens'])
+                        except (sqlite3.Error, ValueError, OSError):
+                            result['ok']['unsaved'] = True
                 if stream is None:
                     return web.json_response(result, status=400 if 'error' in result else 200)
-                await stream.write(line)
+                await stream.write((json.dumps(result)+'\n').encode())
                 return stream
     except (TimeoutError, OSError, ValueError, PermissionError):
         if stream is None:
@@ -171,7 +183,7 @@ async def api(request):
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.approve', 'agent.share')):
         return fail('busy', 429)
-    if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and 'tools' in data):
+    if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
         return fail('invalid_request',400)
     async with gate:
         async def core(operation, arguments):
@@ -185,6 +197,8 @@ async def api(request):
 
         session_id = owner.token
         try:
+            if op.startswith('session.'):
+                return web.json_response({'ok': conversations.handle(op, data)})
             if op.startswith(('team.', 'agent.')):
                 runner = agent if op.startswith('agent.') else team
                 result = await runner.handle(core, session_id, op, data)
@@ -197,6 +211,10 @@ async def api(request):
                 if not owner.authorized(request):
                     return fail('login_required',401)
                 return web.json_response({'ok':result})
+            save = None
+            if op == 'chat' and 'session' in data:
+                selection = data.pop('session')
+                save = conversations.begin(data, selection)
             if op=='chat' and 'selected' in data:
                 catalog = extensions.catalog(data.pop('selected'))
                 data['tools'] = [spec for spec,_ in catalog.values()]
@@ -205,11 +223,13 @@ async def api(request):
                     item = catalog[proposal['name']][1]
                     return await extensions.propose(core,session_id,item,proposal['arguments'])
 
-                return await invoke(request,op,data,review)
-            return await invoke(request,op,data)
+                return await invoke(request,op,data,review,save)
+            return await invoke(request,op,data,save=save)
+        except sqlite3.Error:
+            return fail('session_storage', 503)
         except Exception as error:
             # Never include peer diagnostics, requests or passwords in a response or log.
-            allowed = {'invalid_plan','team_exists','busy','team_failed','skill_changed',
+            allowed = {'session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
                        'public_required','provider_changed','budget_exhausted','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
@@ -247,12 +267,13 @@ def run():
     app.on_response_prepare.append(headers)
     app.on_cleanup.append(team.close)
     app.on_cleanup.append(agent.close)
+    app.on_cleanup.append(conversations.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
-                 'team.js', 'team.css', 'agent.js', 'agent.css']:
+                 'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,
@@ -301,6 +322,7 @@ if __name__ == '__main__':
         extensions = Extensions(state,origin)
         team = Team(extensions)
         agent = Agent(extensions)
+        conversations = Sessions(state)
         owner = Owner(state, secure)
         downloads = asyncio.Lock()
         gate = asyncio.Lock()
