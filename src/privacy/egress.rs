@@ -1,6 +1,6 @@
 //! A single reviewed request, no redirect, retry, fallback or executable response.
 use super::*;
-use jarvis::secret_store::{CredentialRef, SecretStore};
+use jarvis::secret_store::{CredentialRef, Secret, SecretStore};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -16,7 +16,7 @@ struct Grant {
     session: String,
     child: String,
     request: String,
-    transport: Transport,
+    transport: Transport<String>,
     model: String,
     token_limit: u64,
     max_calls: u8,
@@ -27,9 +27,9 @@ struct Grant {
 
 #[derive(Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Transport {
+enum Transport<T> {
     Fixture(u16),
-    Openai(String),
+    Openai(T),
 }
 
 fn permit(root: &Path) -> Result<Grant> {
@@ -153,11 +153,9 @@ fn payload(grant: &Grant, envelope: &Envelope) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn exchange(root: &Path, grant: &Grant, bytes: &[u8]) -> Result<Vec<u8>> {
-    // Both headers and the JSON body travel on stdin, not in argv, the environment or a file.
-    let mut config = Vec::with_capacity(8192);
-    let url = match &grant.transport {
-        Transport::Fixture(port) => format!("http://127.0.0.1:{port}/v1/chat/completions"),
+fn prepare(root: &Path, transport: &Transport<String>) -> Result<Transport<Secret>> {
+    match transport {
+        Transport::Fixture(port) => Ok(Transport::Fixture(*port)),
         Transport::Openai(reference) => {
             let key = CredentialRef::parse(reference).map_err(|_| BLOCK)?;
             let secret = SecretStore::open(&root.join("credentials"))
@@ -171,6 +169,17 @@ fn exchange(root: &Path, grant: &Grant, bytes: &[u8]) -> Result<Vec<u8>> {
             {
                 return Err(BLOCK);
             }
+            Ok(Transport::Openai(secret))
+        }
+    }
+}
+
+fn exchange(transport: Transport<Secret>, bytes: &[u8]) -> Result<Vec<u8>> {
+    // Both headers and the JSON body travel on stdin, not in argv, the environment or a file.
+    let mut config = Vec::with_capacity(8192);
+    let url = match transport {
+        Transport::Fixture(port) => format!("http://127.0.0.1:{port}/v1/chat/completions"),
+        Transport::Openai(secret) => {
             config.extend_from_slice(b"header = \"Authorization: Bearer ");
             config.extend_from_slice(secret.expose());
             config.extend_from_slice(b"\"\n");
@@ -296,6 +305,7 @@ pub(super) fn send(
     {
         return Err(BLOCK);
     }
+    let transport = prepare(root, &grant.transport)?;
     tx.execute(
         "INSERT INTO dispatch VALUES(?1,?2,'pending',?3,NULL,unixepoch())",
         params![
@@ -315,7 +325,7 @@ pub(super) fn send(
         return Err(BLOCK);
     }
     live(db, &r, &grant)?;
-    let output = exchange(root, &grant, &bytes)?;
+    let output = exchange(transport, &bytes)?;
     let response: Completion = serde_json::from_slice(&output).map_err(|_| BLOCK)?;
     let counts = response.usage;
     if counts.prompt_tokens.checked_add(counts.completion_tokens) != Some(counts.total_tokens)

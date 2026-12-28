@@ -659,7 +659,10 @@ fn model_loop_cases(cases: &[(&'static str, &'static str)]) {
                 r"\u{433}\u{43e}\u{442}\u{43e}\u{432}\u{43e}: \\u{41}"
             );
             assert_eq!(view["truncated"], false);
-            assert_eq!(next_prompt.get("value").is_none(), case == "escaped_compact");
+            assert_eq!(
+                next_prompt.get("value").is_none(),
+                case == "escaped_compact"
+            );
             let instructions = next_prompt["instructions"].as_str().unwrap();
             assert!(instructions.contains("Decode"), "{case}: {instructions}");
             assert!(instructions.contains("doubled backslashes"));

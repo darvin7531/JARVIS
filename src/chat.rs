@@ -550,6 +550,7 @@ pub enum Reply {
     Decision,
     Side,
     Observation { final_step: bool, compact: String },
+    Report,
     Claim,
     Choice(Vec<String>),
     Reflection(Vec<String>),
@@ -597,7 +598,7 @@ pub fn agent_inference(
         Reply::Reflection(_) => Role::Memory,
         Reply::Claim => Role::Reviewer,
         Reply::Side => Role::Conversation,
-        Reply::Decision | Reply::Observation { .. } => Role::Executor,
+        Reply::Decision | Reply::Observation { .. } | Reply::Report => Role::Executor,
     };
     configured_inference(
         config,
@@ -818,6 +819,10 @@ fn configured_inference(
             window: budget.max_input_tokens,
         }
     };
+    // An empty /api/generate prompt loads the model without generation usage.
+    if model.provider.is_ollama() && selected_prompt.is_empty() {
+        return Err("invalid_prompt");
+    }
     let sample = model.context.as_ref().map(|profile| {
         context::sample(
             profile,
