@@ -131,10 +131,11 @@ class Plans:
         return dict(ticket=ticket,nodes=nodes,access=rights,tokens=reply['tokens'],destinations=[t['destination'] for t in targets])
 
     async def launch(self, data, core, session):
-        require(set(data)=={'ticket','background','class'} and data['class']=='public'
+        require(set(data)-{'auto'}=={'ticket','background','class'} and data['class']=='public'
                 and data['background'] is True,'invalid_background')
         draft = self.preview
         require(draft and session==draft['session'] and draft['ticket']==data['ticket'],'stale_review')
+        require(data.get('auto',False) is any(scope['grants'] for scope in draft['access']),'invalid_grant')
         config = await core('provider',{})
         require(self.preview is draft and time.monotonic()<draft['expires'],'stale_review')
         local(config)

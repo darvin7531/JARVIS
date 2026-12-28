@@ -18,6 +18,17 @@ export function monitorJobs(nav,{api,el}){
   queueMicrotask(poll);
 }
 
+export function jobPermissions({el,muted},{selected,grants}){
+  const lines=[];
+  for(const [index,item] of selected.entries()){
+    const name=item.builtin?`Память · ${item.host}`:`Проект · ${item.tool}`;
+    const args=grants.filter(g=>g.index===index).map(g=>g.arguments);
+    lines.push(muted(name+(args.length?' · без подтверждения только для:':' · с подтверждением')));
+    if(args.length)lines.push(el('pre',{className:'review',tabIndex:0},JSON.stringify(args,null,2)));
+  }
+  return lines;
+}
+
 export async function renderJobs(view,ui,id){
   const {api,el,row,div,stack,panel,button,select,field,muted,toast,go,explain}=ui;
   const list=div('jobs-list stack'),detail=el('fieldset',{className:'agent stack',ariaLabel:'Задание'});
@@ -70,11 +81,14 @@ export async function renderJobs(view,ui,id){
     progress.replaceChildren(div('row spread',el('strong',{ariaLive:'polite'},`План · готово ${completed} из ${job.specialist.total}`),stop));
     for(const item of group){
       const s=item.specialist;
-      const link=button('',()=>{
-        if(item.id===id)return;
-        profile.value=status.value='';
-        selectJob(item.id);
-      },'plan-job');
+      const waiting=item.status==='review'||item.status==='share';
+      const link=button('',async()=>{
+        if(item.id!==id){
+          profile.value=status.value='';
+          await selectJob(item.id);
+        }
+        if(waiting&&shown?.id===item.id)detail.querySelector('#plan-decision')?.focus();
+      },waiting?'plan-job warn':'plan-job');
       if(item.id===job.id)link.ariaCurrent='true';
       const after=item.after.map(dep=>group.find(j=>j.id===dep)?.specialist.position).join(', ');
       link.append(el('span',{},`${s.position}. ${s.role}${after?' · после '+after:''}`),el('span',{},labels[item.status]));
@@ -93,7 +107,7 @@ export async function renderJobs(view,ui,id){
       header.prepend(el('strong',{className:'accent'},assigned(job)));
       if(plan){
         const stages={work:'Подготовка ответа',check:'Проверка',revise:'Доработка',recheck:'Повторная проверка'};
-        if(active(job)&&job.stage!=='join')header.append(el('strong',{},stages[job.stage]));
+        if(['running','queued'].includes(job.status)&&job.stage!=='join')header.append(el('strong',{},stages[job.stage]));
         if(job.brief.task)header.append(div('agent-text',job.brief.task));
         if(job.feedback)header.append(div('agent-text',el('strong',{},'Замечания координатора: '),job.feedback));
         header.append(progress);
@@ -112,14 +126,7 @@ export async function renderJobs(view,ui,id){
       const parent=items.find(item=>item.id===dependency);
       if(parent)settings.append(muted(`После: ${assigned(parent)} · ${parent.goal} · ${jobTime(parent.at)}`));
     }
-    const permissions=el('details',{},el('summary',{},'Инструменты и разрешения'));
-    for(const [index,item] of job.selected.entries()){
-      const name=item.builtin?`Память · ${item.host}`:`Проект · ${item.tool}`;
-      const grants=job.grants.filter(g=>g.index===index).map(g=>g.arguments);
-      permissions.append(muted(name+(grants.length?' · без подтверждения только для:':' · с подтверждением')));
-      if(grants.length)permissions.append(el('pre',{className:'review'},JSON.stringify(grants,null,2)));
-    }
-    if(job.selected.length)settings.append(permissions);
+    if(job.selected.length)settings.append(el('details',{},el('summary',{},'Инструменты и разрешения'),...jobPermissions(ui,job)));
     header.append(settings);
     detail.replaceChildren(header,...rest);
     shown=job;

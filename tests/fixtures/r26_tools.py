@@ -64,6 +64,10 @@ def exercise(ok, request, wait, ref, restart, task):
         plan = ok('jobs.plan',**base,goal='tools '+goal,profiles=[plain,dict(lookup,selected=[memory],grants=grants)])
         assert plan['access']==[dict(selected=[memory],grants=grants,steps=2),dict(selected=[],grants=[],steps=0)]
         launch = {'class':'public','background':True,'ticket':plan['ticket']}
+        if grants:
+            assert request('jobs.launch',launch,True)=='invalid_grant'
+            assert request('jobs.launch',dict(launch,auto=1),True)=='invalid_grant'
+            launch['auto'] = True
         request('jobs.launch',dict(launch,grants=auto),True)
         return ok('jobs.launch',**launch)
     for invalid in [dict(selected=[dict(memory,host='other')]),dict(selected=[memory,memory]),

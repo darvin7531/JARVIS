@@ -177,7 +177,7 @@ async def exercise(state):
                 'Combine the code and site in the final answer.')
         plan = await queue.handle('jobs.plan',{'goal':goal,'profiles':roles,'class':'public',
             'destination':dest,'tier':'t2','max_output':256},core)
-        rows = await queue.handle('jobs.launch',{'ticket':plan['ticket'],'class':'public','background':True},core)
+        rows = await queue.handle('jobs.launch',{'ticket':plan['ticket'],'class':'public','background':True,'auto':True},core)
         while any(queue.get(r['id'])['status'] in ('queued','running') for r in rows):
             if any(queue.get(r['id'])['status'] in ('review','share') for r in rows):
                 break

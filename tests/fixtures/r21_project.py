@@ -69,7 +69,7 @@ def project_plan(ok, post, task, policy):
         return dict(data,goal=goal,profiles=[dict(worker,selected=tools,grants=grants),reporter])
     def preview(goal):
         ticket = ok('jobs.plan',**proposal(goal))['ticket']
-        return {'ticket':ticket,'background':True,'class':'public'}
+        return {'ticket':ticket,'background':True,'class':'public','auto':goal=='workspace'}
     invalid = proposal('workspace')
     invalid['profiles'][0]['grants']=[dict(index=0,arguments=dict(path='review.txt',text='ready'))]
     assert post('jobs.plan',**invalid).json()['error']=='invalid_grant'

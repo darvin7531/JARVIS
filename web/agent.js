@@ -226,12 +226,14 @@ export async function renderAgent(view,ui,goal=''){
 
 export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain},state,action,request,controls,goal=''){
   const {status,destination,events,steps,tokens}=state;
+  const coordinator=state.brief?.coordinator?.destination;
   const running=status==='running',waiting=status==='review'||status==='share';
   const error=code=>agentError(code,explain);
   const {check,checkbox,pre}=agentFields(el);
   function decision(){
     const event=events.at(-1);
     const card=panel(h(`[${events.length}] ${event.label}`));
+    if(coordinator){card.id='plan-decision';card.tabIndex=-1}
     if(status==='review'){
       card.append(muted('Аргументы для инструмента'),pre(event.arguments));
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
@@ -247,8 +249,13 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
         consent.checked=false;
         return {...request(),text:draft.value,class:'public'};
       }
-      card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. В следующих запросах модель снова получит аргументы и все одобренные фрагменты этого задания.'),
-        field('Текст для модели',draft),check(consent,`Текст публичный. Разрешаю передать его модели ${destination.model} на ${destination.base_url}.`),
+      const recipients=coordinator?
+        `специалисту «${state.specialist.role}» (${destination.model} на ${destination.base_url}) и координатору для проверки (${coordinator.model} на ${coordinator.base_url})`:
+        `модели ${destination.model} на ${destination.base_url}`;
+      card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. '+(coordinator?
+        'Аргументы вызова получит только специалист. Одобренные фрагменты могут повторно использоваться при проверке и доработке.':
+        'В следующих запросах модель снова получит аргументы и все одобренные фрагменты этого задания.')),
+        field('Текст для модели',draft),check(consent,`Текст публичный. Разрешаю передать его ${recipients}.`),
         row(action('share','Передать и продолжить',share,'primary')));
     }
     return card;
@@ -257,7 +264,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
     const body=stack(muted('Аргументы'),pre(event.arguments));
     if(event.plan)body.append(muted('План запуска'),pre(event.plan));
     if(event.result!=null&&event.result!==event.shared)body.append(muted('Исходный результат'),pre(event.result));
-    if(event.shared!=null)body.append(muted('Передано модели'),pre(event.shared));
+    if(event.shared!=null)body.append(muted(coordinator?'Фрагмент для специалиста и координатора':'Передано модели'),pre(event.shared));
     if(event.error)body.append(div('failure',error(event.error)));
     const summary=el('summary',{},`[${index+1}] ${event.label}`,el('span',{className:'muted'},
       `${event.auto?'Автовызов':'Вручную'} · ${event.error?'Ошибка инструмента':labels[event.status]}`));
