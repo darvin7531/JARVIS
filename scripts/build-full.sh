@@ -26,7 +26,9 @@ bash deploy/standalone/package.sh target/release/jarvis "$revision" "$work/out"
 CMAKE_BUILD_PARALLEL_LEVEL=1 bash native/listen/build.sh "$work/speech"
 bash native/speak/build.sh "$work/speech"
 tar -C "$work/speech" -czf "$work/out/jarvis-speech-linux-x86_64-$revision.tar.gz" bin lib share
-(cd "$work/out" && sha256sum -- *.tar.gz > SHA256SUMS)
+tar -czf "$work/out/jarvis-web-$revision.tar.gz" web -C deploy/web Dockerfile
+cp deploy/web/{compose.yaml,start.sh} "$work/out/"
+(cd "$work/out" && sha256sum -- *.tar.gz compose.yaml start.sh > SHA256SUMS)
 du -sh "$work"
 mv -Tn -- "$work/out" "$out"
 [[ ! -d $work/out ]] || die 'Concurrent publication; existing output preserved.'

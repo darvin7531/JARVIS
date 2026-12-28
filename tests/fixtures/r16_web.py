@@ -81,6 +81,15 @@ def exercise(state, peer):
         assert post({'op': 'provider'}).status == 401
         assert post({'op': 'login', 'data': {'password': password}}).status == 200
         assert post({'op': 'shell'}).status >= 400
+        assert post({'op': 'speech.install'}).status == 409
+        data = {'password': password}
+        seed = post({'op': 'otp.begin', 'data': data}).json()['ok']['seed']
+        code = sp.check_output(['/usr/bin/python3', '-I', '-c',
+            'import sys,pyotp;print(pyotp.TOTP(sys.stdin.read()).now())'],input=seed,text=True).strip()
+        assert post({'op': 'otp.enable', 'data': dict(data,code=code)}).status == 200
+        assert post({'op': 'logout'}).status == 200
+        assert post({'op': 'login', 'data': data}).status == 403
+        assert post({'op': 'login', 'data': dict(data,code=code)}).status == 403
         assert not errors, errors
         browser.close()
 

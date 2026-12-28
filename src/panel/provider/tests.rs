@@ -98,7 +98,9 @@ fn reject_redirects_and_split_auth_reflection_before_output() {
     let stop = json!({"model":"model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]});
     let counts = json!({"model":"model","choices":[],"usage":{
         "prompt_tokens":8,"completion_tokens":2,"total_tokens":10}});
-    response.push_str(&format!("data: {stop}\n\ndata: {counts}\n\ndata: [DONE]\n\n"));
+    response.push_str(&format!(
+        "data: {stop}\n\ndata: {counts}\n\ndata: [DONE]\n\n"
+    ));
     assert!(stream::read(response.as_bytes(), "model", false, Some(b"test-token")).is_err());
     assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated")).is_ok());
 }

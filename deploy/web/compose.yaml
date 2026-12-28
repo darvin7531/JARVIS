@@ -1,0 +1,39 @@
+x-runtime: &runtime
+  image: ${JARVIS_IMAGE:?Set the local web release tag}
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  ulimits:
+    core: 0
+  pids_limit: 128
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=32m
+  volumes:
+    - state:/data
+  restart: unless-stopped
+services:
+  core:
+    <<: *runtime
+    entrypoint: ["/usr/local/bin/jarvis"]
+    command: [daemon, --config, /data/private/core/worker.json, --socket, /data/private/core/daemon.sock]
+    network_mode: none
+    mem_limit: 768m
+    healthcheck:
+      test: [CMD, jarvis, client, --socket, /data/private/core/daemon.sock, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  panel:
+    <<: *runtime
+    mem_limit: 2048m
+    command: [serve, --origin, "${JARVIS_ORIGIN:-http://127.0.0.1:8787}"]
+    ports: ["127.0.0.1:8787:8787"]
+    healthcheck:
+      test: [CMD, curl, --silent, --fail, -H, "Host: ${JARVIS_HOST:-127.0.0.1:8787}", http://127.0.0.1:8787/session]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+volumes:
+  state:

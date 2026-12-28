@@ -21,6 +21,7 @@ from aiohttp import web
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owner import Owner, fail
+import speech
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
 MAX = 2_100_000
@@ -132,6 +133,23 @@ async def api(request):
     if not owner.authorized(request):
         return fail('login_required', 401)
     owner.seen = time.monotonic()
+    if op == 'speech.install':
+        # No client-supplied URLs, executable names or installation paths.
+        if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
+            return fail('installation_unavailable', 409)
+        if not all((root / name).is_file() for name in ['panel-public', 'bin/jarvis-listen', 'bin/jarvis-speak']):
+            return fail('local_only')
+        async with downloads:
+            try:
+                await asyncio.to_thread(speech.install, root)
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+                return fail('installation_failed', 409)
+            return web.json_response({'ok': True})
+    if op == 'speech.status':
+        return web.json_response({'ok': {'installing': downloads.locked(),
+            'available': not os.path.lexists(root / 'models') and not os.path.lexists(root / 'local-only')
+                and (root / 'panel-public').is_file() and (root / 'bin/jarvis-listen').is_file()
+                and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
     if gate.locked():
@@ -204,6 +222,9 @@ if __name__ == '__main__':
             raise SystemExit('State already exists; initialization requires a new directory.')
         subprocess.run([binary, 'secret', 'init', '--store', vault], check=True, env=ENV)
         subprocess.run([binary, 'setup', root, '--panel-public'], check=True, env=ENV)
+        if args.container:
+            for name in ('bin', 'lib', 'share'):
+                shutil.copytree(Path('/opt/speech') / name, root / name)
         with (state / 'invite').open('x') as out:
             out.write(secrets.token_urlsafe(24) + '\n')
         print('Read the one-time registration code privately from', state / 'invite')
@@ -211,5 +232,6 @@ if __name__ == '__main__':
         private(root)
         private(vault)
         owner = Owner(state, secure)
+        downloads = asyncio.Lock()
         gate = asyncio.Lock()
         run()

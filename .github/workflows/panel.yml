@@ -18,7 +18,9 @@ jobs:
         with:
           toolchain: 1.89.0
       - name: Control, audio and provider boundary
-        run: cargo test --locked --test r16_controls --test r16_provider --test r16_voice --no-fail-fast
+        run: |
+          cargo test --locked --test r16_controls --test r16_provider --test r16_voice --no-fail-fast
+          cargo test --locked --bin jarvis panel::provider
       - name: Browser lifecycle and loopback inference
         run: |
           sudo apt-get update -qq

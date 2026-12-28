@@ -105,6 +105,7 @@ async function go(key){
   if(pending)return toast('Дождитесь ответа перед переходом.');
   clearInterval(refresh);section=key;
   $('shell').classList.remove('open');$('title').textContent=pages[key][0];
+  $('mode').classList.toggle('off',!ready());
   $('mode').replaceChildren(div('dot'),ready()?mode():'Модель не активна');
   document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('selected',b.dataset.page===key));
   const view=div('stack');view.id='content';view.setAttribute('aria-busy','true');$('content').replaceWith(view);
@@ -113,7 +114,26 @@ async function go(key){
     if(key==='home')await home(view);
     else if(key==='models')models(view);
     else if(key==='chat')chat(view);
-    else if(key==='voice')await renderVoice(view,helpers);
+    else if(key==='voice'){
+      await renderVoice(view,helpers);
+      const state=await api('speech.status');
+      if(state.installing)view.prepend(div('notice','Идёт установка. Откройте раздел ещё раз через несколько минут.'));
+      else if(state.available){
+        const link=(title,href)=>el('a',{href,target:'_blank',rel:'noreferrer',className:'accent'},title);
+        const install=button('Установить модели',async()=>{
+          if(!confirm('Скачать на сервер Parakeet Ultra, Silero VAD и Supertonic 3? Подтвердите, что вы ознакомились с лицензиями и принимаете их условия.'))return;
+          install.disabled=true;install.textContent='Загрузка и проверка…';
+          try{
+            await api('speech.install',{accept:'parakeet-silero-supertonic3'});
+            toast('Модели установлены');if(view.isConnected)await go('voice');
+          }catch{toast('Проверьте доступ к источникам и свободное место. Существующие модели не заменяются.');install.disabled=false;install.textContent='Установить модели'}
+        },'primary');
+        view.prepend(panel(h('Установка голосовых моделей'),muted('Понадобится 2 ГиБ свободного места. Загрузка с Hugging Face и GitHub. Озвученные ответы — синтетическая речь.'),row(
+          link('Parakeet Ultra · CC BY 4.0','https://huggingface.co/handy-computer/parakeet-ultra-gguf'),
+          link('Silero · MIT','https://github.com/snakers4/silero-vad/blob/5cd7945676eb32225748052e2e6a0580e4686a08/LICENSE'),
+          link('Supertonic 3 · Open RAIL-M','https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE')),row(install)));
+      }
+    }
     else if(key==='security')security(view);
     else await renderControls(key,view,helpers);
   }catch(e){view.replaceChildren(div('panel stack',div('failure',explain(e)),button('Повторить',()=>go(key))))}
@@ -213,19 +233,19 @@ async function home(view){
   async function update(){
     const stats=await api('metrics');
     metrics.replaceChildren(metric('Процессор',stats.cpu,100,'%','M2 12h4l4-9 4 18 4-9h4'),
-      metric('Память',...stats.memory,'ГиБ','M2 6h20v11H2z M6 9v4 M10 9v4 M14 9v4 M18 9v4 M5 17v2 M9 17v2 M13 17v2 M17 17v2'),
-      metric('Диск',...stats.disk,'ГиБ',pages.memory[1]));
+      metric('ОЗУ',...stats.memory,'ГиБ','M2 6h20v11H2z M6 9v4 M10 9v4 M14 9v4 M18 9v4 M5 17v2 M9 17v2 M13 17v2 M17 17v2'),
+      metric('Диск занят',...stats.disk,'ГиБ',pages.memory[1]));
     status.textContent=stats.daemon?'Core на связи · исполнитель запущен':'Core на связи · исполнитель остановлен';
   }
   await update();if(!view.isConnected)return;
   refresh=setInterval(()=>update().catch(()=>{status.textContent='Нет связи с сервером';clearInterval(refresh)}),15000);
   const tasks=panel(div('row spread',h('Последние задачи'),button('Все задачи ›',()=>go('tasks'),'ghost')));
   for(const item of summary.tasks.slice(0,4))tasks.append(div('rule',kv(item.title,({new:'Новая',running:'В работе',queued:'В очереди',waiting_approval:'Ждёт решения',closed:'Закрыта',paused:'Пауза',cancelled:'Отменена'})[item.state]||item.state)));
-  if(!summary.tasks.length)tasks.append(muted('В очереди пока нет задач. Создайте первую задачу по плану исполнителя.'),row(button('Перейти к планам',()=>go('tasks'))));
+  if(!summary.tasks.length){tasks.firstChild.lastChild.remove();tasks.append(muted('В очереди пока нет задач. Создайте первую задачу по плану исполнителя.'),row(button('Создать задачу',()=>go('tasks'))));}
   view.append(div('panel hero',orbit(),stack(h(ready()?'Модель настроена':'Подключите модель'),status,
     row(button(ready()?'Открыть чат':'Настроить',()=>go(ready()?'chat':'models'),'primary'),button('Диагностика',()=>go('system'))))),
     div('row spread',h('Ресурсы сервера'),muted('Обновление каждые 15 с')),metrics,
-    div('two',panel(h('Расход токенов'),kv('Использовано',`${fmt(usage.used)} из ${fmt(cap)}`),div('track',el('progress',{value:usage.used,max:cap,ariaLabel:'Расход токенов'})),kv('Модель T2',config.models.t2),kv('Вызовы инструментов',`${summary.usage.tool.used} из ${summary.usage.tool.limit}`)),tasks));
+    div('two',panel(h('Расход токенов'),kv('Использовано',`${fmt(usage.used)} из ${fmt(cap)}`),div('track',el('progress',{value:usage.used,max:cap,ariaLabel:'Расход токенов'})),kv('Модель T2',config.models.t2),kv('Вызовы инструментов',summary.usage.tool.limit?`${summary.usage.tool.used} из ${summary.usage.tool.limit}`:'Отключены')),tasks));
 }
 function security(view){
   const pass=input('current','password'),code=input('otp'),next=input('next','password');pass.autocomplete='current-password';next.autocomplete='new-password';

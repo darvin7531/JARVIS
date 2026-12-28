@@ -1,9 +1,9 @@
 name: Small server build
 on:
   push:
-    paths: ['scripts/build-full.sh', 'native/**', 'deploy/standalone/**', 'rust-toolchain.toml', '.github/workflows/small-build.yml']
+    paths: ['scripts/build-full.sh', 'native/**', 'deploy/standalone/**', 'deploy/web/**', 'web/**', 'tests/fixtures/r16_compose.sh', 'rust-toolchain.toml', '.github/workflows/small-build.yml']
   pull_request:
-    paths: ['scripts/build-full.sh', 'native/**', 'deploy/standalone/**', 'rust-toolchain.toml', '.github/workflows/small-build.yml']
+    paths: ['scripts/build-full.sh', 'native/**', 'deploy/standalone/**', 'deploy/web/**', 'web/**', 'tests/fixtures/r16_compose.sh', 'rust-toolchain.toml', '.github/workflows/small-build.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,3 +49,5 @@ jobs:
             test "$status" = 2
           done
           du -sh "$GITHUB_WORKSPACE/dist/$rev"
+      - name: Start the web release, check daemon IPC and restart
+        run: bash tests/fixtures/r16_compose.sh

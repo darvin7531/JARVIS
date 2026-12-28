@@ -42,7 +42,6 @@ export async function renderVoice(view, {api, el, toast, confirmAction}) {
   preview.disabled = !status.styles.length;
   preview.textContent = "Послушать пример";
   view.replaceChildren(el("div", {className: "stack"},
-    el("h2", {}, "Голос"),
     el("section", {className: "panel stack"},
       selector("stt", "Распознавание речи", status.listeners, listenerName),
       el("p", {className: "muted"}, status.listeners.length
