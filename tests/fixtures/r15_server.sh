@@ -79,7 +79,13 @@ compose run --rm -T --entrypoint tar core -C /data/private -cf - core |
     tar -tf - | grep -Fx core/worker.json
 JARVIS_IMAGE=$project:release
 compose run --rm -T core doctor "$workspace"
+# Each one-shot container reuses PID 1, even after a killed backup.
+compose run --rm -T --entrypoint sh core -ec '
+    mkdir -m 700 /data/private/.jarvis-backup-1-0
+    echo interrupted > /data/private/.jarvis-backup-1-0/marker
+'
 compose run --rm -T core backup "$workspace" /data/private/snapshot
+compose run --rm -T --entrypoint cat core /data/private/.jarvis-backup-1-0/marker | grep -Fx interrupted
 compose run --rm -T --entrypoint tar core -C /data/private -cf - snapshot |
     tar -tf - | grep -Fx snapshot/jarvis.sqlite3
 start release

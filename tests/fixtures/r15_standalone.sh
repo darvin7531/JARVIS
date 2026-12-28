@@ -18,7 +18,19 @@ bash "$work/$3/install.sh"
 printf '{"store":"%s","owners":[]}\n' "$root" > "$root/worker.json"
 touch "$root/local-only"
 tar -xzf "$new" -C "$work"
+# R14 has no Core backup command. Use the verified candidate without activating it.
+[[ $(readlink -- "$exe") == "../lib/jarvis/$3/jarvis" ]]
+(
+    cd "$work/$4"
+    sha256sum --strict -c SHA256SUMS
+    ./jarvis --version | grep -F "$JARVIS_REVISION"
+    ./jarvis doctor "$root"
+    ./jarvis backup "$root" "$work/pre-upgrade" | grep -F core_snapshot
+    ./jarvis restore "$work/pre-upgrade" "$work/rehearsal" | grep -F reconciliation_required
+)
+[[ $(readlink -- "$exe") == "../lib/jarvis/$3/jarvis" ]]
 bash "$work/$4/install.sh"
+[[ $(readlink -- "$exe") == "../lib/jarvis/$4/jarvis" ]]
 "$exe" --version | grep -F "$JARVIS_REVISION"
 "$exe" doctor "$root"
 "$exe" backup "$root" "$work/backup"
