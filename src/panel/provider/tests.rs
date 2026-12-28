@@ -110,11 +110,26 @@ fn reject_redirects_and_split_auth_reflection_before_output() {
         false
     )
     .is_err());
-    let buffered = stream::read(response.as_bytes(), "model", false, Some(b"test-token"), &[], true)
-        .unwrap();
+    let buffered = stream::read(
+        response.as_bytes(),
+        "model",
+        false,
+        Some(b"test-token"),
+        &[],
+        true,
+    )
+    .unwrap();
     assert!(buffered.content.is_err());
     assert_eq!((buffered.input, buffered.output), (8, 2));
-    assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated"), &[], false).is_ok());
+    assert!(stream::read(
+        response.as_bytes(),
+        "model",
+        false,
+        Some(b"unrelated"),
+        &[],
+        false
+    )
+    .is_ok());
 }
 
 #[test]
@@ -143,7 +158,8 @@ fn anthropic_tool_use_requires_one_closed_block_and_matching_stop() {
     ] {
         response.push_str(&format!("data: {event}\n\n"));
     }
-    let read = |s: &str, key: &[u8]| stream::read(s.as_bytes(), "example", true, Some(key), &names, true);
+    let read =
+        |s: &str, key: &[u8]| stream::read(s.as_bytes(), "example", true, Some(key), &names, true);
     assert!(read(&response, b"other").is_err());
     response.push_str("data: {\"type\":\"message_stop\"}\n\n");
     let reply = read(&response, b"other").unwrap();

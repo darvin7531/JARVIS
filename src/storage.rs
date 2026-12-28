@@ -2248,6 +2248,7 @@ impl SqliteStore {
         let mut id = last.max(0);
         let mut ids = Vec::with_capacity(amounts.len());
         for &tokens in amounts {
+            let tokens = i64::try_from(tokens).map_err(|_| StorageError::OperationFailed)?;
             id = id.checked_add(1).ok_or(StorageError::OperationFailed)?;
             tx.execute(
                 "INSERT INTO inference_budget (id, tokens, task_id, revision) VALUES (?1, ?2, ?3, ?4)",

@@ -9,7 +9,8 @@ use std::thread;
 pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Result<Value> {
     let calls = if batch {
         let calls = data["calls"].as_array().ok_or("invalid_request")?;
-        if data.as_object().ok_or("invalid_request")?.len() != 1 || !(1..=4).contains(&calls.len()) {
+        if data.as_object().ok_or("invalid_request")?.len() != 1 || !(1..=4).contains(&calls.len())
+        {
             return Err("invalid_request");
         }
         calls.as_slice()
