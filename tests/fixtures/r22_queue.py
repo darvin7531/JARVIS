@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 
 import r23_specialists
+import r24_plans
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -27,8 +28,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         msgs = data['messages']
         goal = msgs[0]['content'].split('Task: ')[-1]
+        planning = goal.startswith(('PLAN:', 'WORK:', 'REVISE:', 'CHECK:', 'JOIN:'))
         specialist = '-only' in msgs[0]['content']
-        if not specialist:
+        if not planning and not specialist:
             assert [x['function']['name'] for x in data['tools']] == ['memory']
         self.seen.append((goal, len(msgs), time.time()))
         if goal == 'scheduled':
@@ -39,7 +41,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         if goal == 'interrupt':
             self.held.set()
             self.release.wait(15)
-        if specialist:
+        if planning:
+            delta, reason = {'content':r24_plans.reply(data)}, 'stop'
+        elif specialist:
             delta, reason = r23_specialists.specialist_reply(data)
         elif len(msgs) == 1:
             proposal = {'index':0,'id':'p1','type':'function',
@@ -61,7 +65,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def exercise(state, peer, specialists=False):
+def exercise(state, peer, specialists=False, plans=False):
     origin='http://127.0.0.1:18174' if specialists else 'http://127.0.0.1:18172'
     command=['/usr/bin/python3','-I','web/server.py','--state',str(state),'--binary','target/debug/jarvis','--origin',origin]
     sp.run(command+['init'],check=True)
@@ -137,6 +141,8 @@ def exercise(state, peer, specialists=False):
                         dict(task=dict(task,selected=[dict(builtin='start')]))]:
             request('jobs.add',add|invalid,True)
         assert not ok('jobs.list') and not Model.seen
+        if plans:
+            return r24_plans.exercise(ok,request,wait,ref,restart,config)
         if specialists:
             return r23_specialists.exercise(ok,request,wait,ref,restart,config,Model.seen)
         first,=ok('jobs.add',**add)
@@ -216,5 +222,8 @@ with tempfile.TemporaryDirectory() as d,http.server.ThreadingHTTPServer(('127.0.
         Model.seen.clear()
         with tempfile.TemporaryDirectory() as second:
             exercise(Path(second),peer,specialists=True)
+        Model.seen.clear()
+        with tempfile.TemporaryDirectory() as third:
+            exercise(Path(third),peer,plans=True)
     finally:
         peer.shutdown()
