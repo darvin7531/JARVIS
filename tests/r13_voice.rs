@@ -199,6 +199,59 @@ fn pause_resume_and_stale_cancel_are_scoped_to_the_active_turn() {
 }
 
 #[test]
+fn closed_event_reader_releases_voice_socket_and_foreground() {
+    use std::{net::Shutdown, os::fd::OwnedFd, os::unix::net::UnixStream};
+
+    let lab = Lab::new("events", 1, true);
+    save(
+        &lab.0.join("bin/jarvis-listen"),
+        r#"#!/usr/bin/python3
+import sys
+sys.stdin.buffer.read()
+print('{"text":"ping","samples":512,"stt_ms":1}')
+"#,
+        0o700,
+    );
+    let (reader, writer) = UnixStream::pair().unwrap();
+    reader
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut child = lab
+        .command("pipe")
+        .stderr(Stdio::from(OwnedFd::from(writer)))
+        .spawn()
+        .unwrap();
+    let mut events = BufReader::new(reader);
+    let mut line = String::new();
+    events.read_line(&mut line).unwrap();
+    let state: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(state["voice"], "pcm_input");
+    // The next event is emitted when capture finishes, after the reader has gone.
+    events.get_ref().shutdown(Shutdown::Read).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&[51, 0].repeat(512))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("voice turn hung after the event reader closed");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!child.wait().unwrap().success());
+    assert!(!lab.0.join("voice.sock").exists());
+    assert!(!SqliteStore::open(&lab.0)
+        .unwrap()
+        .foreground_pending()
+        .unwrap());
+}
+
+#[test]
 fn cancel_stops_speech_even_when_the_audio_pipe_is_full() {
     let lab = Lab::new("blocked", 1, true);
     save(
@@ -275,6 +328,18 @@ sys.stdout.buffer.write(bytes([2,0,0,0,7,0]))
     let line = lines.next().unwrap().unwrap();
     let info: Value = serde_json::from_str(&line).unwrap();
     let id = info["turn_id"].as_str().unwrap();
+    let stale = lab
+        .command("release")
+        .arg("xxxxxxxxxxxxxxxx")
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8(stale.stderr)
+        .unwrap()
+        .contains("voice_stale"));
+    let status = lab.command("status").arg(id).output().unwrap();
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["released"], false);
     for op in ["pause", "release"] {
         assert!(lab.command(op).arg(id).output().unwrap().status.success());
     }

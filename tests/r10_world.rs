@@ -224,6 +224,49 @@ fn debounce_cooldown_and_history_bound_follow_observation_time() {
 }
 
 #[test]
+fn merged_incident_cooldown_starts_at_the_dependency_failure() {
+    let w = World::new("merge");
+    w.write(
+        "world.json",
+        json!({"cooldown_ms":10000,"entities":[
+            {"id":"api","source":{"kind":"monitor"},"ttl_ms":60000,"depends_on":["db"]},
+            {"id":"db","source":{"kind":"monitor"},"ttl_ms":60000},
+            {"id":"other","source":{"kind":"monitor"},"ttl_ms":60000}
+        ]}),
+    );
+    let base = now() - 35000;
+    let ingest = |batch: Value| {
+        w.write("monitor.json", batch);
+        w.run("ingest", true)
+    };
+    let api = |ms: u128| json!({"id":"api","observed_ms":base+ms,"state":"down"});
+    let first = ingest(json!([api(0)]));
+    let original = &first["entities"][0]["correlation_id"];
+    assert!(original.is_string());
+    let report = ingest(json!([
+        {"id":"db","observed_ms":base+20000,"state":"down"},
+        {"id":"other","observed_ms":base+24000,"state":"up"}
+    ]));
+    let merged = report["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["transition"] == "merged" && e["correlation_id"] == *original)
+        .unwrap();
+    let early = ingest(json!([
+        {"id":"db","observed_ms":base+21000,"state":"up"},
+        api(29999)
+    ]));
+    assert_eq!(early["entities"][0]["cause"], "api");
+    assert!(early["entities"][0]["correlation_id"].is_null());
+    assert_eq!(merged["observed_ms"], json!(base + 20000));
+    let reopened = ingest(json!([api(30000)]));
+    let next = &reopened["entities"][0]["correlation_id"];
+    assert!(next.is_string());
+    assert_ne!(next, original);
+}
+
+#[test]
 fn a_stopped_health_service_is_one_outage_until_a_confirmed_recovery() {
     use std::io::{Read, Write};
     use std::net::TcpListener;

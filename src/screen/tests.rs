@@ -2,11 +2,15 @@ use super::geometry::Cursor;
 use super::*;
 
 fn scene() -> Scene {
+    scene_on(json!({"id":2})).unwrap()
+}
+
+fn scene_on(workspace: serde_json::Value) -> Result<Scene> {
     let window = serde_json::from_value(json!({
         "address":"0x1234", "monitor":7, "at":[-800,-30], "size":[800,1200],
-        "mapped":true, "hidden":false, "workspace":{"id":2}, "pid":42
+        "mapped":true, "hidden":false, "workspace":workspace, "pid":42
     }))
-    .unwrap();
+    .map_err(|_| INVALID)?;
     let outputs = serde_json::from_value(json!([
         {"id":1,"name":"eDP-1","x":0,"y":0,"width":1920,"height":1080,
          "scale":1,"transform":0,"dpmsStatus":true},
@@ -14,7 +18,46 @@ fn scene() -> Scene {
          "scale":1.25,"transform":1,"dpmsStatus":true}
     ]))
     .unwrap();
-    Scene::new(window, outputs, Cursor { x: -1, y: 1 }).unwrap()
+    Scene::new(window, outputs, Cursor { x: -1, y: 1 })
+}
+
+#[test]
+fn workspace_identity_uses_address_and_type_not_display_name() {
+    let named = |address: &str, kind: &str, name: &str| {
+        scene_on(json!({"address":address,"type":kind,"name":name})).unwrap()
+    };
+    let original = named("work", "normal", "Desk");
+    let renamed = named("work", "normal", "New name");
+    assert_eq!(original.check(&renamed, Duration::ZERO), Ok(()));
+    let other = named("home", "normal", "Desk");
+    assert_eq!(original.check(&other, Duration::ZERO), Err(STALE));
+    let special = named("special:chat", "special", "special:chat");
+    let regular = named("special:chat", "normal", "special:chat");
+    assert_eq!(special.check(&regular, Duration::ZERO), Err(STALE));
+    let numbered = scene_on(json!({"id":2,"address":"2","type":"normal"})).unwrap();
+    assert_eq!(numbered.check(&original, Duration::ZERO), Err(STALE));
+    let legacy = scene_on(json!({"id":-1337,"name":"work"})).unwrap();
+    assert_eq!(legacy.check(&scene(), Duration::ZERO), Err(STALE));
+}
+
+#[test]
+fn ambiguous_workspace_metadata_is_rejected() {
+    for workspace in [
+        json!({}),
+        json!({"id":-1}),
+        json!({"id":0}),
+        json!({"name":"Desk"}),
+        json!({"type":"normal","address":""}),
+        json!({"type":"normal","address":"2"}),
+        json!({"address":"work"}),
+        json!({"address":"work","type":"unknown"}),
+        json!({"address":"special:","type":"special"}),
+        json!({"address":"work","type":"normal","id":null}),
+        json!({"address":"3","type":"normal","id":2}),
+        json!({"address":"special:chat","type":"special","id":2}),
+    ] {
+        assert!(matches!(scene_on(workspace), Err(INVALID)));
+    }
 }
 
 fn mark() -> Highlight {

@@ -307,6 +307,90 @@ fn calibrated_internal_choices_use_the_short_wire_limit() {
 }
 
 #[test]
+fn unusable_credential_does_not_spend_the_grant_or_block_inference() {
+    use jarvis::secret_store::{CredentialRef, SecretStore};
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut f = Fixture::new("credential", listener.local_addr().unwrap().port());
+    f.config["models"][0]["roles"] = json!(["privacy"]);
+    f.config["models"][0]["allowed_data"] = json!(["internal"]);
+    let allow = r#"{"kind":"claim","value":"allow"}"#;
+    let block = r#"{"kind":"claim","value":"block"}"#;
+    let responses = vec!["OK", "RED", "BLUE", allow, block, allow, allow];
+    let server = serve(listener, responses);
+    let report = f.bench("full");
+    assert_eq!(report["verified_roles"], json!(["privacy"]));
+    f.config["models"][0]["calibration"]["run"] = report["run"].clone();
+    fs::write(f.root.join("privacy-model.json"), f.config.to_string()).unwrap();
+    let mut store = SqliteStore::open(&f.root).unwrap();
+    let task = Task {
+        id: "ticket".into(),
+        version: 1,
+        title: "diagnosis".into(),
+    };
+    store.create_task(&task, "created", &[]).unwrap();
+    let input = f.root.join("diagnostic.json");
+    let mut grant = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis"});
+    let mut diagnostic = grant.clone();
+    diagnostic["observations"] = json!([{"host":"alpha.internal","port":5432,
+        "error":"refused","class":"internal","evidence":"obs-3"}]);
+    fs::write(&input, diagnostic.to_string()).unwrap();
+    let run = |op: &str| {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["privacy", op])
+            .arg(&f.root)
+            .arg(&input)
+            .output()
+            .unwrap()
+    };
+    let preview: Value = serde_json::from_slice(&run("preview").stdout).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    grant["request"] = preview["request"].clone();
+    grant["transport"] = json!({"openai":"missing"});
+    grant["model"] = json!("gpt-4.1-mini");
+    grant["token_limit"] = f.config["budget"]["limit_tokens"].clone();
+    grant["max_calls"] = json!(1);
+    grant["microusd_per_token"] = json!(3);
+    grant["max_microusd"] = json!(12288);
+    grant["expires"] = json!(now.as_secs() + 180);
+    let path = f.root.join("egress.json");
+    fs::write(&path, grant.to_string()).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    let credentials = SecretStore::create(&f.root.join("credentials")).unwrap();
+    let reference = CredentialRef::parse("missing").unwrap();
+    let invalid = b"CANARY_INVALID\n";
+    let db = rusqlite::Connection::open(f.root.join("privacy.sqlite3")).unwrap();
+    for attempt in 1..=2 {
+        if attempt == 2 {
+            credentials.provision(&reference, invalid).unwrap();
+        }
+        let out = run("send");
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(!err.contains("CANARY_INVALID"));
+        assert!(err.ends_with("{\"error\":\"privacy_blocked\"}\n"));
+        // Only the five calibration requests and one fresh local vote per attempt.
+        assert_eq!(f.charges(), (5 + attempt, 225 + 45 * attempt));
+        assert!(store.pending_inference().unwrap().is_empty());
+        let sent: i64 = db
+            .query_row("SELECT count(*) FROM dispatch", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sent, 0);
+    }
+    let requests = server.join().unwrap();
+    for request in requests {
+        assert!(!request.to_string().contains("CANARY_INVALID"));
+    }
+    for file in ["privacy.sqlite3", "jarvis.sqlite3", "model.sqlite3"] {
+        let bytes = fs::read(f.root.join(file)).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("CANARY_INVALID"));
+    }
+}
+
+#[test]
 fn calibration_respects_local_trust_and_workspace_budget() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -341,34 +425,10 @@ fn calibration_respects_local_trust_and_workspace_budget() {
     assert_eq!(f.charges(), (0, 0));
 }
 
-#[test]
-fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification() {
+fn run_read(f: &Fixture, rework: bool) -> Output {
     use jarvis::tool_policy::{DataClass, ToolRequest};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut f = Fixture::new("verified", listener.local_addr().unwrap().port());
-    let model = &mut f.config["models"][0];
-    model["roles"] = json!(["executor"]);
-    model["calibration"]["mode"] = json!("guided_selection");
-    model["calibration"]["tariff"] = json!({"input_usd_per_million":1,"output_usd_per_million":2});
-    let selected = r#"[0,"mock/item","public",""]"#;
-    let server = serve(
-        listener,
-        vec![
-            "OK",
-            "RED",
-            "BLUE",
-            selected,
-            r#"{"kind":"claim","value":"SILVER"}"#,
-            "CLAIM \"BLOCKED\"",
-            selected,
-            r#"{"kind":"claim","value":"ready"}"#,
-        ],
-    );
-    let report = f.bench("full");
-    assert_eq!(report["verified_roles"], json!(["executor"]));
-    f.config["models"][0]["calibration"]["run"] = report["run"].clone();
     let mut store = SqliteStore::open(&f.root).unwrap();
     store
         .create_task(
@@ -402,19 +462,95 @@ fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification()
         [],
     )
     .unwrap();
-    let owner = json!({"store":f.root,"task":"task","revision":1,"approval":"first",
+    let mut owner = json!({"store":f.root,"task":"task","revision":1,"approval":"first",
         "read_approval":"verify","resource":"mock/item","data_class":"public",
         "permitted_text":"","expected":"","expires_unix":expiry.duration_since(UNIX_EPOCH).unwrap().as_secs(),
         "mode":"model_observe","context":"read","max_steps":2});
+    if rework {
+        owner["max_steps"] = json!(3);
+        owner["max_failures"] = json!(2);
+        owner["review_expected"] = json!("ready");
+    }
     fs::write(f.root.join("owner.json"), owner.to_string()).unwrap();
     fs::write(f.root.join("config.json"), f.config.to_string()).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+    Command::new(env!("CARGO_BIN_EXE_jarvis"))
         .args(["agent", "--owner"])
         .arg(f.root.join("owner.json"))
         .arg("--config")
         .arg(f.root.join("config.json"))
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn unprofiled_requests(label: &str, rework: bool) -> Vec<Value> {
+    let read = r#"{"kind":"tool","request":{"tool":"read","action":"read","resource":"mock/item","data_class":"public","arguments":{"text":""}}}"#;
+    let claim = r#"{"kind":"claim","value":"ready"}"#;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut f = Fixture::new(label, listener.local_addr().unwrap().port());
+    let model = &mut f.config["models"][0];
+    model.as_object_mut().unwrap().remove("calibration");
+    model.as_object_mut().unwrap().remove("context");
+    model["roles"] = json!(["executor"]);
+    let mut replies = vec![read, claim];
+    if rework {
+        let mut reviewer = model.clone();
+        reviewer["name"] = json!("review");
+        reviewer["roles"] = json!(["reviewer"]);
+        f.config["models"].as_array_mut().unwrap().push(reviewer);
+        replies.extend([
+            r#"{"kind":"claim","value":"REWORK"}"#,
+            r#"{"kind":"claim","value":"{\"observed\":\"ready\",\"reason\":\"Matches the read\"}"}"#,
+            r#"{"kind":"claim","value":"PASS"}"#,
+        ]);
+    }
+    let server = serve(listener, replies);
+    let out = run_read(&f, rework);
+    assert!(out.status.success(), "{out:?}");
+    server.join().unwrap()
+}
+
+#[test]
+fn unprofiled_executor_can_finish_without_a_reviewer() {
+    let calls = unprofiled_requests("reports", false);
+    assert_eq!(calls[1]["model"], "jarvis-smoke");
+    assert_eq!(calls[1]["format"]["properties"]["kind"]["const"], "claim");
+}
+
+#[test]
+fn executor_repairs_the_report_between_two_reviewer_checks() {
+    let calls = unprofiled_requests("rework", true);
+    assert_eq!(calls[2]["model"], "review");
+    assert_eq!(calls[3]["model"], "jarvis-smoke");
+    assert_eq!(calls[3]["format"]["properties"]["kind"]["const"], "claim");
+    assert_eq!(calls[4]["model"], "review");
+}
+
+#[test]
+fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut f = Fixture::new("verified", listener.local_addr().unwrap().port());
+    let model = &mut f.config["models"][0];
+    model["roles"] = json!(["executor"]);
+    model["calibration"]["mode"] = json!("guided_selection");
+    model["calibration"]["tariff"] = json!({"input_usd_per_million":1,"output_usd_per_million":2});
+    let selected = r#"[0,"mock/item","public",""]"#;
+    let server = serve(
+        listener,
+        vec![
+            "OK",
+            "RED",
+            "BLUE",
+            selected,
+            r#"{"kind":"claim","value":"SILVER"}"#,
+            "CLAIM \"BLOCKED\"",
+            selected,
+            r#"{"kind":"claim","value":"ready"}"#,
+        ],
+    );
+    let report = f.bench("full");
+    assert_eq!(report["verified_roles"], json!(["executor"]));
+    f.config["models"][0]["calibration"]["run"] = report["run"].clone();
+    let out = run_read(&f, false);
     assert!(out.status.success(), "{out:?}");
     let requests = server.join().unwrap();
     assert!(requests[6].get("format").is_none());
@@ -425,6 +561,7 @@ fn calibrated_agent_charges_every_turn_and_stats_require_terminal_verification()
     assert_eq!(group["escalations"], 0);
     assert_eq!(group["tokens_per_verified"], 90.0);
     assert!((group["usd_per_verified"].as_f64().unwrap() - 0.000096).abs() < 1e-10);
+    let db = rusqlite::Connection::open(f.root.join("jarvis.sqlite3")).unwrap();
     db.execute("UPDATE agent_runtime SET terminal=0, pending=1", [])
         .unwrap();
     assert_eq!(f.bench("stats")["groups"][0]["verified"], 0);

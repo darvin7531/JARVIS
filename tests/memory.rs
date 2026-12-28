@@ -392,6 +392,74 @@ fn workspace_episodes_and_bundles_are_scoped_and_revocable() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn expired_correction_does_not_block_learning_or_the_next_host() {
+    let root = std::env::temp_dir().join(format!("jarvis-expired-draft-{}", std::process::id()));
+    let memory = |action: &str, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["memory", action])
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{action} {args:?}: {out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap_or(Value::Null)
+    };
+    memory("init", &[]);
+    let file = root.join("input.json");
+    let path = file.to_str().unwrap();
+    let procedure = json!({"host":"alpha","classification":"public","kind":"procedure",
+        "source":"owner","observed_at":1,"expires_at":4102444800_i64,"text":"Original"});
+    std::fs::write(&file, procedure.to_string()).unwrap();
+    let id = memory("add", &[path])["id"].to_string();
+    memory("alias", &["beta", "lab"]);
+    for host in ["alpha", "beta"] {
+        memory("persona", &[host, "enable"]);
+    }
+    let db = rusqlite::Connection::open(root.join("memory.sqlite3")).unwrap();
+    for task in ["task:a:1", "task:b:1"] {
+        db.execute(
+            "INSERT INTO entries(host,origin,source,observed,expires,body,episode,evidence,confidence,kind)
+             VALUES ('alpha',?1,?1,unixepoch(),unixepoch()+900,'Verified',1,?2,100,'episode')",
+            [task, &"a".repeat(64)],
+        )
+        .unwrap();
+    }
+    let edit = json!({"classification":"public","text":"Corrected"});
+    std::fs::write(&file, edit.to_string()).unwrap();
+    let corrected = memory("correct", &["alpha", &id, "1", path]);
+    let stale = corrected["proposal"]["digest"].as_str().unwrap();
+    // Simulate time passing, not an owner edit (which deletes the draft).
+    db.execute_batch(
+        "DROP TRIGGER invalidate_procedure;
+         UPDATE entries SET expires=unixepoch() WHERE kind='procedure';",
+    )
+    .unwrap();
+    assert_eq!(memory("list", &["alpha"])[0]["digest"], stale);
+    let config = json!({"store":root,"owners":[],"consolidate":["alpha","beta"]});
+    std::fs::write(&file, config.to_string()).unwrap();
+    for _ in 0..2 {
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["worker", "--once", "--config", path])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    }
+    let alpha = memory("persona", &["alpha", "checkpoint"]);
+    let fresh = alpha["learning"]["draft"].as_str().unwrap();
+    assert_ne!(fresh, stale);
+    let guide = memory("show", &["alpha", fresh]);
+    assert_eq!(
+        guide["learning"]["episodes"],
+        corrected["proposal"]["episodes"]
+    );
+    assert!(guide["learning"]["correction"].is_null());
+    assert_eq!(memory("persona", &["beta", "checkpoint"])["revision"], 1);
+    drop(db);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn project_snapshot_never_rewinds_corrections_or_erasure() {
     let root = std::env::temp_dir().join(format!("jarvis-project-{}", std::process::id()));

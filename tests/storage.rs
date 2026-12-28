@@ -1265,6 +1265,135 @@ fn backup_rejects_shared_writable_parent() {
 }
 
 #[test]
+fn restored_empty_ledger_issues_positive_reservations() {
+    let root = std::env::temp_dir().join(format!("jarvis-empty-ledger-{}", std::process::id()));
+    let snapshot = root.join("snapshot");
+    let source = SqliteStore::create(&root).unwrap();
+    source.backup(&snapshot).unwrap();
+    drop(source);
+    let mut restored = SqliteStore::open(&snapshot).unwrap();
+    assert!(restored.reconcile_inference(-1, 0, 7, "wrong path").is_err());
+    assert!(restored.settle_tokens(-1, 0).is_err());
+    assert!(restored.reserve_tokens(100, 1).unwrap().is_none());
+    restored
+        .reconcile_restore_marker(0, 7, 0, "offline records")
+        .unwrap();
+    let id = restored.reserve_tokens(100, 20).unwrap().unwrap();
+    assert!(id > 0, "first reservation after restore: {id}");
+    drop(restored);
+
+    let mut store = SqliteStore::open(&snapshot).unwrap();
+    assert_eq!(store.pending_inference().unwrap()[0]["id"], id);
+    assert!(store.reserve_tokens(100, 1).unwrap().is_none());
+    store.reconcile_inference(id, 20, 23, "usage").unwrap();
+    assert!(store.reserve_tokens(100, 71).unwrap().is_none());
+    let next = store.reserve_tokens(100, 70).unwrap().unwrap();
+    assert!(next > id);
+    store.settle_tokens(next, 70).unwrap();
+    assert!(store.pending_inference().unwrap().is_empty());
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_zero_reservation_blocks_dispatch_and_agent_completion() {
+    use jarvis::storage::StorageError;
+    use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
+    use std::time::{Duration, SystemTime};
+
+    let root = std::env::temp_dir().join(format!("jarvis-zero-fence-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    let task = Task {
+        id: "task".into(),
+        version: 1,
+        title: "test".into(),
+    };
+    store.create_task(&task, "created", &[]).unwrap();
+    store.initialize_tool_budget(1).unwrap();
+    let request = ToolRequest {
+        tool: "read".into(),
+        action: "read".into(),
+        resource: "mock/item".into(),
+        data_class: DataClass::Public,
+        arguments: serde_json::json!({"text":""}),
+    };
+    let contract = TaskContract {
+        scopes: vec![Scope::Read],
+        tool: request.tool.clone(),
+        action: request.action.clone(),
+        resource: request.resource.clone(),
+        denied_resources: vec![],
+        data_class: request.data_class,
+        permitted_text: String::new(),
+        expires_at: SystemTime::now() + Duration::from_secs(300),
+    };
+    store
+        .issue_tool_approval("read", "task", 1, &request, contract.expires_at)
+        .unwrap();
+    assert!(store.agent_step("task", 1, 2, 1).unwrap());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch(
+        "INSERT INTO inference_budget_limit VALUES (1,100);
+         INSERT INTO inference_budget(id,tokens,pending) VALUES (-1,0,0),(0,20,1);",
+    )
+    .unwrap();
+    let other = SqliteStore::open(&root).unwrap();
+    let mut broker = Broker::with_approval(contract, other, "read".into(), "task".into(), 1);
+    assert_eq!(
+        broker.call(&request),
+        Err(BrokerError::ReconciliationRequired)
+    );
+    assert!(matches!(
+        store.finish_agent_step("task", 1, false, true),
+        Err(StorageError::ReconciliationRequired)
+    ));
+    assert_eq!(store.center_usage().unwrap()["tool"]["used"], 0);
+    store.reconcile_inference(0, 20, 20, "record").unwrap();
+    assert!(broker.call(&request).is_ok());
+    store.finish_agent_step("task", 1, false, true).unwrap();
+    drop(broker);
+    drop(db);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reconciling_zero_cannot_make_an_old_claim_retryable() {
+    let root = std::env::temp_dir().join(format!("jarvis-zero-claim-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    db.execute_batch("INSERT INTO inference_budget(id,tokens,pending) VALUES (-1,0,0);")
+        .unwrap();
+    for id in ["old", "fresh"] {
+        let task = Task {
+            id: id.into(),
+            version: 1,
+            title: id.into(),
+        };
+        store.create_task(&task, "created", &[]).unwrap();
+        store.enqueue_task(id, id).unwrap();
+    }
+    assert!(store.claim_task("old").unwrap());
+    // Legacy claims used zero both for an empty ledger and its first generation.
+    db.execute_batch(
+        "UPDATE task_queue SET claim_budget_id=0 WHERE task_id='old';
+         INSERT INTO inference_budget(id,tokens,pending) VALUES (0,20,1);",
+    )
+    .unwrap();
+    assert!(!store.recover_task("old").unwrap());
+    store.reconcile_inference(0, 20, 20, "record").unwrap();
+    assert!(!store.recover_task("old").unwrap());
+    store
+        .close_recovered_task("old", jarvis::storage::RecoveryOutcome::Succeeded, "record")
+        .unwrap();
+    assert!(store.claim_task("fresh").unwrap());
+    assert!(store.recover_task("fresh").unwrap());
+    drop(db);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn restored_backup_blocks_budget_even_without_pending_reservations() {
     let root = std::env::temp_dir().join(format!("jarvis-backup-budget-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);

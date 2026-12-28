@@ -297,6 +297,93 @@ fn failed_settlement_blocks_later_requests_after_writer_unlocks() {
 }
 
 #[test]
+fn cli_reconciles_legacy_zero_without_clearing_restore_marker() {
+    use jarvis::storage::SqliteStore;
+    use serde_json::{json, Value};
+
+    let root = std::env::temp_dir().join(format!("jarvis-zero-cli-{}", std::process::id()));
+    let mut store = SqliteStore::create(&root).unwrap();
+    store.provision_tool_budget(2).unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    // A second snapshot can contain both the old first reservation and a new restore fence.
+    db.execute_batch(
+        "INSERT INTO inference_budget_limit VALUES (1,100);
+         INSERT INTO inference_budget(id,tokens,pending) VALUES (-1,7,1);
+         INSERT INTO inference_budget(id,tokens,task_id,revision) VALUES (0,20,'task',2);",
+    )
+    .unwrap();
+    drop(db);
+    let budget = |op: &str, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["budget", op, "--workspace"])
+            .arg(&root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let inspect = || {
+        let out = budget("inspect", &[]);
+        assert!(out.status.success());
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let pending = inspect();
+    assert_eq!(pending[0]["id"], -1);
+    assert_eq!(
+        pending[1],
+        json!({"id":0,"tokens":20,"task_id":"task","revision":2})
+    );
+    let reconcile = |id: &str, expected: &str, charge: &str, evidence: &str| {
+        budget(
+            "reconcile",
+            &[
+                "--id",
+                id,
+                "--expected",
+                expected,
+                "--charge",
+                charge,
+                "--evidence",
+                evidence,
+                "--workers-stopped",
+            ],
+        )
+        .status
+        .success()
+    };
+    assert!(!reconcile("-1", "7", "7", "record"));
+    assert!(!reconcile("0", "19", "23", "record"));
+    assert!(!reconcile("0", "20", "19", "record"));
+    assert!(!reconcile("0", "20", "23", " "));
+    assert_eq!(inspect(), pending);
+    assert!(reconcile("0", "20", "23", "record"));
+    assert!(!reconcile("0", "23", "23", "duplicate"));
+    assert_eq!(inspect(), json!([pending[0]]));
+
+    let mut store = SqliteStore::open(&root).unwrap();
+    assert!(store.reserve_tokens(100, 1).unwrap().is_none());
+    let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+    let audits: i64 = db
+        .query_row(
+            "SELECT count(*) FROM budget_audit WHERE CASE WHEN json_valid(kind) THEN
+               json_extract(kind,'$.type')='inference_reconciliation' AND json_extract(kind,'$.id')=0
+               AND json_extract(kind,'$.task_id')='task' AND json_extract(kind,'$.revision')=2
+               AND json_extract(kind,'$.evidence')='record' AND old_limit=20 AND new_limit=23 END",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(audits, 1);
+    assert_eq!(store.center_usage().unwrap()["tool"]["used"], 0);
+    store.reconcile_restore_marker(7, 7, 0, "snapshot").unwrap();
+    assert!(store.reserve_tokens(100, 71).unwrap().is_none());
+    assert!(store.reserve_tokens(100, 70).unwrap().unwrap() > 0);
+    drop(db);
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn unattributed_reservation_survives_restart_and_blocks_admission() {
     use jarvis::storage::SqliteStore;
     let root =
