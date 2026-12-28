@@ -1,0 +1,30 @@
+.plans {
+  display:grid;
+  grid-template-columns:minmax(0, 2fr) minmax(0, 3fr);
+  align-items:start;
+  gap:20px;
+}
+.plans > *, .plans .two > *, .plan-job {
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+.plans select { max-width:100% }
+.plan-choice, .plan-job {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  flex-wrap:wrap;
+  gap:6px 12px;
+}
+.plan-choice { padding-block:4px }
+.plan-step {
+  padding:12px 0 12px 16px;
+  border-inline-start:3px solid currentColor;
+  border-color:color-mix(in srgb, currentColor 24%, transparent);
+}
+.plan-step h3 { margin:0 }
+.plan-job { width:100%; text-align:start; white-space:normal }
+.plan-job[aria-current] { border-color:currentColor }
+@media (max-width:1000px) {
+  .plans { grid-template-columns:minmax(0, 1fr) }
+}

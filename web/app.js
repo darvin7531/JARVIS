@@ -1,3 +1,4 @@
+import {renderPlans} from './plans.js';
 import {renderSpecialists} from './specialists.js';
 import {renderJobs, monitorJobs} from './jobs.js';
 import {renderProject} from './project.js';
@@ -14,6 +15,7 @@ const pages = {
   chat:['Чат','M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2 M8 10h8 M8 14h5'],
   agent:['Агент','M12 3v4 M9 3h6 M4 8h16v12H4z M8 12v2 M16 12v2 M9 17h6 M2 13h2 M20 13h2'],
   jobs:['Очередь','M4 5h10 M4 11h7 M4 17h5 M21 15a5 5 0 1 1-10 0 5 5 0 0 1 10 0 M16 12v3l2 1'],
+  plans:['Планы','M3 3h7v6H3z M14 3h7v6h-7z M8 15h8v6H8z M6 9v3h12V9 M12 12v3'],
   specialists:['Специалисты','M3 4h18v16H3z M7 9a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M5 16a4 3 0 0 1 8 0 M15 9h3 M15 13h3'],
   team:['Команда','M15 20v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2 M12 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M16 4a3.5 3.5 0 0 1 0 7 M18 14a5 5 0 0 1 4 5'],
   project:['Проект','M3 5h7l2 3h9v12H3z M7 12l3 2-3 2 M13 16h4'],
@@ -70,7 +72,8 @@ const messages={
   profile_full:'Очередь специалиста заполнена. Освободите место или выберите другого исполнителя.',
   invalid_route:'Выберите от одного до шести разных специалистов.',
   invalid_handoff:'Откройте завершённое задание и проверьте текст для передачи.',
-  invalid_plan:'Проверьте размер цели, инструкции и передаваемого текста.',
+  invalid_plan:'Проверьте размер цели и инструкций. Если модель вернула некорректный план или оценку, уточните задачу.',
+  revision_failed:'Координатор отклонил ответ и после доработки. Проверьте замечания перед новым запуском.',
   invalid_background:'Для фоновой работы выберите локальную модель и подтвердите запуск.',
   invalid_schedule:'Проверьте время, интервал и число запусков.',invalid_dependency:'Выберите до восьми разных заданий из очереди.',
   queue_full:'В очереди нет места. Удалите завершённые задания.',job_referenced:'Сначала удалите зависимые задания.',
@@ -151,7 +154,7 @@ async function go(key,link){
   const view=div('stack');view.id='content';view.setAttribute('aria-busy','true');$('content').replaceWith(view);
   window.scrollTo(0,0);
   try{
-    if(['models','team','agent','specialists'].includes(key)){
+    if(['models','team','agent','specialists','plans'].includes(key)){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -161,9 +164,9 @@ async function go(key,link){
     if(key==='home')await home(view);
     else if(key==='models')models(view);
     else if(key==='chat')await chat(view,link);
-    else if(['team','agent','specialists'].includes(key)){
+    else if(['team','agent','specialists','plans'].includes(key)){
       $('toast').hidden=true;
-      const render={agent:renderAgent,team:renderTeam,specialists:renderSpecialists}[key];
+      const render={agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans}[key];
       await render(view,{api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config},link);
     }
     else if(key==='extensions')await extensions.render(view,link);

@@ -307,7 +307,8 @@ def run():
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css',
-                 'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css']:
+                 'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
+                 'plans.js', 'plans.css']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,

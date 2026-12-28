@@ -40,6 +40,7 @@ export async function renderJobs(view,ui,id){
   }
   function assigned({specialist:s}){
     if(!s)return 'Агент';
+    if(s.plan)return `${s.role} · план: ${s.position} из ${s.total}`;
     return s.total>1?`${s.role} · цепочка: ${s.position} из ${s.total}`:s.role;
   }
   function action(op,title,data,cls=''){
@@ -47,6 +48,7 @@ export async function renderJobs(view,ui,id){
       const args=data();
       if(!args||detail.disabled)return;
       if(op==='delete'&&!confirm('Удалить задание, результаты и ответ с сервера? Восстановить их не получится.'))return;
+      if(op==='stop_plan'&&!confirm('Остановить все незавершённые задания плана? Уже отправленные запросы отозвать нельзя.'))return;
       clearTimeout(timer);generation++;sidebar.disabled=detail.disabled=true;
       try{
         await api('jobs.'+op,args);
@@ -58,16 +60,44 @@ export async function renderJobs(view,ui,id){
     control.id='job-'+op;
     return control;
   }
+  const progress=div('stack');
+  const active=job=>['queued','running','review','share'].includes(job.status);
+  function showPlan(job,items){
+    const group=items.filter(j=>j.specialist?.plan&&j.specialist.chain===job.specialist.chain)
+      .sort((a,b)=>a.specialist.position-b.specialist.position);
+    const completed=group.filter(j=>j.status==='done').length;
+    const stop=group.some(active)?action('stop_plan','Остановить план',()=>({id:job.id,revision:job.revision}),'danger'):null;
+    progress.replaceChildren(div('row spread',el('strong',{ariaLive:'polite'},`План · готово ${completed} из ${job.specialist.total}`),stop));
+    for(const item of group){
+      const s=item.specialist;
+      const link=button('',()=>{
+        if(item.id===id)return;
+        profile.value=status.value='';
+        selectJob(item.id);
+      },'plan-job');
+      if(item.id===job.id)link.ariaCurrent='true';
+      const after=item.after.map(dep=>group.find(j=>j.id===dep)?.specialist.position).join(', ');
+      link.append(el('span',{},`${s.position}. ${s.role}${after?' · после '+after:''}`),el('span',{},labels[item.status]));
+      progress.append(link);
+    }
+  }
   function show(job,items){
     const request=()=>({id:job.id,revision:job.revision});
     ack=action('ack','Отметить прочитанным',request);
     ack.hidden=!job.unread;
-    const active=['queued','running','review','share'].includes(job.status);
-    const controls=row(ack,active?action('cancel','Остановить',request,'danger'):action('delete','Удалить',request,'danger'));
+    const plan=job.specialist?.plan;
+    const controls=row(ack,active(job)?(plan?null:action('cancel','Остановить',request,'danger')):action('delete','Удалить',request,'danger'));
     const [header,...rest]=agentPanels(ui,job,action,request,controls);
     const settings=stack(muted(`Время запуска: ${jobTime(job.at)} · Обновлено: ${jobTime(job.updated)}`));
     if(job.specialist){
       header.prepend(el('strong',{className:'accent'},assigned(job)));
+      if(plan){
+        const stages={work:'Подготовка ответа',check:'Проверка',revise:'Доработка',recheck:'Повторная проверка'};
+        if(active(job)&&job.stage!=='join')header.append(el('strong',{},stages[job.stage]));
+        if(job.brief.task)header.append(div('agent-text',job.brief.task));
+        if(job.feedback)header.append(div('agent-text',el('strong',{},'Замечания координатора: '),job.feedback));
+        header.append(progress);
+      }
       const brief=el('details',{},el('summary',{},'Инструкции и входные данные'),div('agent-text',job.brief.instructions));
       if(job.brief.source)brief.append(muted('Переданный фрагмент'),div('agent-text',job.brief.source.text));
       settings.append(brief);
@@ -77,7 +107,7 @@ export async function renderJobs(view,ui,id){
       handoff.id='job-handoff';
       controls.prepend(handoff);
     }
-    for(const dependency of job.after){
+    if(!plan)for(const dependency of job.after){
       const parent=items.find(item=>item.id===dependency);
       if(parent)settings.append(muted(`После: ${assigned(parent)} · ${parent.goal} · ${jobTime(parent.at)}`));
     }
@@ -126,6 +156,7 @@ export async function renderJobs(view,ui,id){
           if(!view.isConnected||current!==generation)return;
           show(job,items);
         }else ack.hidden=!selected.unread;
+        if(shown?.specialist?.plan)showPlan(shown,items);
         const remove=detail.querySelector('#job-delete');
         if(remove){
           remove.disabled=items.some(item=>item.after.includes(id));
