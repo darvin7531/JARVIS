@@ -28,6 +28,11 @@ jobs:
           docker exec ollama sh -c 'if test -r /sys/fs/cgroup/memory.peak; then printf "Ollama container peak bytes (since startup): "; cat /sys/fs/cgroup/memory.peak; fi'
       - name: Run two R18 specialists and synthesize with the pinned model
         run: cargo test --locked --test r18_batch pinned_team -- --ignored --exact --nocapture
+      - name: Follow a public Core note with the pinned model (R19)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-aiohttp python3-pyotp
+          /usr/bin/python3 -I tests/fixtures/r19_ollama.py
       - name: Run real inference through CLI
         run: |
           cargo build --locked

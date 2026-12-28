@@ -112,8 +112,12 @@ impl Lab {
     }
 }
 
-fn finish(mut child: Child) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+fn finish(child: Child) -> Value {
+    finish_within(child, Duration::from_secs(5))
+}
+
+fn finish_within(mut child: Child, timeout: Duration) -> Value {
+    let deadline = Instant::now() + timeout;
     while child.try_wait().unwrap().is_none() {
         if Instant::now() > deadline {
             let _ = child.kill();
@@ -155,7 +159,10 @@ fn pinned_team() {
     );
     let first = lab.turn("t1", "Give one reason to use backups in one sentence.", 128);
     let second = lab.turn("t2", "Name one way to test a backup in one sentence.", 128);
-    let batch = lab.call("panel.batch", &json!({"calls":[first,second]}));
+    // Give real inference its transport deadline plus process overhead. Fixture peers
+    // still have the short timeout used by the concurrency and admission checks.
+    let infer = |data: Value| finish_within(lab.start("panel.batch", &data), Duration::from_secs(70));
+    let batch = infer(json!({"calls":[first,second]}));
     let replies = batch["ok"].as_array().unwrap();
     assert_eq!(replies.len(), 2);
     let mut total = 0;
@@ -168,7 +175,7 @@ fn pinned_team() {
         total += reply["tokens"].as_u64().unwrap();
     }
     let join = lab.turn("t3", &summary, 256);
-    let result = lab.call("panel.batch", &json!({"calls":[join]}));
+    let result = infer(json!({"calls":[join]}));
     let answer = &result["ok"][0];
     assert!(!answer["text"].as_str().unwrap().trim().is_empty());
     total += answer["tokens"].as_u64().unwrap();
