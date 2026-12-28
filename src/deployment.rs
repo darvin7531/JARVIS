@@ -26,7 +26,10 @@ fn workspace(path: &Path) -> Result<PathBuf> {
         return Err(PRIVATE);
     }
     let root = path.canonicalize().map_err(|_| PRIVATE)?;
-    let db = root.join("jarvis.sqlite3").symlink_metadata().map_err(|_| STORAGE)?;
+    let db = root
+        .join("jarvis.sqlite3")
+        .symlink_metadata()
+        .map_err(|_| STORAGE)?;
     if !db.is_file() || db.uid() != meta.uid() || db.nlink() != 1 {
         return Err(PRIVATE);
     }
@@ -34,8 +37,15 @@ fn workspace(path: &Path) -> Result<PathBuf> {
 }
 
 fn new_file(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut file = File::options().write(true).create_new(true).mode(0o600).open(path).map_err(|_| PRIVATE)?;
-    file.write_all(bytes).and_then(|_| file.sync_all()).map_err(|_| STORAGE)
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| PRIVATE)?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| STORAGE)
 }
 
 fn defaults(root: &Path) -> Result<()> {
@@ -45,7 +55,9 @@ fn defaults(root: &Path) -> Result<()> {
     memory::prepare(&root, true).map_err(|_| MEMORY)?;
     // Publish the worker configuration last. Partial installs cannot start the service.
     new_file(&root.join("worker.json"), config.to_string().as_bytes())?;
-    File::open(root).and_then(|dir| dir.sync_all()).map_err(|_| STORAGE)
+    File::open(root)
+        .and_then(|dir| dir.sync_all())
+        .map_err(|_| STORAGE)
 }
 
 fn inspect(root: &Path) -> Result<SqliteStore> {
@@ -98,7 +110,11 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<()> {
         ("migrate", [path]) => {
             let root = workspace(Path::new(path))?;
             SqliteStore::open(&root).map_err(|_| "migration_failed")?;
-            if root.join("memory.sqlite3").try_exists().map_err(|_| MEMORY)? {
+            if root
+                .join("memory.sqlite3")
+                .try_exists()
+                .map_err(|_| MEMORY)?
+            {
                 memory::prepare(&root, false).map_err(|_| MEMORY)?;
             }
             "migrated"

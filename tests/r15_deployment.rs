@@ -26,8 +26,16 @@ fn private_setup_is_inert_and_doctor_never_fixes_or_migrates() {
     let original = fs::read(&worker).unwrap();
     let config: serde_json::Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(config["owners"], serde_json::json!([]));
-    assert_eq!(config["store"], root.canonicalize().unwrap().to_str().unwrap());
-    for path in [&worker, &root.join("local-only"), &db, &root.join("memory.sqlite3")] {
+    assert_eq!(
+        config["store"],
+        root.canonicalize().unwrap().to_str().unwrap()
+    );
+    for path in [
+        &worker,
+        &root.join("local-only"),
+        &db,
+        &root.join("memory.sqlite3"),
+    ] {
         assert_eq!(path.metadata().unwrap().mode() & 0o077, 0);
     }
     let usage = SqliteStore::open(&root).unwrap().center_usage().unwrap();
@@ -49,7 +57,11 @@ fn private_setup_is_inert_and_doctor_never_fixes_or_migrates() {
     sql.execute_batch("PRAGMA user_version=999").unwrap();
     run("doctor", &[&root], false);
     run("migrate", &[&root], false);
-    assert_eq!(sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 999);
+    assert_eq!(
+        sql.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        999
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -62,7 +74,11 @@ fn restore_only_accepts_pending_core_snapshots_and_never_replaces_a_workspace() 
     let copy = parent.join("copy");
     run("setup", &[&root], true);
     let mut store = SqliteStore::open(&root).unwrap();
-    let task = Task { id: "old".into(), version: 1, title: "DO_NOT_LOG".into() };
+    let task = Task {
+        id: "old".into(),
+        version: 1,
+        title: "DO_NOT_LOG".into(),
+    };
     store.create_task(&task, "created", &[]).unwrap();
     store.enqueue_task("old", "mock/item").unwrap();
     drop(store);
@@ -79,7 +95,13 @@ fn restore_only_accepts_pending_core_snapshots_and_never_replaces_a_workspace() 
     assert_eq!(restored.task("old").unwrap(), Some(task));
     assert_eq!(restored.events("old").unwrap()[0], "created");
     let db = Connection::open(copy.join("jarvis.sqlite3")).unwrap();
-    let held: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id='old')", [], |r| r.get(0)).unwrap();
+    let held: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_restore_quarantine WHERE task_id='old')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert!(held);
     run("doctor", &[&root], true);
     fs::remove_dir_all(parent).unwrap();

@@ -1,0 +1,47 @@
+name: R15 deployment
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  PREVIOUS: ab1c5bd2168eaa391f1479bec29980d3041f52a9
+  JARVIS_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  standalone:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.JARVIS_REVISION }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ env.PREVIOUS }}
+          path: target/prior-source
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - name: Build pinned previous and candidate binaries
+        run: |
+          test "$(git rev-parse HEAD)" = "$JARVIS_REVISION"
+          test "$(git -C target/prior-source rev-parse HEAD)" = "$PREVIOUS"
+          cargo build --locked --release --bin jarvis --manifest-path target/prior-source/Cargo.toml
+          install -Dm755 target/prior-source/target/release/jarvis target/previous/jarvis
+          cargo build --locked --release --bin jarvis
+      - name: Install, upgrade, migrate, recover and roll back
+        run: |
+          old=jarvis-linux-x86_64-$PREVIOUS
+          new=jarvis-linux-x86_64-$JARVIS_REVISION
+          bash deploy/standalone/package.sh target/previous/jarvis "$PREVIOUS" target/previous
+          bash deploy/standalone/package.sh target/release/jarvis "$JARVIS_REVISION" dist
+          bash tests/fixtures/r15_standalone.sh "target/previous/$old.tar.gz" "dist/$new.tar.gz" "$old" "$new"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jarvis-linux-x86_64-${{ env.JARVIS_REVISION }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
