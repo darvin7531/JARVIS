@@ -1,4 +1,5 @@
 mod agent;
+mod center;
 mod chat;
 mod daemon;
 mod diagnostics;
@@ -82,6 +83,9 @@ fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--formula-worker") {
         memory::formula::worker();
+    }
+    if args.peek().is_some_and(|arg| arg == "center") {
+        return center::run(args.skip(1).collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "screen") {
         return screen::run(args.skip(1).collect()).map_err(Error::Chat);

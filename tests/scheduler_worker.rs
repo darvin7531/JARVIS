@@ -231,6 +231,11 @@ fn center(root: &std::path::Path, input: &str) -> String {
 }
 
 #[test]
+fn center_controls_queue_budget_and_privacy() {
+    run_worker("center_controls");
+}
+
+#[test]
 fn center_queues_reviews_and_verifies_a_bounded_write() {
     run_worker("center_approve");
 }
@@ -248,6 +253,7 @@ fn run_worker(case: &str) {
         net::TcpListener,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
+    let ui = case.starts_with("center_");
     let (reason, proposed, succeeds, objective, permitted) = (
         "stop",
         if case == "failure" || case == "out_of_scope" {
@@ -267,6 +273,22 @@ fn run_worker(case: &str) {
         std::process::id()
     ));
     let mut store = SqliteStore::create(&root).unwrap();
+    if case == "center_controls" {
+        let owner = json!({"store":root, "task":"extra", "revision":1, "approval":"spare", "read_approval":"reader", "resource":"mock/extra", "data_class":"public", "permitted_text":permitted, "expected":permitted, "expires_unix":(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+300), "mode":"write", "context":"Extra"});
+        let config = json!({"store":root,"owners":[{"owner":root.join("draft"),"config":root.join("model")}]});
+        std::fs::write(root.join("draft"), owner.to_string()).unwrap();
+        std::fs::write(root.join("worker.json"), config.to_string()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("worker.json"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let out = center(&root, "+\nextra\nExtra\n1\ns\nstart\n1\np\n1\nr\n1\nx\ncancel\nq\n");
+        assert!(out.contains("Пауза") && out.contains("Отменена"), "{out}");
+        store.initialize_tool_budget(4).unwrap();
+        let out = center(&root, "b\nt\n2\nsave\nb\n\np\nl\nt\nq\n");
+        assert!(out.contains("0 / 2") && out.contains("брокер Core"), "{out}");
+        assert!(root.join("local-only").exists());
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if case == "guarded_foreground" {
         store
             .create_task(
@@ -345,7 +367,6 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    let ui = case.starts_with("center_");
     if !ui && !matches!(
         case,
         "success"
@@ -493,6 +514,8 @@ fn run_worker(case: &str) {
     )
     .unwrap();
     if ui {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&worker_path, std::fs::Permissions::from_mode(0o600)).unwrap();
         let mut store = SqliteStore::open(&root).unwrap();
         store.append_event("task", "\x1b[2Jprivate-sentinel").unwrap();
         let shown = center(&root, "1\ns\nstart\nq\n");

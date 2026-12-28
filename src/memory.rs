@@ -326,6 +326,72 @@ fn forget(db: &Connection, host: &str, id: i64) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn owner_host(root: &Path, name: &str) -> Result<String> {
+    if let Some(host) = name.strip_prefix('+') {
+        let mut db = open(root, true)?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        register(&tx, host)?;
+        tx.commit()?;
+        Ok(host.to_owned())
+    } else {
+        canonical(&open(root, false)?, name)
+    }
+}
+
+// Keep note bodies and search phrases out of argv and intermediate files.
+pub(crate) fn owner_notes(root: &Path, host: &str, args: &[&str]) -> Result<Value> {
+    let mut db = open(root, false)?;
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let host = &canonical(&tx, host)?;
+    let value = match args {
+        ["export", after] => records::export(&tx, host, after)?,
+        ["search", query] => json!(recall(&tx, host, query)?),
+        ["add", text] => {
+            let observed_at = now(&tx)?;
+            let note = Note {
+                host: host.clone(),
+                kind: None,
+                classification: "public".into(),
+                source: tx.query_row("SELECT 'owner:' || lower(hex(randomblob(16)))", [], |r| {
+                    r.get(0)
+                })?,
+                observed_at,
+                expires_at: observed_at + 30 * 86400,
+                text: (*text).into(),
+                confidence: None,
+            };
+            json!({"id":remember(&tx, note, None)?,"revision":1})
+        }
+        ["correct", id, revision, text] => records::correct(
+            &tx,
+            host,
+            id,
+            revision,
+            records::Correction {
+                classification: "public".into(),
+                text: (*text).into(),
+                confidence: None,
+            },
+        )?,
+        ["forget", id, revision] => {
+            let id: i64 = id.parse().map_err(|_| DENIED)?;
+            let revision: i64 = revision.parse().map_err(|_| DENIED)?;
+            if !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE host=? AND id=? AND revision=?)",
+                params![host, id, revision],
+                |r| r.get::<_, bool>(0),
+            )? {
+                return Err(DENIED);
+            }
+            forget(&tx, host, id)?;
+            json!({"removed":true})
+        }
+        _ => return Err(Error::InvalidArguments),
+    };
+    tx.commit()?;
+    Ok(value)
+}
+
 pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     let args: Vec<_> = args.collect();
     let [action, root, tail @ ..] = args.as_slice() else {
@@ -452,7 +518,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         }
         ("search", [host, query]) => json!(recall(&tx, &canonical(&tx, host)?, query)?),
         ("correct", [host, id, revision, file]) => {
-            records::correct(&tx, &canonical(&tx, host)?, id, revision, Path::new(file))?
+            records::correct(&tx, &canonical(&tx, host)?, id, revision, input(Path::new(file))?)?
         }
         ("export", [host, after]) => records::export(&tx, &canonical(&tx, host)?, after)?,
         ("forget", [host, id]) => {

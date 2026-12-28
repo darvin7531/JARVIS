@@ -7,7 +7,7 @@ use crate::chat::{agent_config, agent_inference, Config, Reply};
 use jarvis::storage::context::Reads;
 use serde_json::{json, Value};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     io::{Read, Write},
     sync::{atomic::AtomicBool, Arc},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -51,7 +51,11 @@ pub(crate) fn run(args: Vec<OsString>) -> Result<(), &'static str> {
         [flag, file] if op == "switch" && flag == "--to" => {
             authorize(&owner, &config, Some(&agent_config(file)?))
         }
-        [flag, file] if op == "ask" && flag == "--input" => ask(&owner, &config, file),
+        [flag, file] if op == "ask" && flag == "--input" => {
+            let (expires, cancelled) = guard(&owner)?;
+            let reply = ask(&owner, &config, &bounded_file(file)?, expires, &cancelled)?;
+            writeln!(std::io::stdout(), "{reply}").map_err(|_| "agent_output")
+        }
         [flag, id, range, offset]
             if op == "original" && flag == "--outcome" && range == "--offset" =>
         {
@@ -101,11 +105,15 @@ fn original(owner: &Owner, config: &Config, id: i64, offset: usize) -> Result<()
     writeln!(std::io::stdout(), "{page}").map_err(|_| "agent_output")
 }
 
-fn guard(owner: &Owner) -> Result<(SystemTime, Arc<AtomicBool>), &'static str> {
-    let expires = UNIX_EPOCH
+fn expiry(owner: &Owner) -> Result<SystemTime, &'static str> {
+    UNIX_EPOCH
         .checked_add(Duration::from_secs(owner.expires_unix))
         .filter(|t| *t > SystemTime::now())
-        .ok_or("agent_expired")?;
+        .ok_or("agent_expired")
+}
+
+fn guard(owner: &Owner) -> Result<(SystemTime, Arc<AtomicBool>), &'static str> {
+    let expires = expiry(owner)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         signal_hook::flag::register(signal, Arc::clone(&cancelled)).map_err(|_| "agent_signal")?;
@@ -113,9 +121,27 @@ fn guard(owner: &Owner) -> Result<(SystemTime, Arc<AtomicBool>), &'static str> {
     Ok((expires, cancelled))
 }
 
-fn ask(owner: &Owner, config: &Config, input: &OsStr) -> Result<(), &'static str> {
-    let (expires, cancelled) = guard(owner)?;
-    let question = bounded_file(input)?;
+pub(crate) fn question(
+    plan: &super::WorkerSnapshot,
+    question: &str,
+) -> Result<Value, &'static str> {
+    let owner = &plan.owner;
+    let file = plan.store.join("models.json");
+    crate::world::owner_file(&file).map_err(|_| "invalid_config")?;
+    let config = agent_config(file.as_os_str())?;
+    if !profiled(&config) || !config.budget_is_in(&plan.store) {
+        return Err("invalid_config");
+    }
+    ask(owner, &config, question, expiry(owner)?, &Arc::new(AtomicBool::new(false)))
+}
+
+fn ask(
+    owner: &Owner,
+    config: &Config,
+    question: &str,
+    expires: SystemTime,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<Value, &'static str> {
     if owner.data_class != DataClass::Public || question.trim().is_empty() || question.len() > 4096
     {
         return Err("agent_input");
@@ -140,9 +166,9 @@ fn ask(owner: &Owner, config: &Config, input: &OsStr) -> Result<(), &'static str
         config,
         Reply::Side,
         &prompt.to_string(),
-        &question,
+        question,
         jarvis::inference::DataClass::Internal,
-        &cancelled,
+        cancelled,
         expires,
         (&session, 1),
         &owner.store,
@@ -155,12 +181,7 @@ fn ask(owner: &Owner, config: &Config, input: &OsStr) -> Result<(), &'static str
         return Err("agent_tool");
     };
     let view = untrusted_view(&value, jarvis::inference::DataClass::Internal);
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        json!({"session":session,"answer":view})
-    )
-    .map_err(|_| "agent_output")
+    Ok(json!({"session":session,"answer":view}))
 }
 
 pub(super) fn extended(owner: &Owner, config: &Config) -> bool {

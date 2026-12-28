@@ -43,10 +43,10 @@ pub(super) fn valid(class: &str, body: &str, confidence: Option<u8>) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Correction {
-    classification: String,
-    text: String,
-    confidence: Option<u8>,
+pub(super) struct Correction {
+    pub(super) classification: String,
+    pub(super) text: String,
+    pub(super) confidence: Option<u8>,
 }
 
 pub(super) fn correct(
@@ -54,11 +54,10 @@ pub(super) fn correct(
     host: &str,
     id: &str,
     revision: &str,
-    file: &Path,
+    edit: Correction,
 ) -> Result<Value> {
     let id: i64 = id.parse().map_err(|_| DENIED)?;
     let revision: i64 = revision.parse().map_err(|_| DENIED)?;
-    let edit: Correction = input(file)?;
     if !valid(&edit.classification, &edit.text, edit.confidence) {
         return Err(DENIED);
     }

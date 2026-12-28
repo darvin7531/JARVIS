@@ -27,6 +27,11 @@ pub(super) fn selected(args: &[OsString]) -> Result<(Config, usize), &'static st
     if matching.next().is_some() {
         return Err("model_unavailable");
     }
+    validate(model)?;
+    Ok((config, index))
+}
+
+pub(super) fn validate(model: &super::Model) -> Result<(), &'static str> {
     if !model.trusted_local {
         return Err("data_not_allowed");
     }
@@ -37,7 +42,7 @@ pub(super) fn selected(args: &[OsString]) -> Result<(Config, usize), &'static st
     {
         return Err("invalid_config");
     }
-    Ok((config, index))
+    Ok(())
 }
 
 pub(crate) fn run(args: Vec<OsString>) -> Result<(), &'static str> {
