@@ -2,6 +2,38 @@
 
 Use a trusted Linux x86-64 Docker Engine with local volumes, BuildKit and Compose v2 supporting `up --wait`. No SSH, ports, network, model, credentials or desktop session are needed at runtime. Administer the daemon through `compose exec`. Docker administrators and processes sharing the Core UID are trusted; this is not a boundary for untrusted tools.
 
+## Build on a small server
+
+For a temporary **4 GB RAM / 40 GB disk / 2–4 vCPU** machine, use a fresh Ubuntu 24.04 x86-64 checkout under an unprivileged user. The full build compiles the release CLI and daemon (including the screen renderer), the default listener and the speaker sequentially. It fetches build dependencies, not models. No GPU, display, Docker, credentials for inference or production workspace are needed. Do not copy your real workspace to a borrowed server.
+
+Install build prerequisites once with administrator approval:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends git ca-certificates curl build-essential cmake ninja-build libssl-dev nlohmann-json3-dev
+```
+
+Install [rustup](https://rustup.rs/) as the build user if absent. In the repository root, `rust-toolchain.toml` selects Rust 1.89.0. Check available disk and memory before starting. Avoid parallel builds and stop other memory-intensive work first.
+
+```bash
+free -h
+df -h . "$HOME"
+bash scripts/build-full.sh
+```
+
+The script uses committed `HEAD` only. It limits Cargo and Ninja to one job each, but does not impose a cgroup cap. To enforce a cap on a host with a delegated systemd user manager, use this **instead** of the last command:
+
+```bash
+systemd-run --user --wait --pipe --collect --working-directory="$PWD" \
+  -p MemoryMax=3G -p MemorySwapMax=0 -p CPUQuota=200% \
+  --setenv=PATH="$PATH" /bin/bash scripts/build-full.sh
+```
+
+Save `dist/<commit>/` before returning the machine. The directory is published only on success and a repeat build will not overwrite it. Check the revision against your trusted checkout. After transfer, run `sha256sum --strict -c SHA256SUMS` inside that directory to detect corruption. Checksums supplied by a borrowed machine do not establish its trustworthiness.
+
+- `jarvis-linux-x86_64-<commit>.tar.gz`: [standalone Core](R15.md). For Compose, use its extracted `jarvis-linux-x86_64-<commit>` directory instead of `target/release` as the build context below.
+- `jarvis-speech-linux-x86_64-<commit>.tar.gz`: optional desktop `bin/`, `lib/` and `share/` trees, including native notices. Extract into a fresh staging directory and copy those trees together to a private desktop workspace without replacing local customizations. Install [models and configure voice](R13.md) separately. Neither archive includes third-party STT adapters, model weights or personal data.
+
 ## Install once
 
 On the build machine, use a clean checkout and its matching `target/release/jarvis` (Ubuntu 24.04 x86-64, Rust 1.89.0, `cargo build --release --locked`). Run from the repository root in Bash with `set -eo pipefail`; stop on any error. Give every build a distinct tag and keep the previous image. The build context admits only `jarvis`; fetching the pinned Ubuntu base requires a registry or a populated cache.

@@ -18,5 +18,5 @@ tar -xzf ort.tar.gz -C ort --strip-components=1
 cmake -G Ninja -S "$src" -B build -DDEPS="$work" -DCMAKE_BUILD_TYPE=Release \
     -DTRANSCRIBE_BUILD_TESTS=OFF -DTRANSCRIBE_BUILD_EXAMPLES=OFF -DTRANSCRIBE_BUILD_TOOLS=OFF \
     -DTRANSCRIBE_BUILD_SHARED=OFF -DTRANSCRIBE_USE_SYSTEM_BLAS=OFF -DGGML_NATIVE=OFF
-cmake --build build --parallel 2 --target jarvis-listen
+cmake --build build --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-2}" --target jarvis-listen
 cmake --install build --prefix "$root" --component listener

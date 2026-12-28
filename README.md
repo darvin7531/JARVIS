@@ -8,6 +8,8 @@ Optional `--config path.json` accepts an empty JSON object (`{}`); there are cur
 
 [Install the standalone build, Arch user service or isolated Compose server](docs/R15.md). For a new workspace run `jarvis setup ROOT`, then `jarvis doctor ROOT`. Start with zero tool calls and an empty worker plan. Use `jarvis backup ROOT NEW_SNAPSHOT` and `jarvis restore SNAPSHOT NEW_ROOT` for Core state. Keep memory recovery separate.
 
+On a small Linux x86-64 build host, run `bash scripts/build-full.sh` from a clean checkout. [Prerequisites, limits and release archives](docs/R15-server.md#build-on-a-small-server).
+
 ### Local Control Center (R14)
 
 Run `jarvis center ROOT` in a trusted terminal to [start a bounded job, review a proposal and inspect the result](docs/R14.md). The console works with the existing Core workspace and worker; no web service is needed.

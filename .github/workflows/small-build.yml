@@ -32,6 +32,7 @@ jobs:
           umask 077
           rev=$(git rev-parse HEAD)
           out="dist/$rev"
+          (cd "$out" && sha256sum --strict -c SHA256SUMS)
           work=$(mktemp -d)
           tar -xf "$out/jarvis-linux-x86_64-$rev.tar.gz" -C "$work"
           tar -xf "$out/jarvis-speech-linux-x86_64-$rev.tar.gz" -C "$work"
