@@ -509,6 +509,39 @@ fn long_read_history_survives_compactions_owner_switch_and_restart() {
 }
 
 #[test]
+fn center_question_is_isolated_and_cannot_dispatch_a_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut f = Fixture::new("center");
+    f.owner["checkpoint_after_reads"] = json!([]);
+    fs::write(f.root.join("owner"), f.owner.to_string()).unwrap();
+    let worker = json!({"store":f.root, "owners":[{"owner":f.root.join("owner"), "config":f.root.join("models.json")}]});
+    fs::write(f.root.join("worker.json"), worker.to_string()).unwrap();
+    fs::rename(f.root.join("old"), f.root.join("models.json")).unwrap();
+    for file in ["worker.json", "models.json", "owner"] {
+        fs::set_permissions(f.root.join(file), fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let server = f.serve(vec![
+        json!({"kind":"claim","value":"answer\u{1b}[3m"}),
+        json!({"kind":"tool","request":{"tool":"write","action":"write","resource":"mock/item","data_class":"public","arguments":{"text":"new"}}}),
+    ]);
+    let out = f.run(&["center", "."], b"1\n?\nside-one\n1\n?\nside-two\nc\nq\n");
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(out.status.success() && shown.contains("answer"), "{shown}");
+    assert!(!shown.contains('\x1b') && !shown.contains("private-event"));
+    assert!(shown.contains("usage_source"), "{shown}");
+    assert!(shown.contains("output_reserve"), "{shown}");
+    let calls = server.join().unwrap();
+    for (i, body) in calls.iter().enumerate() {
+        let prompt = body["prompt"].as_str().unwrap();
+        assert_eq!(prompt.contains("side-one"), i == 0);
+        assert_eq!(prompt.contains("side-two"), i == 1);
+        assert!(!prompt.contains("FLAG42") && !prompt.contains("private-"));
+    }
+    assert_eq!(f.scalar("SELECT count(*) FROM tool_executions"), 0);
+    assert_eq!(f.scalar("SELECT count(*) FROM agent_runtime"), 0);
+}
+
+#[test]
 fn side_questions_have_no_tools_history_or_main_authority() {
     let f = Fixture::new("side");
     let ask = || {

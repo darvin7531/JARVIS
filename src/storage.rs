@@ -1,3 +1,4 @@
+mod center;
 pub mod context;
 mod foreground;
 pub use foreground::VoiceLease;
@@ -574,10 +575,19 @@ impl SqliteStore {
     /// Enqueue only a fresh task. Historical executions require a new task ID;
     /// this avoids silently replaying a reconciled or partially completed run.
     pub fn enqueue_task(&mut self, task: &str, resource: &str) -> Result<(), StorageError> {
+        self.enqueue_revision(task, resource, None)
+    }
+
+    pub fn enqueue_revision(
+        &mut self,
+        task: &str,
+        resource: &str,
+        revision: Option<i64>,
+    ) -> Result<(), StorageError> {
         if resource.starts_with("mock/") && !flat_mock(resource) {
             return Err(StorageError::OperationFailed);
         }
-        let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource, revision) SELECT id, 'queued', ?2, version FROM tasks WHERE id = ?1 AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource])?;
+        let changed = self.db.execute("INSERT INTO task_queue (task_id, state, resource, revision) SELECT id, 'queued', ?2, version FROM tasks WHERE id = ?1 AND (?3 IS NULL OR version=?3) AND length(?2) > 0 AND NOT EXISTS (SELECT 1 FROM task_restore_quarantine WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM agent_runtime WHERE task_id = ?1) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, resource, revision])?;
         if changed != 1 {
             return Err(StorageError::OperationFailed);
         }

@@ -22,6 +22,42 @@ struct Entry {
     mock_response: Option<PathBuf>,
 }
 
+impl Entry {
+    fn prepare(
+        &self,
+        store: &std::path::Path,
+    ) -> Result<crate::agent::WorkerSnapshot, &'static str> {
+        match &self.mock_response {
+            Some(path) => {
+                crate::agent::prepare_mock_owner(self.owner.as_os_str(), path.as_os_str(), store)
+            }
+            None => crate::agent::worker_owner(self.owner.as_os_str(), store),
+        }
+    }
+}
+
+pub(crate) fn plan(
+    root: &std::path::Path,
+    task: &str,
+) -> Result<crate::agent::WorkerSnapshot, &'static str> {
+    let file = root.join("worker.json");
+    crate::world::owner_file(&file).map_err(|_| "center_no_plan")?;
+    let config = config(file.as_os_str())?;
+    if config.store.canonicalize().map_err(|_| "invalid_config")? != root {
+        return Err("invalid_config");
+    }
+    let mut plans = config
+        .owners
+        .iter()
+        .filter_map(|entry| entry.prepare(root).ok())
+        .filter(|snapshot| snapshot.task() == task);
+    let plan = plans.next().ok_or("center_no_plan")?;
+    if plans.next().is_some() {
+        return Err("center_ambiguous");
+    }
+    Ok(plan)
+}
+
 pub(crate) fn config(path: &OsStr) -> Result<Config, &'static str> {
     let mut data = Vec::new();
     crate::open_config(path)
@@ -68,15 +104,7 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     let mut first_error = None;
     for (index, entry) in config.owners.into_iter().enumerate() {
-        let prepared = match &entry.mock_response {
-            Some(path) => crate::agent::prepare_mock_owner(
-                entry.owner.as_os_str(),
-                path.as_os_str(),
-                &config.store,
-            ),
-            None => crate::agent::worker_owner(entry.owner.as_os_str(), &config.store),
-        };
-        let snapshot = match prepared {
+        let snapshot = match entry.prepare(&config.store) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 use std::io::Write;

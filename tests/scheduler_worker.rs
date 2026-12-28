@@ -212,6 +212,43 @@ fn cancelled_worker_stays_locked_and_is_not_replayed() {
     run_worker("cancel");
 }
 
+fn center(root: &std::path::Path, input: &str) -> String {
+    use std::{io::Write, process::Stdio};
+    let mut ui = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .arg("center")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    ui.stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = ui.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let shown = String::from_utf8(out.stdout).unwrap();
+    assert!(!shown.contains('\x1b'));
+    shown
+}
+
+#[test]
+fn center_controls_queue_budget_and_privacy() {
+    run_worker("center_controls");
+}
+
+#[test]
+fn center_queues_reviews_and_verifies_a_bounded_write() {
+    run_worker("center_approve");
+}
+
+#[test]
+fn center_denies_then_cancels_without_execution() {
+    run_worker("center_deny");
+}
+
 fn run_worker(case: &str) {
     use jarvis::storage::{SqliteStore, Task};
     use jarvis::tool_policy::{Broker, BrokerError, DataClass, Scope, TaskContract, ToolRequest};
@@ -220,6 +257,7 @@ fn run_worker(case: &str) {
         net::TcpListener,
         time::{Duration, SystemTime, UNIX_EPOCH},
     };
+    let ui = case.starts_with("center_");
     let (reason, proposed, succeeds, objective, permitted) = (
         "stop",
         if case == "failure" || case == "out_of_scope" {
@@ -239,6 +277,41 @@ fn run_worker(case: &str) {
         std::process::id()
     ));
     let mut store = SqliteStore::create(&root).unwrap();
+    if case == "center_controls" {
+        let owner = json!({"store":root, "task":"extra", "revision":1, "approval":"spare", "read_approval":"reader", "resource":"mock/extra", "data_class":"public", "permitted_text":permitted, "expected":permitted, "expires_unix":(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+300), "mode":"write", "context":"Extra"});
+        let config = json!({"store":root,"owners":[{"owner":root.join("draft"),"config":root.join("model")}]});
+        std::fs::write(root.join("draft"), owner.to_string()).unwrap();
+        std::fs::write(root.join("worker.json"), config.to_string()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("worker.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+        let out = center(
+            &root,
+            "+\nextra\nExtra\n1\ns\nstart\n1\np\n1\nr\n1\nx\ncancel\nq\n",
+        );
+        assert!(out.contains("Пауза") && out.contains("Отменена"), "{out}");
+        store.initialize_tool_budget(4).unwrap();
+        let out = center(&root, "b\nt\n2\nsave\nb\n\np\nl\nt\nq\n");
+        assert!(
+            out.contains("0 / 2") && out.contains("брокер Core"),
+            "{out}"
+        );
+        assert!(root.join("local-only").exists());
+        let world = root.join("world.json");
+        let node = json!({"id":"db-14","source":{"kind":"monitor"},"ttl_ms":60000});
+        let inventory = json!({"entities":[node]});
+        std::fs::write(&world, inventory.to_string()).unwrap();
+        std::fs::set_permissions(world, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let out = center(&root, "w\ni\npause\ni\nresume\nq\n");
+        assert!(out.contains("db-14"), "{out}");
+        assert!(out.contains("paused: true"), "{out}");
+        assert!(out.contains("paused: false"));
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if case == "guarded_foreground" {
         store
             .create_task(
@@ -317,21 +390,23 @@ fn run_worker(case: &str) {
         data_class: DataClass::Public,
         arguments: json!({"text":text}),
     };
-    if !matches!(
-        case,
-        "success"
-            | "guarded_foreground"
-            | "isolation"
-            | "daemon"
-            | "park"
-            | "resume"
-            | "resume_disjoint"
-            | "changed_owner"
-            | "changed_contract"
-            | "changed_revision"
-            | "deny"
-            | "out_of_scope"
-    ) {
+    if !ui
+        && !matches!(
+            case,
+            "success"
+                | "guarded_foreground"
+                | "isolation"
+                | "daemon"
+                | "park"
+                | "resume"
+                | "resume_disjoint"
+                | "changed_owner"
+                | "changed_contract"
+                | "changed_revision"
+                | "deny"
+                | "out_of_scope"
+        )
+    {
         store
             .issue_tool_approval("write", "task", 1, &request("write", permitted), expiry)
             .unwrap();
@@ -339,7 +414,7 @@ fn run_worker(case: &str) {
     store
         .issue_tool_approval("read", "task", 1, &request("read", ""), expiry)
         .unwrap();
-    if case != "daemon" {
+    if !ui && case != "daemon" {
         store.enqueue_task("task", "mock/item").unwrap();
     }
     if case == "isolation" {
@@ -463,6 +538,21 @@ fn run_worker(case: &str) {
             .to_string(),
     )
     .unwrap();
+    if ui {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&worker_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mut store = SqliteStore::open(&root).unwrap();
+        store
+            .append_event("task", "\x1b[2Jprivate-sentinel")
+            .unwrap();
+        let shown = center(&root, "1\ns\nstart\nq\n");
+        assert!(
+            shown.contains(objective) && shown.contains("mock/item"),
+            "{shown}"
+        );
+        assert!(!shown.contains("private-sentinel"));
+        assert_eq!(store.queue_inspect("task").unwrap().unwrap().0, "queued");
+    }
     let output = if case == "daemon" {
         let socket = root.join("daemon.sock");
         let daemon = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -525,6 +615,50 @@ fn run_worker(case: &str) {
         child.wait_with_output().unwrap()
     };
     server.join().unwrap();
+    if ui {
+        assert!(output.status.success(), "{output:?}");
+        let store = SqliteStore::open(&root).unwrap();
+        let proposal = || store.tool_proposal("write").unwrap().unwrap().status;
+        let shown = center(&root, "1\na\n");
+        println!("{shown}");
+        assert!(shown.contains("mock/item") && shown.contains("approved"));
+        assert!(!shown.contains("private-sentinel"));
+        assert!(shown.contains("Точное совпадение"));
+        assert_eq!(proposal(), "pending");
+        if case == "center_approve" {
+            center(&root, "1\na\napprove\nq\n");
+            assert_eq!(proposal(), "approved");
+            assert!(Command::new(env!("CARGO_BIN_EXE_jarvis"))
+                .args(["worker", "--once", "--config"])
+                .arg(&worker_path)
+                .status()
+                .unwrap()
+                .success());
+            let shown = center(&root, "1\n\nq\n");
+            println!("{shown}");
+            assert!(
+                shown.contains("verified") && !shown.contains("private-sentinel"),
+                "{shown}"
+            );
+            assert_eq!(store.queue_inspect("task").unwrap().unwrap().0, "closed");
+        } else {
+            center(&root, "1\na\ndeny\n1\nx\ncancel\nq\n");
+            assert_eq!(proposal(), "denied");
+            assert_eq!(store.queue_inspect("task").unwrap().unwrap().0, "cancelled");
+        }
+        let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
+        let state: (i64, i64) = db.query_row("SELECT (SELECT count(*) FROM tool_executions), (SELECT count(*) FROM mock_state WHERE resource='mock/item' AND value='approved')", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(
+            state,
+            if case == "center_approve" {
+                (2, 1)
+            } else {
+                (0, 0)
+            }
+        );
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
     if case == "guarded_foreground" {
         assert!(
             output.status.success(),

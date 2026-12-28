@@ -175,10 +175,14 @@ fn read_config(file: std::fs::File) -> Result<Config, &'static str> {
     file.take(crate::MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "invalid_config")?;
+    parse_config(&bytes)
+}
+
+fn parse_config(bytes: &[u8]) -> Result<Config, &'static str> {
     if bytes.len() as u64 > crate::MAX_CONFIG_BYTES {
         return Err("invalid_config");
     }
-    let config: Config = serde_json::from_slice(&bytes).map_err(|_| "invalid_config")?;
+    let config: Config = serde_json::from_slice(bytes).map_err(|_| "invalid_config")?;
     if !matches!(config.default_language.as_deref(), None | Some("en" | "ru"))
         || config.limits.max_tokens == 0
         || config.limits.max_output_bytes == 0
@@ -187,6 +191,29 @@ fn read_config(file: std::fs::File) -> Result<Config, &'static str> {
         return Err("invalid_config");
     }
     Ok(config)
+}
+
+pub(crate) fn center_config(root: &std::path::Path, bytes: &[u8]) -> Result<(), &'static str> {
+    let config = parse_config(bytes)?;
+    let budget = config.budget.as_ref().ok_or("invalid_config")?;
+    if !config.local_only()
+        || !config.budget_is_in(root)
+        || budget.max_input_tokens == 0
+        || budget.limit_tokens > i64::MAX as u64
+    {
+        return Err("invalid_config");
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for model in &config.models {
+        inventory::validate(model)?;
+        if !names.insert(&model.name) || !model.supported() {
+            return Err("invalid_config");
+        }
+        if model.calibration.is_some() {
+            profile::calibration(model)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {

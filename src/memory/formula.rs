@@ -11,6 +11,10 @@ const MAX_BYTES: usize = 1024;
 const MAX_INSTRUCTIONS: usize = 64;
 const STACK: usize = 16;
 
+pub(crate) fn sandbox_available() -> bool {
+    matches!(run("x 1 add", 1), Ok(2))
+}
+
 pub(super) fn run(source: &str, x: i64) -> Result<i64> {
     isolation::run(source, x).map_err(|error| match error {
         Error::Chat("formula_input") => DENIED,

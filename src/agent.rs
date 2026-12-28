@@ -324,6 +324,19 @@ pub fn decide_proposal(path: &OsStr, id: &str) -> Result<(), &'static str> {
     crate::daemon::decide_proposal(path, &proposal, approved)
 }
 
+pub(crate) fn approval_text(serialized: &str) -> String {
+    // Escape non-ASCII and DEL too, so terminal controls cannot mislead.
+    let mut safe = String::new();
+    for c in serialized.chars() {
+        if c.is_ascii_graphic() || c == ' ' {
+            safe.push(c);
+        } else {
+            safe.extend(c.escape_unicode());
+        }
+    }
+    safe
+}
+
 fn owner_decision(
     details: &serde_json::Value,
     expires: SystemTime,
@@ -331,15 +344,7 @@ fn owner_decision(
 ) -> Result<bool, &'static str> {
     use std::os::fd::AsRawFd;
     let serialized = serde_json::to_string(details).map_err(|_| "agent_input")?;
-    // Escape non-ASCII and DEL too, so terminal controls cannot mislead.
-    let mut safe = String::new();
-    for c in serialized.chars() {
-        if c.is_ascii() && c != '\u{7f}' {
-            safe.push(c);
-        } else {
-            safe.extend(c.escape_unicode());
-        }
-    }
+    let safe = approval_text(&serialized);
     let out = approval_fd(1, true)?;
     let message = format!("{safe}\nType approve or deny:\n");
     let mut remaining = message.as_bytes();
@@ -672,6 +677,18 @@ pub(crate) struct WorkerSnapshot {
 impl WorkerSnapshot {
     pub(crate) fn task(&self) -> &str {
         &self.owner.task
+    }
+
+    pub(crate) fn review(&self, revision: i64) -> Result<serde_json::Value, &'static str> {
+        let owner = &self.owner;
+        if owner.revision != revision {
+            return Err("center_stale");
+        }
+        Ok(serde_json::json!({
+            "goal":if owner.data_class == DataClass::Public { &owner.context } else { "[скрыто]" },
+            "mode":owner.mode,"resource":owner.resource,"steps":owner.max_steps,
+            "expires":owner.expires_unix,"binding":owner_binding(owner)?
+        }))
     }
 }
 

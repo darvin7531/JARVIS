@@ -12,6 +12,10 @@ jobs:
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Check R14 Control Center
+        run: |
+          cargo test --locked --no-fail-fast --test scheduler_worker --test r09_context center_ -- --nocapture
+          cargo test --locked --no-fail-fast --test r14_projection --test r14_memory --test r14_models -- --nocapture
       - name: Check R13 offline speech scoring and redaction
         run: bash tests/fixtures/r13_bench.sh
       - name: Check R13 voice turns
