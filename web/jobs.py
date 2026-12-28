@@ -9,11 +9,12 @@ import time
 from agent import Agent, encoded
 from extensions import require
 from team import code
-from specialists import Specialists
 from plans import Plans, advance, prepare_turn
+from experience import evidence, reflect, suggest
+from specialists import REFERENCE, Specialists, current
 
 TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
-READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles')
+READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 
@@ -304,6 +305,8 @@ class Jobs:
             self.extensions.pending.clear()
 
     async def handle(self, op, data, owner_core, session=None):
+        if op=='jobs.suggest':
+            return await suggest(owner_core,data)
         if op=='jobs.plan':
             return await self.plans.propose(data,owner_core,session)
         if op=='jobs.launch':
@@ -325,6 +328,13 @@ class Jobs:
             return self.rows()
         row = self.get(data.get('id'))
         status = row['status']
+        if op in ('jobs.evidence','jobs.reflect'):
+            require(status in TERMINAL and 'revision' in data,'stale_review')
+            current(row,data)
+            if op=='jobs.evidence':
+                require(set(data)==REFERENCE,'invalid_request')
+                return evidence(row,self.specialists.details(row,self.get),self.rows)
+            return await reflect(owner_core,data,status)
         if op=='jobs.open':
             require(set(data)=={'id'},'invalid_request')
             meta = {k:row[k] for k in SUMMARY.split(',')}

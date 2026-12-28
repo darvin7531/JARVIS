@@ -204,7 +204,7 @@ async def api(request):
         return fail('busy', 429)
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.approve', 'agent.share',
-                                                  'jobs.approve','jobs.share','jobs.plan')):
+                                                  'jobs.approve','jobs.share','jobs.plan','jobs.reflect')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
         return fail('invalid_request',400)

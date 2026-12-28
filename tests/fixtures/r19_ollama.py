@@ -133,6 +133,36 @@ async def exercise(state):
         assert charged['inference']['used']==settled['inference']['used']+draft['tokens']+sum(r['tokens'] for r in reports)
         assert charged['tool']['used']==settled['tool']['used']
         print('R24: proposed, verified and combined both cities:',answer)
+        final = reports[-1]
+        ref = dict(id=final['id'],revision=final['revision'])
+        evidence = await queue.handle('jobs.evidence',ref,core)
+        assert 'Origin' in evidence['summary'] and 'Destination' in evidence['summary']
+        assert 'Kyoto' not in evidence['summary'] and 'Oslo' not in evidence['summary']
+        edited = ('For a journey, two specialists reported the endpoints independently. '
+                  'The coordinator checked the origin and destination separately before combining them. '
+                  'Explain this procedure for the next journey in English.')
+        lesson = await queue.handle('jobs.reflect',dict(ref,**{'text':edited,'class':'public','tier':'t2',
+            'max_output':256,'destination':dest}),core)
+        assert 'origin' in lesson['body'].lower() and 'destination' in lesson['body'].lower()
+        assert all(city not in lesson['body'].lower() for city in ('oslo','kyoto'))
+        # Approve only a fixed fixture instruction, never arbitrary generated content.
+        content = ('---\nname: journey\ndescription: Journey planning\n---\n'
+                   'For each journey ask Origin and Destination to report their cities independently.')
+        preview = await agent.extensions.handle(core,'hosted','ext.preview',dict(host='lab',content=content))
+        entry = await agent.extensions.handle(core,'hosted','ext.import',dict(ticket=preview['ticket']))
+        key = dict(host='lab',digest=entry['digest'])
+        await core('ctl.skill.approve',key)
+        await core('ctl.skill.activate',key)
+        options = await queue.handle('jobs.suggest',dict(host='lab',goal='Next journey'),core)
+        assert options[0]['digest']==key['digest']
+        follow = await queue.handle('jobs.plan',{'goal':'Plan the next journey using the approved guide.',
+            'guide':dict(key,text=content),'profiles':roles,'class':'public','tier':'t2',
+            'max_output':256,'destination':dest},core)
+        assert {node['role'] for node in follow['nodes']}=={'Origin','Destination'}
+        usage = (await core('ctl.summary', {}))['usage']
+        assert usage['inference']['used']==charged['inference']['used']+lesson['tokens']+follow['tokens']
+        assert usage['tool']['used']==charged['tool']['used']
+        print('R25: local retrospective and follow-up plan with a reviewed Core skill OK')
     finally:
         await queue.close(None)
         await saved.close(None)
