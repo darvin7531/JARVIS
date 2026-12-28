@@ -19,13 +19,16 @@ jobs:
           toolchain: 1.89.0
       - name: Control, audio and provider boundary
         run: |
-          cargo test --locked --test r16_controls --test r16_provider --test r16_voice --no-fail-fast
+          cargo test --locked --test r16_controls --test r16_provider --test r16_voice --test r17_agent --no-fail-fast
           cargo test --locked --bin jarvis panel::provider
       - name: Browser lifecycle and loopback inference
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends python3-aiohttp python3-pyotp
           python3 -m pip install playwright==1.51.0
+          /usr/bin/python3 -I tests/fixtures/r17_remote.py
+          /usr/bin/python3 -I tests/fixtures/r17_oauth.py
+          /usr/bin/python3 -I tests/fixtures/r17_skills.py
           python3 tests/fixtures/r16_web.py
           python3 tests/fixtures/r17_panel.py
       - name: Save disposable browser renders

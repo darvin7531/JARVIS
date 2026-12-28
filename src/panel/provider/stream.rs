@@ -1,4 +1,4 @@
-use super::{Result, FAILED};
+use super::{tools::Call, Result, FAILED};
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
@@ -20,6 +20,11 @@ fn matches_model(requested: &str, returned: &str) -> bool {
     }
 }
 
+enum Block {
+    Text,
+    Tool,
+}
+
 pub(super) struct Decoder<'a> {
     model: &'a str,
     anthropic: bool,
@@ -28,11 +33,14 @@ pub(super) struct Decoder<'a> {
     complete: Option<bool>,
     done: bool,
     index: u64,
-    block: bool,
+    block: Option<Block>,
+    allow_tools: bool,
+    call: Option<Call>,
+    invalid_call: bool,
 }
 
 impl<'a> Decoder<'a> {
-    pub(super) fn new(model: &'a str, anthropic: bool) -> Self {
+    pub(super) fn new(model: &'a str, anthropic: bool, allow_tools: bool) -> Self {
         Self {
             model,
             anthropic,
@@ -41,7 +49,10 @@ impl<'a> Decoder<'a> {
             complete: None,
             done: false,
             index: 0,
-            block: false,
+            block: None,
+            allow_tools,
+            call: None,
+            invalid_call: false,
         }
     }
 
@@ -81,16 +92,23 @@ impl<'a> Decoder<'a> {
         if self.complete.is_some()
             || choice["index"] != 0
             || !delta.is_object()
-            || !delta["tool_calls"].is_null()
             || !delta["function_call"].is_null()
             || !delta["refusal"].is_null()
             || (!delta["role"].is_null() && delta["role"] != "assistant")
         {
             return Err(FAILED);
         }
+        if !delta["tool_calls"].is_null() {
+            if !self.allow_tools {
+                return Err(FAILED);
+            }
+            // A rejected proposal must not discard a later valid usage frame.
+            self.invalid_call |= Call::openai(&mut self.call, &delta["tool_calls"]).is_err();
+        }
         self.complete = match &choice["finish_reason"] {
             Value::Null => None,
-            reason if reason == "stop" => Some(true),
+            reason if reason == "stop" => Some(self.call.is_none()),
+            reason if reason == "tool_calls" && self.allow_tools => Some(self.call.is_some()),
             reason if reason == "length" || reason == "content_filter" => Some(false),
             _ => return Err(FAILED),
         };
@@ -126,24 +144,39 @@ impl<'a> Decoder<'a> {
                 }
                 self.input = Some(input);
             }
-            "content_block_start" if current && !self.block => {
+            "content_block_start" if current && self.block.is_none() => {
                 let block = &value["content_block"];
-                if block["type"] != "text" {
+                if block["type"] == "text" {
+                    self.block = Some(Block::Text);
+                    return block["text"].as_str().ok_or(FAILED);
+                }
+                if !self.allow_tools || block["type"] != "tool_use" {
                     return Err(FAILED);
                 }
-                self.block = true;
-                return block["text"].as_str().ok_or(FAILED);
+                self.block = Some(Block::Tool);
+                self.invalid_call |= self.call.is_some();
+                self.call = Call::anthropic(block).ok();
+                self.invalid_call |= self.call.is_none();
             }
-            "content_block_delta" if current && self.block && delta["type"] == "text_delta" => {
-                return delta["text"].as_str().ok_or(FAILED);
-            }
-            "content_block_stop" if current && self.block => {
-                self.block = false;
+            "content_block_delta" if current => match self.block {
+                Some(Block::Text) if delta["type"] == "text_delta" => {
+                    return delta["text"].as_str().ok_or(FAILED);
+                }
+                Some(Block::Tool) if delta["type"] == "input_json_delta" => {
+                    if let Some(call) = &mut self.call {
+                        self.invalid_call |= call.append(&delta["partial_json"]).is_err();
+                    }
+                }
+                _ => return Err(FAILED),
+            },
+            "content_block_stop" if current && self.block.is_some() => {
+                self.block = None;
                 self.index += 1;
             }
-            "message_delta" if ready && !self.block && self.index > 0 => {
+            "message_delta" if ready && self.block.is_none() && self.index > 0 => {
                 self.complete = Some(match delta["stop_reason"].as_str() {
-                    Some("end_turn" | "stop_sequence") => true,
+                    Some("end_turn" | "stop_sequence") => self.call.is_none(),
+                    Some("tool_use") if self.allow_tools => self.call.is_some(),
                     Some("max_tokens" | "refusal" | "model_context_window_exceeded") => false,
                     _ => return Err(FAILED),
                 });
@@ -173,12 +206,19 @@ fn emit(text: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) struct Reply {
+    pub input: u64,
+    pub output: u64,
+    pub content: Result<Option<Value>>,
+}
+
 pub(super) fn read(
     mut reader: impl BufRead,
     model: &str,
     anthropic: bool,
     key: Option<&[u8]>,
-) -> Result<(u64, u64, bool)> {
+    names: &[&str],
+) -> Result<Reply> {
     let mut line = String::new();
     let mut size = reader.read_line(&mut line).map_err(|_| FAILED)?;
     if !line.starts_with("HTTP/1.1 200 ") && !line.starts_with("HTTP/1.0 200 ") {
@@ -195,7 +235,7 @@ pub(super) fn read(
             break;
         }
     }
-    let mut stream = Decoder::new(model, anthropic);
+    let mut stream = Decoder::new(model, anthropic, !names.is_empty());
     let mut data = None;
     let mut event = None;
     let mut total = 0;
@@ -271,5 +311,18 @@ pub(super) fn read(
     }
     let (input, output, complete) = stream.result()?;
     emit(&pending)?;
-    Ok((input, output, complete && (1..=262144).contains(&total)))
+    let content = if !complete || stream.invalid_call || total > 262144 {
+        Err(FAILED)
+    } else if let Some(call) = stream.call {
+        call.proposal(names, anthropic, key).map(Some)
+    } else if total > 0 {
+        Ok(None)
+    } else {
+        Err(FAILED)
+    };
+    Ok(Reply {
+        input,
+        output,
+        content,
+    })
 }

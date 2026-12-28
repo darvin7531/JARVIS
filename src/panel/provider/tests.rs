@@ -35,7 +35,7 @@ fn dns_pin_rejects_non_public_and_tunnel_ranges() {
 
 #[test]
 fn anthropic_requires_text_end_turn_and_cumulative_usage() {
-    let mut stream = stream::Decoder::new("example", true);
+    let mut stream = stream::Decoder::new("example", true, false);
     let start = json!({"type":"message_start","message":{"role":"assistant","model":"example",
         "usage":{"input_tokens":8,"cache_read_input_tokens":4,"output_tokens":1}}});
     let block = json!({"type":"content_block_start","index":0,
@@ -54,13 +54,13 @@ fn anthropic_requires_text_end_turn_and_cumulative_usage() {
     stream.event(&json!({"type":"message_stop"})).unwrap();
     assert_eq!(stream.result().unwrap(), (12, 3, true));
     assert!(stream.event(&delta).is_err());
-    let mut other = stream::Decoder::new("different", true);
+    let mut other = stream::Decoder::new("different", true, false);
     assert!(other.event(&start).is_err());
 }
 
 #[test]
 fn openai_alias_accepts_only_its_dated_snapshot() {
-    let mut stream = stream::Decoder::new("gpt-4.1-mini", false);
+    let mut stream = stream::Decoder::new("gpt-4.1-mini", false, false);
     for (model, expected) in [
         ("gpt-4.1-mini-2025-04-14", true),
         ("gpt-4.1-mini", true),
@@ -74,7 +74,7 @@ fn openai_alias_accepts_only_its_dated_snapshot() {
 
 #[test]
 fn openai_rejects_wrong_model_tools_and_missing_usage() {
-    let mut stream = stream::Decoder::new("example", false);
+    let mut stream = stream::Decoder::new("example", false, false);
     let mut chunk = json!({"model":"other","choices":[{"index":0,"delta":{"content":"no"}}]});
     assert!(stream.event(&chunk).is_err());
     chunk["model"] = "example".into();
@@ -89,7 +89,7 @@ fn openai_rejects_wrong_model_tools_and_missing_usage() {
 #[test]
 fn reject_redirects_and_split_auth_reflection_before_output() {
     let redirect = b"HTTP/1.1 302 Found\r\nLocation: http://localhost/\r\n\r\n";
-    assert!(stream::read(redirect.as_slice(), "model", false, None).is_err());
+    assert!(stream::read(redirect.as_slice(), "model", false, None, &[]).is_err());
     let mut response = String::from("HTTP/1.1 200 OK\r\n\r\n");
     for text in ["test-", "token"] {
         let chunk = json!({"model":"model","choices":[{"index":0,"delta":{"content":text}}]});
@@ -101,6 +101,47 @@ fn reject_redirects_and_split_auth_reflection_before_output() {
     response.push_str(&format!(
         "data: {stop}\n\ndata: {counts}\n\ndata: [DONE]\n\n"
     ));
-    assert!(stream::read(response.as_bytes(), "model", false, Some(b"test-token")).is_err());
-    assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated")).is_ok());
+    assert!(stream::read(response.as_bytes(), "model", false, Some(b"test-token"), &[]).is_err());
+    assert!(stream::read(response.as_bytes(), "model", false, Some(b"unrelated"), &[]).is_ok());
+}
+
+#[test]
+fn anthropic_tool_use_requires_one_closed_block_and_matching_stop() {
+    let tools = json!([{"name":"lookup","description":"Search","inputSchema":{"type":"object"}}]);
+    let mut body = json!({});
+    let names = tools::attach(&mut body, &tools, true).unwrap();
+    assert_eq!(
+        body,
+        json!({"tools":[{"name":"lookup","description":"Search","input_schema":{"type":"object"}}],
+            "tool_choice":{"type":"auto","disable_parallel_tool_use":true}})
+    );
+    let mut response = String::from("HTTP/1.1 200 OK\r\n\r\n");
+    for event in [
+        json!({"type":"message_start","message":{"role":"assistant","model":"example",
+            "usage":{"input_tokens":8,"cache_read_input_tokens":4}}}),
+        json!({"type":"content_block_start","index":0,
+            "content_block":{"type":"tool_use","id":"tool_1","name":"lookup","input":{}}}),
+        json!({"type":"content_block_delta","index":0,
+            "delta":{"type":"input_json_delta","partial_json":"{\"q\":\"test-"}}),
+        json!({"type":"content_block_delta","index":0,
+            "delta":{"type":"input_json_delta","partial_json":"to\\u006ben\"}"}}),
+        json!({"type":"content_block_stop","index":0}),
+        json!({"type":"message_delta","delta":{"stop_reason":"tool_use"},
+            "usage":{"output_tokens":3}}),
+    ] {
+        response.push_str(&format!("data: {event}\n\n"));
+    }
+    let read = |s: &str, key: &[u8]| stream::read(s.as_bytes(), "example", true, Some(key), &names);
+    assert!(read(&response, b"other").is_err());
+    response.push_str("data: {\"type\":\"message_stop\"}\n\n");
+    let reply = read(&response, b"other").unwrap();
+    assert_eq!((reply.input, reply.output), (12, 3));
+    assert_eq!(
+        reply.content.unwrap(),
+        Some(json!({"name":"lookup","arguments":{"q":"test-token"}}))
+    );
+    assert!(read(&response, b"test-token").unwrap().content.is_err());
+    let wrong = response.replace("\"stop_reason\":\"tool_use\"", "\"stop_reason\":\"end_turn\"");
+    assert!(read(&wrong, b"other").unwrap().content.is_err());
+    assert!(stream::read(response.as_bytes(), "example", true, None, &[]).is_err());
 }

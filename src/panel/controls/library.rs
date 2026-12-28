@@ -1,6 +1,8 @@
 use super::{core, json, number, text, Path, Result, Value, INVALID, IO};
 use crate::memory::{formula, owner_host, owner_notes};
+use std::io::Write;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 
 fn digest<'a>(data: &'a Value, key: &str) -> Result<&'a str> {
     let pin = text(data, key)?;
@@ -49,7 +51,12 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
             .map(Value::String)
             .map_err(|e| e.code());
     }
-    let host = owner_host(root, name).map_err(|e| e.code())?;
+    let host = match owner_host(root, name) {
+        Err(crate::Error::Chat("memory_denied")) if op == "ctl.skill.discover" => {
+            return Ok(json!([]));
+        }
+        result => result.map_err(|e| e.code())?,
+    };
     if host == "--project" {
         return Err(INVALID);
     }
@@ -89,14 +96,36 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
         "ctl.skills" => Ok(json!({
             "skills":core(&["memory","list",dir,name])?,"sandbox":formula::sandbox_available()
         })),
-        "ctl.skill.draft" | "ctl.skill.check" => {
-            let draft = op == "ctl.skill.draft";
-            let file = if draft {
-                "panel-skill.json"
+        "ctl.skill.discover" => core(&["memory", "discover", dir, name]),
+        "ctl.skill.learn" => core(&["memory", "learn", dir, name]),
+        "ctl.skill.import" | "ctl.skill.draft" | "ctl.skill.check" => {
+            let draft = op != "ctl.skill.check";
+            let input = if op == "ctl.skill.import" {
+                // Pin the reviewed bundle without replacing the owner's panel-skill.json.
+                let content = text(data, "bundle")?;
+                if content.len() as u64 > crate::MAX_CONFIG_BYTES {
+                    return Err(INVALID);
+                }
+                let bundle: Value = serde_json::from_str(content).map_err(|_| INVALID)?;
+                if !matches!(bundle["plugin"].as_str(), Some("read" | "recall")) {
+                    return Err(INVALID);
+                }
+                let mut file = std::fs::File::options()
+                    .write(true)
+                    .custom_flags(libc::O_TMPFILE)
+                    .mode(0o600)
+                    .open(root)
+                    .map_err(|_| IO)?;
+                file.write_all(content.as_bytes()).map_err(|_| IO)?;
+                file
             } else {
-                "panel-checks.json"
+                let file = if draft {
+                    "panel-skill.json"
+                } else {
+                    "panel-checks.json"
+                };
+                crate::world::owner_file(&root.join(file)).map_err(|_| IO)?
             };
-            let input = crate::world::owner_file(&root.join(file)).map_err(|_| IO)?;
             let path = format!("/proc/{}/fd/{}", std::process::id(), input.as_raw_fd());
             if draft {
                 core(&["memory", "draft", dir, name, &path])
@@ -114,6 +143,7 @@ fn skill(dir: &str, host: &str, op: &str, data: &Value) -> Result<Value> {
     let apply = |action| core(&["memory", action, dir, host, pin]);
     match op {
         "ctl.skill.show" => apply("show"),
+        "ctl.skill.instructions" => apply("instructions"),
         "ctl.skill.manifest" => {
             let mut manifest = apply("manifest")?;
             // JSON numbers can round i64 test vectors in a browser before approval.

@@ -168,7 +168,8 @@ pub(super) fn send(
     model: &str,
     key: Option<&[u8]>,
     body: &str,
-) -> Result<(u64, u64, bool)> {
+    names: &[&str],
+) -> Result<stream::Reply> {
     let anthropic = c.kind == "anthropic";
     let mut config = Vec::new();
     if let Some(key) = key {
@@ -195,7 +196,7 @@ pub(super) fn send(
     sent.map_err(|_| FAILED)?;
     let output = curl.0.stdout.take().ok_or(FAILED)?;
     let reader = BufReader::new(output.take(4 * 1024 * 1024 + 1));
-    let result = stream::read(reader, model, anthropic, key)?;
+    let result = stream::read(reader, model, anthropic, key, names)?;
     if !curl.0.wait().map_err(|_| FAILED)?.success() {
         return Err(FAILED);
     }

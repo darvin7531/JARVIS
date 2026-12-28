@@ -1859,6 +1859,19 @@ impl SqliteStore {
         Ok(())
     }
 
+    // A backup marker blocks admission until omitted work is reconciled.
+    fn charge_call(db: &Connection) -> Result<bool, StorageError> {
+        Ok(db.execute(
+            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id = -1 AND pending = 1)",
+            [],
+        )? == 1)
+    }
+
+    /// Charge before dispatch; an interrupted external call may already have taken effect.
+    pub fn charge_panel_call(&mut self) -> Result<bool, StorageError> {
+        Self::charge_call(&self.db)
+    }
+
     /// Trusted owner establishes a workspace-wide call limit once.
     pub fn initialize_tool_budget(&mut self, limit: u64) -> Result<(), StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
@@ -1989,12 +2002,7 @@ impl SqliteStore {
         if changed != 1 {
             return Ok(Some(false));
         }
-        // A backup marker blocks admission until omitted work is reconciled.
-        let reserved = tx.execute(
-            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id = -1 AND pending = 1)",
-            [],
-        )?;
-        if reserved != 1 {
+        if !Self::charge_call(&tx)? {
             return Ok(Some(false));
         }
         tx.execute(

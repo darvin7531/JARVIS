@@ -50,6 +50,10 @@ fn dispatch(args: &[OsString]) -> Result<Value, &'static str> {
     }
     match op.as_str() {
         "provider" | "save_provider" | "chat" => provider::handle(&root, secrets, &op, &data),
+        "panel.charge" if data == json!({}) => SqliteStore::open(&root)
+            .and_then(|mut db| db.charge_panel_call())
+            .map(Value::Bool)
+            .map_err(|_| "storage_failed"),
         name if name.starts_with("ctl.") => controls::handle(&root, name, &data),
         name if name.starts_with("voice.") => crate::voice::panel(&root, name, &data),
         _ => Err(BAD),

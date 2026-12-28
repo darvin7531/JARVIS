@@ -2,6 +2,7 @@
 mod stream;
 #[cfg(test)]
 mod tests;
+mod tools;
 mod transport;
 
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, Tier};
@@ -222,7 +223,11 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
     }
     let text = data["text"].as_str().ok_or("invalid_prompt")?;
     let fields = data.as_object().ok_or(INVALID)?;
-    if fields.len() != 4 || text.trim().is_empty() || text.len() > 32768 {
+    let tools = fields.get("tools");
+    if fields.len() != 4 + usize::from(tools.is_some())
+        || text.trim().is_empty()
+        || text.len() > 32768
+    {
         return Err("invalid_prompt");
     }
     let tier = match data["tier"].as_str() {
@@ -230,6 +235,11 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
         Some("t2") => Tier::T2,
         Some("t3") => Tier::T3,
         _ => return Err(INVALID),
+    };
+    let capability = if tools.is_some() {
+        Capability::Tools
+    } else {
+        Capability::Text
     };
     let models = [
         (Tier::T1, c.models.t1.as_str()),
@@ -239,10 +249,10 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
     .map(|(tier, name)| ModelProfile {
         name,
         tier,
-        capabilities: &[Capability::Text],
+        capabilities: std::slice::from_ref(&capability),
         allowed_data: &[DataClass::Public],
     });
-    let model = route(&models, tier, None, Capability::Text, DataClass::Public)
+    let model = route(&models, tier, None, capability, DataClass::Public)
         .map_err(|_| INVALID)?
         .name;
     let destination = json!({"kind":c.kind,"base_url":c.base_url,"model":model});
@@ -251,6 +261,10 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
     }
     let mut body = json!({"model":model,"stream":true,
         "messages":[{"role":"user","content":text}]});
+    let names = match tools {
+        Some(list) => tools::attach(&mut body, list, c.kind == "anthropic")?,
+        None => Vec::new(),
+    };
     if c.kind == "openai" && c.base_url == "https://api.openai.com/v1" {
         body["max_completion_tokens"] = c.max_output.into();
         body["store"] = false.into();
@@ -281,16 +295,16 @@ fn chat(root: &Path, secrets: &Path, data: &Value, saved: Saved) -> Result<Value
         ledger.settle_tokens(id, 0).map_err(|_| BUDGET)?;
         return Err(if blocked { "local_only" } else { INVALID });
     }
-    let (prompt, output, complete) = transport::send(&mut command, c, model, key, &body)?;
-    let tokens = prompt.checked_add(output).ok_or(FAILED)?;
+    let reply = transport::send(&mut command, c, model, key, &body, &names)?;
+    let tokens = reply.input.checked_add(reply.output).ok_or(FAILED)?;
     ledger.settle_tokens(id, tokens).map_err(|_| BUDGET)?;
-    if prompt > input || output > u64::from(c.max_output) {
+    if reply.input > input || reply.output > u64::from(c.max_output) {
         return Err(BUDGET);
     }
-    if !complete {
-        return Err(FAILED);
+    match reply.content? {
+        Some(proposal) => Ok(json!({"tokens":tokens,"proposal":proposal})),
+        None => Ok(json!({"tokens":tokens})),
     }
-    Ok(json!({"tokens":tokens}))
 }
 
 pub(super) fn handle(root: &Path, secrets: &Path, op: &str, data: &Value) -> Result<Value> {
