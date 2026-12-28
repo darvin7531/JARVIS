@@ -72,7 +72,11 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
     // Never initialize over a lost primary with an existing recovery journal.
     let path = root.join("memory.sqlite3");
     if init && !path.try_exists().map_err(|_| DENIED)? {
-        if root.join("memory.recovery").try_exists().map_err(|_| DENIED)? {
+        if root
+            .join("memory.recovery")
+            .try_exists()
+            .map_err(|_| DENIED)?
+        {
             return Err(DENIED);
         }
         recovery::create_private(&path)?;
