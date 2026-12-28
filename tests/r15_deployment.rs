@@ -66,6 +66,35 @@ fn private_setup_is_inert_and_doctor_never_fixes_or_migrates() {
 }
 
 #[test]
+fn rolling_memory_recovery_keeps_private_modes_under_a_normal_login_umask() {
+    use std::os::unix::process::CommandExt;
+    let root = std::env::temp_dir().join(format!("jarvis-rolling-{}", std::process::id()));
+    run("setup", &[&root], true);
+    let memory = |op: &str, extra: &[&str]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_jarvis"));
+        cmd.args(["memory", op]).arg(&root).args(extra);
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::umask(0o022);
+                Ok(())
+            });
+        }
+        let result = cmd.output().unwrap();
+        assert!(result.status.success());
+        result.stdout
+    };
+    memory("alias", &["alpha", "station"]);
+    let receipt: serde_json::Value = serde_json::from_slice(&memory("backup", &[])).unwrap();
+    run("doctor", &[&root], true);
+    fs::remove_file(root.join("memory.sqlite3")).unwrap();
+    run("doctor", &[&root], false);
+    memory("restore", &[receipt["digest"].as_str().unwrap()]);
+    run("doctor", &[&root], true);
+    memory("search", &["station", "retained"]);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn restore_only_accepts_pending_core_snapshots_and_never_replaces_a_workspace() {
     let parent = std::env::temp_dir().join(format!("jarvis-rescue-{}", std::process::id()));
     fs::create_dir(&parent).unwrap();
