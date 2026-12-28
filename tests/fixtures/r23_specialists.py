@@ -2,7 +2,7 @@
 import json
 
 
-def specialist_reply(handler, data):
+def specialist_reply(data):
     messages = data['messages']
     prompt = messages[0]['content']
     assert '782' not in prompt and 'private-note' not in str(data)

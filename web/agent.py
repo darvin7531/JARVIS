@@ -8,7 +8,7 @@ import time
 from extensions import require
 from mcp_remote import ToolReportedError
 from project_tools import READS
-from team import code, turn
+from team import code, member_prompt, turn
 
 
 INSTRUCTION = ('Use one selected tool at a time to investigate the following public task. '
@@ -156,11 +156,13 @@ class Agent:
                 await self.execute(core)
             while state['status'] == 'running':
                 self.check_time()
-                catalog = self.extensions.catalog(self.selected)
-                call = dict(self.call, tools=[spec for spec, _ in catalog.values()])
+                catalog = self.extensions.catalog(self.selected) if self.selected else {}
+                call = self.call.copy()
+                if catalog:
+                    call['tools'] = [spec for spec, _ in catalog.values()]
                 if self.observations:
                     call['observations'] = self.observations
-                if len(self.observations) == state['steps']:
+                if catalog and len(self.observations) == state['steps']:
                     call['text'] += '\nNo more calls allowed. Report only what the observations support.'
                 if self.repair:
                     call['text'] += '\nINVALID_CITATIONS: correct the answer using only existing references [n].'
@@ -169,6 +171,11 @@ class Agent:
                 self.check_time()
                 if 'error' in reply:
                     raise ValueError(reply['error'])
+                if not catalog:
+                    require('proposal' not in reply and reply['text'].strip(), 'provider_failed')
+                    state['answer'] = reply['text'].strip()
+                    self.finish('done')
+                    return
                 if 'proposal' not in reply:
                     answer = reply['text'].strip()
                     references = re.findall(r'\[([0-9]+)\]', answer)
@@ -215,22 +222,30 @@ class Agent:
         self.worker = asyncio.create_task(self.run(core, approved))
         return self.state
 
-    async def prepare(self, core, session, data):
+    async def prepare(self, core, session, data, *, specialist=None, brief=None):
         require(not self.state, 'agent_exists')
         require(data.get('class') == 'public', 'public_required')
         require(set(data)=={'goal','tier','destination','max_output','steps','class','selected','grants'},
                 'invalid_request')
         steps, goal = data['steps'], data['goal']
-        require(type(steps) is int and 1 <= steps <= 8 and isinstance(goal,str)
+        plain = specialist is not None and not data['selected']
+        require(type(steps) is int and (steps==0 if plain else 1 <= steps <= 8) and isinstance(goal,str)
                 and goal.strip() and len(goal.encode()) <= 16384, 'invalid_request')
         config = await core('provider', {})
         require(config['configured'] and config['allow_public'] and not config['blocked']
                 and (config['kind']=='local' or config['has_key']), 'invalid_provider')
-        call = turn(config, data['tier'], data['max_output'], INSTRUCTION+goal)
+        prompt = goal
+        if specialist is not None:
+            context = dict(goal=goal,role=specialist['role'],task=brief['instructions'])
+            if brief['source']:
+                context['message'] = brief['source']['text']
+            prompt = member_prompt(context)
+        call = turn(config, data['tier'], data['max_output'], prompt if plain else INSTRUCTION+prompt)
         require(call['destination']==data['destination'], 'provider_changed')
         require(data['max_output'] <= config['max_output'], 'invalid_request')
         items = data['selected']
-        self.extensions.catalog(items)
+        if not plain:
+            self.extensions.catalog(items)
         require(len({encoded(item) for item in items})==len(items), 'invalid_request')
         self.grants = permissions(data['grants'], items, config['kind']=='local')
         self.selected = items

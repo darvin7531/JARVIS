@@ -40,7 +40,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.held.set()
             self.release.wait(15)
         if specialist:
-            delta, reason = r23_specialists.specialist_reply(self, data)
+            delta, reason = r23_specialists.specialist_reply(data)
         elif len(msgs) == 1:
             proposal = {'index':0,'id':'p1','type':'function',
                         'function':{'name':'memory','arguments':json.dumps({'query':'Atlas'})}}

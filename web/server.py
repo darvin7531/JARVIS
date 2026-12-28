@@ -195,7 +195,8 @@ async def api(request):
             return web.json_response({'ok':await jobs.handle(op,data,None)})
         except ValueError:
             return fail('stale_review',409)
-    if jobs.active() and op not in ('jobs.add','jobs.ack','jobs.cancel','jobs.delete','jobs.reject',
+    if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
+                                    'jobs.ack','jobs.cancel','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog'):
         return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
@@ -255,7 +256,8 @@ async def api(request):
             return fail('session_storage', 503)
         except Exception as error:
             # Never include peer diagnostics, requests or passwords in a response or log.
-            allowed = {'queue_full','invalid_schedule','invalid_dependency','job_referenced',
+            allowed = {'invalid_profile','profile_busy','profile_full','profile_duplicate','invalid_route',
+                       'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
                        'public_required','provider_changed','budget_exhausted','invalid_provider',

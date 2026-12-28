@@ -92,6 +92,26 @@ async def exercise(state):
         after = (await core('ctl.summary', {}))['usage']
         assert after['tool']['used']==2 and after['inference']['used']==usage['inference']['used']+result['tokens']
         print('R22: reopened queue, ran native memory and delivered:',result['answer'])
+        route = []
+        for role, instructions in [('Dispatcher','Send the next specialist only this destination: Reykjavik.'),
+                                   ('Receiver','Read the destination from the message. Reply only with the city name.')]:
+            profile = await queue.handle('jobs.profile.save',dict(role=role,instructions=instructions,
+                tier='t2',max_output=128,capacity=1,steps=1,host=''),core)
+            route.append(dict(id=profile['id'],revision=profile['revision'],destination=dest))
+        work = {'goal':'Pass the destination to the receiver and confirm it.', 'route':route,
+                'class':'public','source':None,'background':True}
+        outgoing, incoming = await queue.handle('jobs.assign',work,core)
+        for row in (outgoing,incoming):
+            while queue.get(row['id'])['status'] in ('queued','running'):
+                await asyncio.sleep(.1)
+        sender,receiver = [await queue.handle('jobs.open',dict(id=row['id']),core) for row in (outgoing,incoming)]
+        assert sender['status']==receiver['status']=='done'
+        assert receiver['brief']['source']['text']==sender['answer']
+        assert all('reykjav' in row['answer'].lower() for row in (sender,receiver))
+        settled = (await core('ctl.summary', {}))['usage']
+        assert settled['inference']['used']==after['inference']['used']+sender['tokens']+receiver['tokens']
+        assert settled['tool']['used']==after['tool']['used']
+        print('R23: two specialist turns, received destination:',receiver['answer'])
     finally:
         await queue.close(None)
         await saved.close(None)

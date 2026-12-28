@@ -9,9 +9,10 @@ import time
 from agent import Agent, encoded
 from extensions import require
 from team import code
+from specialists import Specialists
 
 TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
-READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open')
+READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 
@@ -39,6 +40,7 @@ class Jobs:
                 unread INTEGER NOT NULL, tokens INTEGER NOT NULL, error TEXT, updated INTEGER NOT NULL,
                 task TEXT NOT NULL, progress TEXT NOT NULL, expires INTEGER, phase TEXT);
         """)
+        self.specialists = Specialists(db)
         # Never replay a claim: an interrupted transport may have taken effect.
         with db:
             db.execute("""UPDATE agent_jobs SET status='failed', revision=revision+1, unread=1,
@@ -59,8 +61,13 @@ class Jobs:
         return self.current is not None
 
     def rows(self):
-        return [summary(row) for row in self.db.execute(
+        assignments = dict(self.db.execute('SELECT job,metadata FROM assignments'))
+        rows = [summary(row) for row in self.db.execute(
             f'SELECT {SUMMARY} FROM agent_jobs ORDER BY rowid DESC')]
+        for row in rows:
+            meta = assignments.get(row['id'])
+            row['specialist'] = json.loads(meta) if meta else None
+        return rows
 
     def get(self, identity):
         require(type(identity) is str, 'invalid_request')
@@ -88,20 +95,26 @@ class Jobs:
         require(type(after) is list and len(after)<=8 and all(type(i) is str for i in after)
                 and len(set(after))==len(after), 'invalid_dependency')
         await Agent(self.extensions).prepare(owner_core, None, task)
+        return self.enqueue([(secrets.token_urlsafe(18),task,(at or now)+i*interval,after,None)
+                             for i in range(count)])
+
+    def enqueue(self, entries):
         with self.db:
-            existing = {row['id'] for row in self.rows()}
-            require(set(after)<=existing, 'invalid_dependency')
-            require(len(existing)+count<=64, 'queue_full')
-            inserted = []
-            for i in range(count):
-                identity = secrets.token_urlsafe(18)
+            existing = {row[0] for row in self.db.execute('SELECT id FROM agent_jobs')}
+            require(len(existing)+len(entries)<=64, 'queue_full')
+            now = int(time.time())
+            for identity, task, at, after, assignment in entries:
+                require(set(after)<=existing, 'invalid_dependency')
                 self.db.execute("""INSERT INTO agent_jobs
                     (id,revision,goal,status,at,parents,unread,tokens,updated,task,progress)
                     VALUES (?,1,?,'queued',?,?,0,0,?,?,'{}')""",
-                    (identity,task['goal'],(at or now)+i*interval,json.dumps(after),now,encoded(task).decode()))
-                inserted.append(identity)
+                    (identity,task['goal'],at,json.dumps(after),now,encoded(task).decode()))
+                if assignment:
+                    self.specialists.attach(identity,*assignment)
+                existing.add(identity)
         self.wake.set()
-        return [row for row in reversed(self.rows()) if row['id'] in inserted]
+        rows = {row['id']:row for row in self.rows()}
+        return [rows[entry[0]] for entry in entries]
 
     def finish(self, row, status, error=None, progress=None):
         with self.db:
@@ -176,11 +189,11 @@ class Jobs:
             return await self.core(op, data)
 
         try:
-            await agent.prepare(core, row['id'], task)
+            await agent.prepare(core, row['id'], task, **self.specialists.details(row,self.get))
             agent.state.update(progress, id=row['id'], status='running')
             agent.deadline = time.monotonic() + min(900, row['expires']-time.time())
             agent.check_time()
-            catalog = self.extensions.catalog(agent.selected)
+            catalog = self.extensions.catalog(agent.selected) if agent.selected else {}
             for event in agent.state['events']:
                 item = catalog[event['name']][1]
                 args = json.loads(event['arguments'])
@@ -211,6 +224,14 @@ class Jobs:
             self.extensions.pending.clear()
 
     async def handle(self, op, data, owner_core):
+        if op=='jobs.profiles':
+            require(not data,'invalid_request')
+            return self.specialists.profiles()
+        if op in ('jobs.profile.save','jobs.profile.delete'):
+            return self.specialists.edit(data,op=='jobs.profile.delete')
+        if op=='jobs.assign':
+            config = await owner_core('provider',{})
+            return self.enqueue(self.specialists.prepare(data,config,self.get))
         if op=='jobs.add':
             return await self.add(data, owner_core)
         if op in ('jobs.list','jobs.badge'):
@@ -223,7 +244,8 @@ class Jobs:
         if op=='jobs.open':
             require(set(data)=={'id'},'invalid_request')
             meta = {k:row[k] for k in SUMMARY.split(',')}
-            return {'events':[],'answer':'',**json.loads(row['task']),**json.loads(row['progress']),**summary(meta)}
+            return {'events':[],'answer':'',**json.loads(row['task']),**json.loads(row['progress']),
+                    **summary(meta),**self.specialists.details(row,self.get)}
         keys = {'id','revision','text','class'} if op=='jobs.share' else {'id','revision'}
         require(set(data)==keys and type(data['revision']) is int and data['revision']==row['revision'], 'stale_review')
         if op=='jobs.ack':
