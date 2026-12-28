@@ -4,6 +4,7 @@ Single-owner Linux Core. Rust modules share one authority boundary. A model, ski
 
 | Path | Responsibility | Regression entry points in tests/ |
 |---|---|---|
+| `src/center.rs`, `center/`, `storage/center.rs` | Single-owner terminal UI and redacted review queries; writes use Core queue, proposal and budget methods | `scheduler_worker`, `r09_context`, `r14_projection`, `r14_models`, `r14_memory` |
 | `src/main.rs`, `daemon.rs`, `worker.rs` | CLI, local IPC and scheduled work; preserve worker identity and cancellation | `cli`, `daemon_active_crash`, `scheduler_worker` |
 | `src/storage.rs` | `SqliteStore`, task revisions, claims, one-shot decisions, budgets, pending effects and recovery in `jarvis.sqlite3` | `storage`, `durable_proposal`, `shared_budget`, `recovery_cli` |
 | `src/agent.rs`, `agent/composer.rs` | `run_owner_inner` ties the task to model proposals, bounded observation views and independent readback | `agent_model_loop`, `agent_observation_crash`, `agent_reconciliation` |
