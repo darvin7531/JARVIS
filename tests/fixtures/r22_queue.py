@@ -12,6 +12,8 @@ import time
 import urllib.error
 import urllib.request
 
+import r23_specialists
+
 
 class Model(http.server.BaseHTTPRequestHandler):
     seen = []
@@ -25,7 +27,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         msgs = data['messages']
         goal = msgs[0]['content'].split('Task: ')[-1]
-        assert [x['function']['name'] for x in data['tools']] == ['memory']
+        specialist = '-only' in msgs[0]['content']
+        if not specialist:
+            assert [x['function']['name'] for x in data['tools']] == ['memory']
         self.seen.append((goal, len(msgs), time.time()))
         if goal == 'scheduled':
             self.wake.set()
@@ -35,7 +39,9 @@ class Model(http.server.BaseHTTPRequestHandler):
         if goal == 'interrupt':
             self.held.set()
             self.release.wait(15)
-        if len(msgs) == 1:
+        if specialist:
+            delta, reason = r23_specialists.specialist_reply(self, data)
+        elif len(msgs) == 1:
             proposal = {'index':0,'id':'p1','type':'function',
                         'function':{'name':'memory','arguments':json.dumps({'query':'Atlas'})}}
             delta, reason = {'tool_calls':[proposal]}, 'tool_calls'
@@ -55,8 +61,8 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'data: [DONE]\n\n')
 
 
-def exercise(state, peer):
-    origin='http://127.0.0.1:18172'
+def exercise(state, peer, specialists=False):
+    origin='http://127.0.0.1:18174' if specialists else 'http://127.0.0.1:18172'
     command=['/usr/bin/python3','-I','web/server.py','--state',str(state),'--binary','target/debug/jarvis','--origin',origin]
     sp.run(command+['init'],check=True)
     client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
@@ -131,6 +137,8 @@ def exercise(state, peer):
                         dict(task=dict(task,selected=[dict(builtin='start')]))]:
             request('jobs.add',add|invalid,True)
         assert not ok('jobs.list') and not Model.seen
+        if specialists:
+            return r23_specialists.exercise(ok,request,wait,ref,restart,config,Model.seen)
         first,=ok('jobs.add',**add)
         review=wait(first,'review')
         assert review['unread'] and 'ticket' not in review and len(Model.seen)==1
@@ -205,5 +213,8 @@ with tempfile.TemporaryDirectory() as d,http.server.ThreadingHTTPServer(('127.0.
     threading.Thread(target=peer.serve_forever,daemon=True).start()
     try:
         exercise(Path(d),peer)
+        Model.seen.clear()
+        with tempfile.TemporaryDirectory() as second:
+            exercise(Path(second),peer,specialists=True)
     finally:
         peer.shutdown()
