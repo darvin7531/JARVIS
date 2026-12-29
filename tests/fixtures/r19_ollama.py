@@ -209,6 +209,23 @@ async def exercise(state):
         assert paid['inference']['used']==usage['inference']['used']+plan['tokens']+sum(r['tokens'] for r in reports)
         print('R27: resumed pinned model synthesis from a reopened checkpoint with one memory charge')
         print('R26: native scoped memory, evidence review and synthesis:',reports[-1]['answer'])
+        # Feed two synthetic public page extracts into the same local comparison and evidence gate.
+        from research import compare
+        sources = [dict(id=i,url=f'https://source{i}.example/news',title='Atlas',
+                        excerpt=f'Atlas opens on {day}.',clipped=False,at=1)
+                   for i,day in enumerate(('Monday','Friday'),1)]
+        progress = dict(sources=sources,tokens=0,stage='compare')
+        settings = dict(tier='t2',destination=dest,max_output=256,
+                        goal='When does Atlas open? Report the conflicting days in one finding. Quote both complete sentences.')
+        if await compare(core,settings,progress)=='queued':
+            assert progress['stage']=='repair'
+            await compare(core,settings,progress)
+        finding, = progress['findings']
+        assert finding['kind']=='conflict' and all(s['excerpt'] in progress['answer'] for s in sources)
+        final_usage = (await core('ctl.summary', {}))['usage']
+        assert final_usage['inference']['used']==paid['inference']['used']+progress['tokens']
+        assert final_usage['tool']==paid['tool']
+        print('R28: local model identified conflicting dates with two matched quotes')
     finally:
         await queue.close(None)
         await saved.close(None)

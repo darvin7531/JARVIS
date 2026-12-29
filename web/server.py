@@ -204,7 +204,7 @@ async def api(request):
         return fail('busy', 429)
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.approve', 'agent.share',
-                                                  'jobs.approve','jobs.share','jobs.plan','jobs.reflect')):
+                                                  'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
         return fail('invalid_request',400)
@@ -257,7 +257,7 @@ async def api(request):
             return fail('session_storage', 503)
         except Exception as error:
             # Never include peer diagnostics, requests or passwords in a response or log.
-            allowed = {'invalid_profile','profile_busy','profile_full','profile_duplicate','invalid_route',
+            allowed = {'invalid_source','search_failed','invalid_profile','profile_busy','profile_full','profile_duplicate','invalid_route',
                        'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',

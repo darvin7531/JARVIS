@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 
+import research
 from agent import Agent, encoded
 from checkpoints import pause, recover, resume
 from extensions import require
@@ -22,6 +23,8 @@ SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 def summary(row):
     value = dict(row)
+    if value.pop('is_research',False):
+        value['research'] = True
     value['after'] = json.loads(value.pop('parents'))
     value['unread'] = bool(value['unread'])
     return value
@@ -73,7 +76,7 @@ class Jobs:
     def rows(self):
         assignments = dict(self.db.execute('SELECT job,metadata FROM assignments'))
         rows = [summary(row) for row in self.db.execute(
-            f'SELECT {SUMMARY} FROM agent_jobs ORDER BY rowid DESC')]
+            f"SELECT {SUMMARY},json_extract(task,'$.research') AS is_research FROM agent_jobs ORDER BY rowid DESC")]
         for row in rows:
             meta = assignments.get(row['id'])
             row['specialist'] = json.loads(meta) if meta else None
@@ -116,6 +119,8 @@ class Jobs:
             for identity, task, at, after, assignment in entries:
                 require(set(after)<=existing, 'invalid_dependency')
                 initial = {'stage':assignment[1]['stage'],'tokens':0} if assignment and assignment[0].get('plan') else {}
+                if task.get('research'):
+                    initial = dict(stage='read',sources=[],tokens=0)
                 if assignment and assignment[0].get('checkpoints'):
                     initial['checkpoint'] = assignment[1].pop('checkpoint')
                 self.db.execute("""INSERT INTO agent_jobs
@@ -204,7 +209,9 @@ class Jobs:
                     self.last_lane = self.lanes.pop(0)
                     first = ready[self.last_lane]
                     meta = json.loads(first['metadata'] or '{}')
-                    if meta.get('plan') and not tool_stage(first):
+                    if json.loads(first['task']).get('research'):
+                        self.claim_wave([first],investigation=True)
+                    elif meta.get('plan') and not tool_stage(first):
                         peers = [r for key,r in ready.items() if key!=self.last_lane and r['metadata']
                                  and json.loads(r['metadata'])['chain']==meta['chain'] and not tool_stage(r)]
                         self.claim_wave([first]+peers[:3])
@@ -217,18 +224,41 @@ class Jobs:
             except TimeoutError:
                 pass
 
-    def claim_wave(self, rows):
-        # Persist every intent before dispatching a single metered Core batch.
+    def claim_wave(self, rows, investigation=False):
+        # Commit before the next page request or metered model batch.
+        phase = 'page' if investigation and json.loads(rows[0]['progress'])['stage']=='read' else 'model'
         with self.db:
             for row in rows:
-                changed = self.db.execute("""UPDATE agent_jobs SET status='running',phase='model',
+                changed = self.db.execute("""UPDATE agent_jobs SET status='running',phase=?,
                     revision=revision+1,updated=?,unread=0 WHERE id=? AND revision=? AND status='queued'""",
-                    (int(time.time()),row['id'],row['revision']))
+                    (phase,int(time.time()),row['id'],row['revision']))
                 require(changed.rowcount==1,'stale_review')
         self.current = rows[0]['id']
         self.wave = {row['id'] for row in rows}
-        self.worker = asyncio.create_task(self.run_wave([self.get(row['id']) for row in rows]))
+        claimed = [self.get(row['id']) for row in rows]
+        self.worker = asyncio.create_task(self.investigate(claimed[0]) if investigation else self.run_wave(claimed))
         self.worker.add_done_callback(self.release)
+
+    async def investigate(self, row):
+        def stopping():
+            return self.get(row['id'])['phase']=='stopping'
+        task, progress = json.loads(row['task']), json.loads(row['progress'])
+        if stopping():
+            return self.finish(row,'cancelled')
+        error = None
+        try:
+            if row['phase']=='page':
+                status = await research.read(self.core,task,progress,stopping)
+            else:
+                status = await research.compare(self.core,task,progress)
+        except (ValueError,OSError) as exc:
+            status = 'failed'
+            error = str(exc) if str(exc) in ('insufficient_sources','invalid_evidence') else code(exc)
+        if stopping():
+            progress.pop('answer',None)
+            progress.pop('findings',None)
+            status,error = 'cancelled',None
+        self.finish(row,status,error,progress)
 
     async def run_wave(self, rows):
         calls, pending = [], []
@@ -348,6 +378,11 @@ class Jobs:
             self.extensions.pending.clear()
 
     async def handle(self, op, data, owner_core, session=None):
+        if op=='jobs.search':
+            return await research.search(owner_core,data)
+        if op=='jobs.research':
+            task = await research.prepare(owner_core,data)
+            return self.enqueue([(secrets.token_urlsafe(18),task,int(time.time()),[],None)])
         if op=='jobs.suggest':
             return await suggest(owner_core,data)
         if op=='jobs.plan':

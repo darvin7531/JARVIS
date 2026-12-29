@@ -108,6 +108,16 @@ async def fetch(url: str, limit: int, headers=None) -> bytes:
             return await _read(response, limit)
 
 
+async def document(url: str, limit: int):
+    async with _session(url, {'Accept':'text/html, text/plain'}) as (session, target):
+        async with session.get(target, allow_redirects=False) as response:
+            _check(response)
+            if response.content_type not in ('text/html','text/plain'):
+                raise ValueError()
+            raw = await _read(response, limit)
+            return str(response.url), response.content_type, raw.decode('utf-8-sig')
+
+
 async def post(url: str, fields: dict, headers: dict, limit: int) -> bytes:
     async with _session(url, headers) as (session, target):
         async with session.post(target, data=urlencode(fields).encode('ascii'), allow_redirects=False,
