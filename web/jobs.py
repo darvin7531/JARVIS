@@ -7,6 +7,7 @@ import secrets
 import time
 
 from agent import Agent, encoded
+from checkpoints import pause, recover, resume
 from extensions import require
 from team import code
 from plans import Plans, advance, prepare_turn
@@ -48,11 +49,13 @@ class Jobs:
         self.specialists = Specialists(db)
         self.plans = Plans(self.specialists,self.extensions)
         self.wave = set()
-        # Never replay a claim: an interrupted transport may have taken effect.
-        with db:
-            db.execute("""UPDATE agent_jobs SET status='failed', revision=revision+1, unread=1,
-                updated=?, error=CASE WHEN phase='tool' THEN 'uncertain_result' ELSE 'agent_interrupted' END
-                WHERE status='running'""", (int(time.time()),))
+        # An interrupted tool turn stays terminal, even between two model calls.
+        for row in db.execute("SELECT * FROM agent_jobs WHERE status='running'").fetchall():
+            if row['phase']=='stopping':
+                self.finish(row,'cancelled')
+            else:
+                reason = 'uncertain_result' if row['phase']=='tool' else 'agent_interrupted'
+                self.finish(row,'failed',reason)
 
     async def start(self, app):
         self.scheduler = asyncio.create_task(self.schedule())
@@ -113,6 +116,8 @@ class Jobs:
             for identity, task, at, after, assignment in entries:
                 require(set(after)<=existing, 'invalid_dependency')
                 initial = {'stage':assignment[1]['stage'],'tokens':0} if assignment and assignment[0].get('plan') else {}
+                if assignment and assignment[0].get('checkpoints'):
+                    initial['checkpoint'] = assignment[1].pop('checkpoint')
                 self.db.execute("""INSERT INTO agent_jobs
                     (id,revision,goal,status,at,parents,unread,tokens,updated,task,progress)
                     VALUES (?,1,?,'queued',?,?,0,0,?,?,?)""",
@@ -124,11 +129,16 @@ class Jobs:
         rows = {row['id']:row for row in self.rows()}
         return [rows[entry[0]] for entry in entries]
 
-    def finish(self, row, status, error=None, progress=None):
+    def finish(self, row, status, error=None, progress=None, at=None):
+        if status=='failed' and row['phase']=='model':
+            saved = progress or json.loads(row['progress'])
+            if recover(row,saved,error):
+                status, error, progress = 'checkpoint', None, saved
         with self.db:
-            changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,revision=revision+1,
+            changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,at=?,revision=revision+1,
                 updated=?,unread=?,progress=?,tokens=?,phase=NULL WHERE id=? AND revision=?""",
-                (status,error,int(time.time()),status!='queued',encoded(progress).decode() if progress else row['progress'],
+                (status,error,at if at is not None else row['at'],int(time.time()),status!='queued',
+                 encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
         self.wake.set()
@@ -178,6 +188,11 @@ class Jobs:
                         delay = min(delay,row['at']-now)
                         break
                     if all(s=='done' for s in parents):
+                        if row['metadata'] and json.loads(row['metadata']).get('checkpoints'):
+                            progress = json.loads(row['progress'])
+                            if pause(progress,'planned'):
+                                self.finish(row,'checkpoint',progress=progress)
+                                continue
                         ready.setdefault(row['specialist'],row)
                 if ready and self.idle():
                     self.lanes = [key for key in self.lanes if key in ready]
@@ -254,7 +269,7 @@ class Jobs:
                     self.db.execute("UPDATE agent_jobs SET phase='stopping' WHERE id=? AND status='running'",(key,))
                 elif key!=self.current:
                     self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
-                        unread=1,updated=? WHERE id=? AND status IN ('queued','review','share')""",(int(time.time()),key))
+                        unread=1,updated=? WHERE id=? AND status IN ('queued','review','share','checkpoint')""",(int(time.time()),key))
         if self.current in ids and self.runner:
             await self.stop_runner(self.get(self.current))
         self.wake.set()
@@ -370,6 +385,10 @@ class Jobs:
             progress.pop('draft',None)
             return {'events':[],'answer':'',**json.loads(row['task']),**progress,
                     **summary(meta),**self.specialists.details(row,self.get)}
+        if op=='jobs.resume':
+            progress, at = resume(row,data)
+            self.finish(row,'queued',progress=progress,at=at)
+            return True
         keys = {'id','revision','text','class'} if op=='jobs.share' else {'id','revision'}
         require(set(data)==keys and type(data['revision']) is int and data['revision']==row['revision'], 'stale_review')
         if op=='jobs.stop_plan':

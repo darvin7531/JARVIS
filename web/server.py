@@ -197,7 +197,7 @@ async def api(request):
         except ValueError:
             return fail('stale_review',409)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
-                                    'jobs.ack','jobs.cancel','jobs.stop_plan','jobs.delete','jobs.reject',
+                                    'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog'):
         return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):

@@ -177,9 +177,25 @@ async def exercise(state):
                 'Combine the code and site in the final answer.')
         plan = await queue.handle('jobs.plan',{'goal':goal,'profiles':roles,'class':'public',
             'destination':dest,'tier':'t2','max_output':256},core)
-        rows = await queue.handle('jobs.launch',{'ticket':plan['ticket'],'class':'public','background':True,'auto':True},core)
+        rows = await queue.handle('jobs.launch',{'ticket':plan['ticket'],'class':'public','background':True,
+            'auto':True,'checkpoint':dict(before=3,replan=False)},core)
+        last = rows[-1]['id']
+        while queue.get(last)['status']=='queued':
+            if any(queue.get(r['id'])['status'] in ('review','share','checkpoint') for r in rows[:-1]):
+                break
+            await asyncio.sleep(.1)
+        paused = await queue.handle('jobs.open',dict(id=last),core)
+        assert paused['status']=='checkpoint' and all(queue.get(r['id'])['status']=='done' for r in rows[:-1])
+        await queue.close(None)
+        await saved.close(None)
+        saved = Sessions(state)
+        queue = Jobs(saved.db, agent.extensions, core, lambda:True)
+        await queue.start(None)
+        assert paused==await queue.handle('jobs.open',dict(id=last),core)
+        await queue.handle('jobs.resume',{'id':last,'revision':paused['revision'],'at':0,
+            'note':'','class':'public','background':True},core)
         while any(queue.get(r['id'])['status'] in ('queued','running') for r in rows):
-            if any(queue.get(r['id'])['status'] in ('review','share') for r in rows):
+            if any(queue.get(r['id'])['status'] in ('review','share','checkpoint') for r in rows):
                 break
             await asyncio.sleep(.1)
         reports = [await queue.handle('jobs.open',dict(id=row['id']),core) for row in rows]
@@ -191,6 +207,7 @@ async def exercise(state):
         paid = (await core('ctl.summary', {}))['usage']
         assert paid['tool']['used']==usage['tool']['used']+1
         assert paid['inference']['used']==usage['inference']['used']+plan['tokens']+sum(r['tokens'] for r in reports)
+        print('R27: resumed pinned model synthesis from a reopened checkpoint with one memory charge')
         print('R26: native scoped memory, evidence review and synthesis:',reports[-1]['answer'])
     finally:
         await queue.close(None)

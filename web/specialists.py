@@ -29,7 +29,7 @@ class Specialists:
 
     def profiles(self):
         active = dict(self.db.execute("""SELECT specialist,count(*) FROM assignments
-            JOIN agent_jobs ON job=id WHERE status IN ('queued','running','review','share')
+            JOIN agent_jobs ON job=id WHERE status IN ('queued','running','review','share','checkpoint')
             GROUP BY specialist"""))
         return [dict(json.loads(settings),id=key,revision=rev,active=active.get(key,0))
                 for key,rev,settings in self.db.execute('SELECT * FROM specialists ORDER BY rowid')]

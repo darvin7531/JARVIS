@@ -14,7 +14,7 @@ def reply(data, prompt):
     body = json.loads(prompt.split('\n')[1])
     goal = body['goal']
     seen.append((mode,body['role'] if 'role' in body else None))
-    assert '782' not in str(data) or goal in ('tools auto','tools bad revision')
+    assert '782' not in str(data) or goal in ('tools auto','tools bad revision','tools recover')
     if mode=='WORK' and body['role']=='Lookup':
         assert [x['function']['name'] for x in data['tools']]==['memory']
         assert body['task']=='Find the name' and body['instructions']=='Use the lookup.'
@@ -39,8 +39,13 @@ def reply(data, prompt):
             assert evidence['name']=='memory' and evidence['index']==1
             assert '782' in evidence['text'] if goal!='tools manual' else evidence['text']=='editor excerpt'
             assert 'query' not in str(body)
-            if mode=='REVISE':
+            if mode=='REPLAN':
+                assert goal=='tools recover' and 'instructions' not in body
+                answer = json.dumps(dict(approach='Use only the cited name'))
+            elif mode=='REVISE':
                 answer = 'updated [99]' if goal=='tools bad revision' else 'updated [1]'
+                if goal=='tools recover' and not body.get('approach'):
+                    answer = 'incomplete [1]'
             else:
                 assert mode=='CHECK'
                 answer = json.dumps(dict(accept=body['answer']=='updated [1]',feedback='use updated format'))
@@ -64,6 +69,8 @@ def exercise(ok, request, wait, ref, restart, task):
         plan = ok('jobs.plan',**base,goal='tools '+goal,profiles=[plain,dict(lookup,selected=[memory],grants=grants)])
         assert plan['access']==[dict(selected=[memory],grants=grants,steps=2),dict(selected=[],grants=[],steps=0)]
         launch = {'class':'public','background':True,'ticket':plan['ticket']}
+        if goal=='recover':
+            launch['checkpoint'] = dict(before=0,replan=True)
         if grants:
             assert request('jobs.launch',launch,True)=='invalid_grant'
             assert request('jobs.launch',dict(launch,auto=1),True)=='invalid_grant'
@@ -109,4 +116,10 @@ def exercise(ok, request, wait, ref, restart, task):
         wait(row,'cancelled')
     assert ok('ctl.summary')['usage']['tool']['used']==3
     assert ok('ctl.summary')['usage']['inference']['used']==23*len(seen)
+    before = len(seen)
+    first,second,final = run('recover',auto)
+    wait(final,'done')
+    assert seen[before:].count(('WORK','Lookup'))==2 and seen[before:].count(('REPLAN','Lookup'))==1
+    assert len(wait(first,'done')['events'])==1 and ok('ctl.summary')['usage']['tool']['used']==4
+    print('R27: replan reused cited memory without a second tool call')
     print('R26: role isolation, restart at both gates, scoped reads, evidence and cancellation OK')

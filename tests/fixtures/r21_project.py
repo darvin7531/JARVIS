@@ -88,11 +88,13 @@ def project_plan(ok, post, task, policy):
         ok('jobs.share',**ref(share),**{'class':'public','text':excerpt})
     wait(last,'done')
     assert [event['auto'] for event in wait(first,'done')['events']]==[False,True,True,False]
-    first,_,last = ok('jobs.launch',**preview('nonzero'))
+    first,_,last = ok('jobs.launch',**preview('nonzero'),checkpoint=dict(before=0,replan=True))
     ok('jobs.approve',**ref(wait(first,'review')))
     failed = wait(first,'failed')
     assert failed['error']=='terminal_failed' and json.loads(failed['events'][-1]['result'])['exit']==7
     wait(last,'blocked')
+    denied = post('jobs.resume',**ref(failed),**{'class':'public','note':'retry','at':0,'background':True})
+    assert denied.json()['error']=='stale_review'
     assert ok('ctl.summary')['usage']['tool']['used']==start+5
     print('R26: project worker created and read file, checked Git, verified interpreter exit and blocked bad run')
     return policy
