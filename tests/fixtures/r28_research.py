@@ -12,6 +12,7 @@ import time
 from urllib.parse import parse_qs
 
 from playwright.sync_api import sync_playwright
+import r29_chat
 
 
 ORIGIN = 'http://127.0.0.1:18179'
@@ -60,8 +61,10 @@ class Model(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        assert len(request['messages'])==1 and 'tools' not in request
         prompt = request['messages'][0]['content']
+        if not prompt.startswith('Compare the sources'):
+            return self.respond(*r29_chat.reply(request))
+        assert len(request['messages'])==1 and 'tools' not in request
         assert not any(x in prompt for x in ('unread-snippet','hidden-script','menu-only','css-only','/trap','not-a-source','https://'))
         body = json.loads(prompt.split('\n')[-1])
         goal = body['goal']
@@ -73,9 +76,12 @@ class Model(http.server.BaseHTTPRequestHandler):
         if goal=='repair' and self.seen.count(goal)==1:
             refs[0]['id']=99
         result = dict(findings=[dict(kind='conflict',text='Даты открытия расходятся.',refs=refs)])
+        self.respond({'content':json.dumps(result)},'stop')
+
+    def respond(self, delta, reason):
         self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers()
-        for chunk in [{'choices':[{'index':0,'delta':{'content':json.dumps(result)},'finish_reason':None}]},
-                      {'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]},
+        for chunk in [{'choices':[{'index':0,'delta':delta,'finish_reason':None}]},
+                      {'choices':[{'index':0,'delta':{},'finish_reason':reason}]},
                       {'choices':[], 'usage':{'prompt_tokens':14,'completion_tokens':9,'total_tokens':23}}]:
             self.wfile.write(('data: '+json.dumps(chunk)+'\n\n').encode())
         self.wfile.write(b'data: [DONE]\n\n')
@@ -161,6 +167,7 @@ def exercise(state, peer, start):
         browser_flow(page,ok,ENDPOINT,base)
         assert Pages.seen[9:]==['/search','/atlas','/atlas'] and len(Model.seen)==5
         print('R28: browser consent, selection, cited report and mobile layout OK')
+        r29_chat.exercise(ok,post,wait,base,URLS,Pages.seen)
         assert not errors,errors
         browser.close()
 
