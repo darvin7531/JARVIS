@@ -33,7 +33,7 @@ export function proposal(ui,area,draft,onStart){
   consent.onchange=()=>launch.disabled=!consent.checked;
   if(web){
     const manual=el('textarea',{className:'assistant-urls',value:draft.urls.join('\n'),rows:2,dir:'ltr',
-      autocomplete:'off',spellcheck:false,placeholder:'https://museum.example/atlas\nhttps://city.example/atlas'});
+      autocomplete:'off',spellcheck:false,placeholder:'Вставьте адреса, если не используете поиск'});
     const query=el('input',{className:'assistant-query',value:draft.query,autocomplete:'off'});
     const endpoint=el('input',{className:'assistant-endpoint',type:'url',dir:'ltr',autocomplete:'off',placeholder:'https://search.example/search'});
     const allow=checkbox('assistant-allow'),recipient=el('span');

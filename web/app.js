@@ -165,7 +165,7 @@ async function go(key,link){
   window.scrollTo(0,0);
   try{
     const render={research:renderResearch,agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
-    if(key==='models'||key==='chat'||render){
+    if(key==='models'||(key==='chat'&&link===undefined)||render){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -284,6 +284,10 @@ async function chat(view,requested){
   const note=cloud?el('label',{className:'check'},check,`Текст и выбранные схемы публичны. Передать на ${new URL(config.base_url).hostname}`):null;
   const auto=el('input',{type:'checkbox',id:'chat-assistant',checked:true,autocomplete:'off'});
   const mode=cloud?null:el('label',{className:'check'},auto,'JARVIS · предложить план и подобрать инструменты в сохранённом чате');
+  if(mode){
+    const temporary=saved.bar.querySelector('#session-temporary');
+    temporary.addEventListener('change',()=>mode.hidden=temporary.checked);
+  }
   let working=false,offer;
   function follow(ids){
     working=send.disabled=true;
@@ -396,7 +400,7 @@ function security(view){
     field('Текущий пароль',pass),session.twofactor?field('Код приложения',code):null,
     row(div('pill',session.twofactor?'2FA включена':'2FA выключена'),session.twofactor?action('Отключить 2FA','otp.disable'):action('Настроить 2FA','otp.begin')),box,
     field('Новый пароль · от 12 символов',next),row(action('Сменить пароль','password'))),
-    panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Модель получает ваш текст и схемы выбранных инструментов. История и результаты вызовов остаются в браузере.'),row(button('Настроить отправку',()=>go('models')))));
+    panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Сохранённые чаты, фоновые задания и их результаты хранятся на сервере. История передаётся только локальной модели с вашего согласия. В режиме JARVIS она также видит доступные инструменты, имена специалистов и навыков.'),row(button('Настроить отправку',()=>go('models')))));
 }
 try{session=await (await fetch('/session')).json();if(session.active)await mount();else login()}
 catch{ $('root').replaceChildren(div('auth',panel(h('Нет связи с сервером'),button('Повторить',()=>location.reload())))) }

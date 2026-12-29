@@ -15,12 +15,17 @@ from playwright.sync_api import sync_playwright, expect
 
 class Peer(http.server.BaseHTTPRequestHandler):
     seen = []
+    waiting = threading.Event()
+    release = threading.Event()
 
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.path == '/v1/chat/completions'
         self.seen.append(data)
         last = data['messages'][-1]['content']
+        if last=='А второй?':
+            self.waiting.set()
+            assert self.release.wait(15)
         answer = {'Варианты': '1. Сервер 2. Ноутбук', 'А второй?': 'Ноутбук',
                   'Без записи': 'temporary-reply', 'Обрыв': 'provisional-only'}.get(last, 'Готово')
         self.send_response(200)
@@ -84,7 +89,16 @@ def exercise(state, peer, start, stop):
         assert not page.is_checked('#session-context') and len(Peer.seen)==1
         page.check('#session-context');page.select_option('#tier','t1')
         assert not page.is_checked('#session-context')
-        page.select_option('#tier','t2');page.check('#session-context');send('А второй?')
+        page.select_option('#tier','t2');page.check('#session-context')
+        page.fill('#draft','А второй?');page.click('#send')
+        try:
+            assert Peer.waiting.wait(8)
+            # The model is still running. Reads must return the last complete turn without taking its lock.
+            assert [c['id'] for c in chats()]==[first['id']] and ok('session.open',id=first['id'])['count']==1
+            assert post('session.delete',id=first['id'],revision=1).status==429
+        finally:
+            Peer.release.set()
+        expect(page.locator('#send')).to_be_enabled()
         assert Peer.seen[-1]['messages']==[dict(role='user',content='Варианты'),
             dict(role='assistant',content='1. Сервер 2. Ноутбук'),dict(role='user',content='А второй?')]
         page.click('#session-rename');page.fill('#session-title','Мои устройства');page.click('#session-save')
@@ -97,6 +111,7 @@ def exercise(state, peer, start, stop):
         page.check('#session-temporary');send('Без записи')
         expect(page.locator('.reply .bubble')).to_have_text('temporary-reply')
         assert chats('temporary')==[] and len(chats())==1
+        assert 'tools' not in Peer.seen[-1] and not page.locator('#chat-assistant').is_visible()
         page.click('#session-new');expect(page.locator('.mine')).to_have_count(0)
         send('Другой разговор')
         assert len(chats())==2 and len(Peer.seen[-1]['messages'])==1

@@ -197,7 +197,15 @@ async def api(request):
             return web.json_response({'ok':await jobs.handle(op,data,None)})
         except ValueError:
             return fail('stale_review',409)
-    if jobs.active() and op not in ('session.list','session.open','jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
+    # Reading an existing SQLite snapshot never enters Core or yields to a writer.
+    if op in ('session.list','session.open'):
+        try:
+            return web.json_response({'ok':conversations.handle(op,data)})
+        except sqlite3.Error:
+            return fail('session_storage',503)
+        except ValueError as exc:
+            return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
+    if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog'):
         return fail('busy',429)
