@@ -22,7 +22,7 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
   const logout=button('Выйти',async()=>{await api('logout');location.reload()},'ghost');
   logout.prepend(icon('M10 4H4v16h6 M9 12h12 M17 8l4 4-4 4'));
   const dialog=el('dialog',{id:'preferences',ariaLabel:'Настройки'},
-    div('row spread',el('h2',{},'Настройки'),close),nav,tools,logout);
+    div('row spread',el('h2',{},'Настройки'),close),nav,tools);
   dialog.onclick=e=>{if(e.target===dialog){
     const r=dialog.getBoundingClientRect();
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
@@ -35,8 +35,23 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
   settings.disabled=create.disabled=true;
   const search=el('input',{id:'session-search',type:'search',placeholder:'Поиск по чатам',ariaLabel:'Поиск по чатам',maxLength:256,autocomplete:'off'});
   const results=el('div',{id:'conversations',ariaLabel:'Сохранённые чаты',ariaLive:'polite'});
-  const aside=el('aside',{id:'sidebar',ariaLabel:'Чаты'},create,
-    div('sidebar-search',icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6'),search),results,settings);
+  const filter=div('sidebar-search',icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6'),search);
+  filter.hidden=true;
+  const aside=el('aside',{id:'sidebar',ariaLabel:'Чаты'},create,filter,results,settings);
+  const openSearch=()=>{
+    dialog.close();
+    if(matchMedia('(max-width:800px)').matches)drawer(true);
+    filter.hidden=false;search.focus();search.select();
+  };
+  const find=button('Найти чат',openSearch,'ghost');
+  find.id='find-chat';find.prepend(icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6'));
+  dialog.append(div('row spread settings-footer',find,logout));
+  document.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]:not(#preferences)')){
+      e.preventDefault();openSearch();
+    }
+  });
+  aside.onfocusout=e=>{if(!search.value&&!aside.contains(e.relatedTarget))filter.hidden=true};
   const menu=button('',()=>drawer(true),'menu ghost');menu.ariaLabel='Чаты';menu.ariaExpanded='false';
   menu.setAttribute('aria-controls','sidebar');menu.append(icon('M3 5h18 M3 12h18 M3 19h18'));
   const backdrop=el('div',{className:'backdrop',onclick:()=>drawer(false)});
@@ -46,7 +61,12 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
     shell.querySelector('main').inert=open;
     if(open)create.focus();else if(aside.contains(document.activeElement))menu.focus();
   }
-  aside.onkeydown=e=>{if(e.key==='Escape'&&!(e.target===search&&search.value))drawer(false)};
+  aside.onkeydown=e=>{
+    if(e.key!=='Escape')return;
+    if(!filter.hidden){
+      e.preventDefault();clearTimeout(timer);search.value='';filter.hidden=true;load();create.focus();
+    }else drawer(false);
+  };
   matchMedia('(max-width:800px)').onchange=()=>drawer(false);
   let active,timer,version=0;
   function paint(items){
@@ -84,7 +104,7 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
   function enter(key){
     if(dialog.open)dialog.close();
     drawer(false);tools.replaceChildren();
-    clearTimeout(timer);search.value='';version++;
+    clearTimeout(timer);search.value='';filter.hidden=true;version++;
     active=null;
     for(const b of results.children)b.removeAttribute('aria-current');
     for(const b of nav.querySelectorAll('button'))b.classList.toggle('selected',b.dataset.page===(key==='experience'?'jobs':key));

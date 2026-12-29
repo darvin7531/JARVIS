@@ -135,4 +135,13 @@ def exercise(page, ok, endpoint, base):
     answer()
     assert [r['op'] for r in requests] == ['jobs.search','jobs.start','jobs.approve','jobs.share']
     capture('answer')
+    # A direct public-note request finishes in the same chat with no owner action.
+    page.click('#session-new')
+    page.fill('#draft','Найди в памяти дату открытия Atlas')
+    page.press('#draft','Enter')
+    expect(page.locator('.thread .reply .bubble')).to_contain_text('По заметке Atlas открытие 12 мая',timeout=30000)
+    expect(page.locator('#send')).to_be_enabled()
+    assert [r['op'] for r in requests] == ['jobs.search','jobs.start','jobs.approve','jobs.share']
+    assert not page.locator('.assistant-proposal, .assistant-monitor, #chat-assistant').count()
+    capture('automatic')
     page.remove_listener('request', record)

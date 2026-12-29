@@ -124,7 +124,7 @@ async function api(op,data={},delta){
     if(done)throw Error('stream_interrupted');
   }
 }
-const helpers={api,el,toast,confirmAction:async msg=>window.confirm(msg)};
+const helpers={api,el,icon,toast,confirmAction:async msg=>window.confirm(msg)};
 function login(){
   const setup=session.setup;
   const password=input('password','password');password.autocomplete=setup?'new-password':'current-password';password.minLength=12;
@@ -156,7 +156,7 @@ function mode(){return config?.kind==='local'?'Локальная':config?.kind=
 const extensions=extensionUI({api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain});
 async function go(key,link){
   if(pending)return toast('Дождитесь ответа перед переходом.');
-  const previous=section;
+  const switchingChat=section==='chat'&&key==='chat'&&link!==undefined;
   clearInterval(refresh);section=key;
   sidebar.enter(key);
   $('title').textContent=key==='experience'?'Разбор задания':pages[key][0];
@@ -164,7 +164,7 @@ async function go(key,link){
   window.scrollTo(0,0);
   try{
     const render={research:renderResearch,agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
-    if(key==='models'||(key==='chat'&&(link===undefined||previous!=='chat'&&previous!=='models'||!ready()))||render){
+    if(key==='models'||(key==='chat'&&!switchingChat)||render){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -255,7 +255,7 @@ async function chat(view,requested){
   if(!ready()){
     const saved=await sessions(ui,null,null,requested);
     if(!view.isConnected)return;
-    sidebar.tools.append(saved.bar);view.append(thread);
+    sidebar.tools.append(h('Текущий чат'),saved.bar);view.append(thread);
     for(const turn of saved.turns)display(turn);
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
@@ -271,7 +271,7 @@ async function chat(view,requested){
   if(!view.isConnected)return;
   function display(turn){
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
-    const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе'},'JARVIS'),meta);
+    const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
     thread.append(mine,div('reply',info,reply));
     if(turn.jobs){
       reply.textContent='Работаю над поручением…';
@@ -290,7 +290,7 @@ async function chat(view,requested){
   const cloud=config.kind!=='local';
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
   const plain=el('input',{id:'text-only',type:'checkbox',autocomplete:'off'});
-  const basic=el('label',{className:'check'},plain,'Только текст для модели без поддержки инструментов');
+  const basic=el('label',{className:'check'},plain,'Только текст, без инструментов');
   const {temporary}=saved;
   plain.onchange=()=>{tools.consume();tools.toggle.disabled=plain.checked};
   sidebar.tools.append(h('Текущий чат'),saved.bar,field('Модель',tier),basic,saved.context,tools.toggle,tools.sheet);

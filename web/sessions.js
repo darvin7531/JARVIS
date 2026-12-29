@@ -33,7 +33,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       bar.disabled=true;
       try{
         current=await api('session.rename',{...key(),title});
-        update();sidebar.load();bar.disabled=false;box.close();
+        update();sidebar.load();box.close();
       }catch(e){message.textContent=error(e)}finally{bar.disabled=false}
     };
   }
@@ -81,7 +81,8 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
   const temporary=checkbox('temporary');
   const choice=el('label',{className:'check'},temporary,'Временный чат без сохранения');
   const edit=action('rename','Переименовать',rename,'ghost');
-  const actions=row(edit,action('delete','Очистить чат',clear,'ghost'));
+  const remove=action('delete','Очистить чат',clear,'ghost');
+  const actions=row(edit,remove);
   bar.append(choice,actions);
 
   const local=draft&&config.kind==='local',replay=checkbox('context'),destination=el('span');
@@ -91,7 +92,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
   function modelChanged(){
     replay.checked=false;report.textContent='';
     model=config.models[tier.value];
-    destination.textContent=`Передавать историю этого чата локальной модели ${model} · ${config.base_url}`;
+    destination.replaceChildren('Передавать историю локальной модели',el('br',{}),el('small',{},`${model} · ${config.base_url}`));
   }
   if(draft){
     if(local){modelChanged();tier.addEventListener('change',modelChanged)}
@@ -103,6 +104,8 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
     if(temporary.checked)document.getElementById('title').textContent='Временный чат';
     choice.hidden=!draft||!!current.id;
     edit.hidden=!current.id;
+    remove.textContent=current.id?'Удалить чат':'Очистить чат';
+    remove.classList.toggle('danger',!!current.id);
     consent.hidden=temporary.checked;
     if(temporary.checked)replay.checked=false;
   }
@@ -113,7 +116,9 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
     return {...key(),context:!!local&&replay.checked};
   }
   function commit(meta){
-    current=meta;update();sidebar.load();
+    current=meta;
+    if(!bar.isConnected)return;
+    update();sidebar.load();
     if(local)report.textContent=replay.checked&&meta.used!=null?
       `Последний запрос · пар из истории: ${meta.used}${meta.compacted?' · контекст сокращён':''}`:'';
   }

@@ -19,9 +19,9 @@ header .menu{flex-shrink:0}
 header h1{font-size:clamp(19px,2.4vw,27px);min-width:0;letter-spacing:-.025em}
 #preferences{width:min(802px,95vw);max-height:90dvh;overflow-y:auto;overscroll-behavior:contain;color:var(--text);background:var(--panel);padding:0 24px 18px;border:1px solid #354044;border-radius:20px;box-shadow:0 24px 72px #0007}
 #preferences::backdrop{background:#04090bbb}
-#preferences>.row{background:var(--panel);position:sticky;top:0;z-index:1;padding:16px 0 12px}
+#preferences>.row:first-child{background:var(--panel);position:sticky;top:0;z-index:1;padding:16px 0 12px}
 #preferences h2{font-size:24px}
-#preferences h3{margin:0 0 6px 10px;color:var(--muted);font-size:14px;font-weight:500}
+#preferences h3{margin:0 0 6px 10px;color:var(--accent);font-size:14px;font-weight:600}
 #preferences nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;padding-bottom:14px;border-bottom:1px solid var(--line)}
 #preferences nav button{width:100%;border:0;justify-content:start;padding:9px 10px;font-weight:480;gap:10px;background:transparent;text-align:left}
 #preferences nav .icon{color:var(--muted)}
@@ -30,7 +30,7 @@ header h1{font-size:clamp(19px,2.4vw,27px);min-width:0;letter-spacing:-.025em}
 #preferences .settings-chat h2{font-size:17px}
 #preferences .settings-chat>.stack:empty{display:none}
 #preferences .settings-chat>button{justify-self:start}
-#preferences>button{margin-top:12px}
+#preferences .settings-footer{margin-top:12px}
 .chat{width:100%;max-width:820px;min-height:calc(100dvh - 144px)}
 .thread,.reply{grid-template-columns:minmax(0,1fr);min-width:0}
 .turn-info>summary{letter-spacing:.1em;font-size:13px;font-weight:650;list-style:none;padding:4px 0}
@@ -44,7 +44,7 @@ header h1{font-size:clamp(19px,2.4vw,27px);min-width:0;letter-spacing:-.025em}
 .compose:focus-within{border-color:#5f948b}
 #draft{font-size:16px}
 .compose #draft{field-sizing:content;min-height:44px;max-height:32dvh;resize:none;flex:1;margin:0;padding:10px 2px;background:none;border:0;line-height:24px}
-.compose button{min-height:44px;flex:none;font-size:14px;padding:9px 11px}
+.compose button{min-width:44px;min-height:44px;flex:none;font-size:14px;padding:9px 11px}
 .compose button:not(.primary):not(.danger){background:none;border:0;color:var(--muted)}
 .compose button:not(.primary):hover{background:#273639;color:var(--text)}
 .compose #send{width:44px;border-radius:50%}

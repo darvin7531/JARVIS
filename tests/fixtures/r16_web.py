@@ -100,17 +100,17 @@ print(json.dumps(dict(text='Диктовка',samples=len(pcm)//2,stt_ms=1)))
         listener.chmod(0o700)
         page.fill('#draft','Текст')
         for cancel in (True, False):
-            page.get_by_text('Диктовать',exact=True).click()
+            page.get_by_role('button',name='Диктовать',exact=True).click()
             stop = page.get_by_text('Завершить · идёт запись',exact=True)
             stop.wait_for()
             if cancel:
                 page.keyboard.press('Escape')
-                page.get_by_text('Диктовать',exact=True).wait_for()
+                page.get_by_role('button',name='Диктовать',exact=True).wait_for()
                 assert page.input_value('#draft')=='Текст'
             else:
                 page.wait_for_timeout(800)  # supply enough audio for a full Opus frame
                 stop.click()
-                page.get_by_text('Диктовать',exact=True).wait_for()
+                page.get_by_role('button',name='Диктовать',exact=True).wait_for()
                 assert page.input_value('#draft') == 'Текст Диктовка', page.locator('#toast').inner_text()
         assert len(Peer.seen)==1
         settings(page,'memory')

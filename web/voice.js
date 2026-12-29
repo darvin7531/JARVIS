@@ -111,13 +111,16 @@ function record(button, stream) {
     button.disabled = false;
     button.focus();
     button.classList.add("danger");
+    button.removeAttribute("aria-label");
+    button.removeAttribute("title");
     button.textContent = "Завершить · идёт запись";
     button.onclick = () => stop(true);
   });
 }
 
-export function micButton(textarea, {api, el, toast, confirmAction}) {
-  const button = el("button", {type: "button"}, "Диктовать");
+export function micButton(textarea, {api, el, toast, confirmAction, icon}) {
+  const mic = icon('M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0z M5 10v2a7 7 0 0 0 14 0v-2 M12 19v3 M9 22h6');
+  const button = el("button", {type: "button", title: "Диктовать", ariaLabel: "Диктовать"}, mic);
   button.onclick = start;
   async function start() {
     if (recording) return toast("Микрофон уже используется.");
@@ -159,7 +162,8 @@ export function micButton(textarea, {api, el, toast, confirmAction}) {
       button.disabled = false;
       button.onclick = start;
       button.classList.remove("danger");
-      button.textContent = "Диктовать";
+      button.ariaLabel = button.title = "Диктовать";
+      button.replaceChildren(mic);
     }
   }
   return button;

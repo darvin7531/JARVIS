@@ -120,6 +120,8 @@ def exercise(state, peer, start, stop):
         page.click('#session-new');expect(page.locator('.mine')).to_have_count(0)
         send('Другой разговор')
         assert len(chats())==2 and len(Peer.seen[-1]['messages'])==1
+        page.keyboard.press('Control+k');expect(page.locator('#session-search')).to_be_focused()
+        page.keyboard.press('Escape');expect(page.locator('#session-search')).to_be_hidden()
         page.screenshot(path='target/r31-chat.png')
         page.fill('#draft','Не потерять черновик')
         settings(page)
@@ -136,6 +138,8 @@ def exercise(state, peer, start, stop):
         settings_button=page.locator('#settings').bounding_box()
         assert 750<settings_button['y']<844-settings_button['height']
         page.screenshot(path='target/r31-drawer.png')
+        expect(page.locator('#session-search')).to_be_hidden()
+        page.click('#settings');page.click('#find-chat')
         page.fill('#session-search','ВТОРОЙ')
         expect(page.locator('.session-item')).to_have_count(1)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
