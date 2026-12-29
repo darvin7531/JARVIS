@@ -136,7 +136,7 @@ def exercise(page, state):
     def usage(calls, tools):
         used = ok('ctl.summary')['usage']
         assert len(Peer.seen) == calls and used['inference']['used'] == calls * 23
-        assert used['tool']['used'] == tools
+        assert used['tool']['used'] == tools, (used['tool']['used'], tools)
 
     def chat():
         page.goto(ORIGIN)

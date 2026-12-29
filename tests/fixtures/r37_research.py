@@ -174,7 +174,7 @@ def unattended(page,ok,state,restart,login,origin,usage):
     ok('watch.check',id=row['id'],revision=row['revision'])
     row=settled(row['revision'])
     assert row['pending']==1 and not row['error'],row
-    usage(31,38)
+    usage(31,36)  # One baseline, then the changed page and its corroborating read.
     with sqlite3.connect(path) as db:
         due,=db.execute('SELECT deliver_at FROM initiatives').fetchone()
         assert (due+offset*3600)%86400==7*3600
@@ -184,7 +184,7 @@ def unattended(page,ok,state,restart,login,origin,usage):
     ok('watch.check',id=row['id'],revision=row['revision'])
     row=settled(row['revision'])
     assert row['error']=='analysis_limit' and row['pending']==2,row
-    usage(31,40)
+    usage(31,38)
     ok('watch.pause',id=row['id'],revision=row['revision'])
     row,=ok('watch.list')
     assert not row['pending'] and not row['enabled']
