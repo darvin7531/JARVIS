@@ -14,6 +14,7 @@ from urllib.parse import parse_qs
 
 from playwright.sync_api import sync_playwright
 import r29_chat
+import r32_autonomy
 
 
 ORIGIN = 'http://127.0.0.1:18179'
@@ -64,7 +65,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         prompt = request['messages'][0]['content']
         if not prompt.startswith('Compare the sources'):
-            return self.respond(*r29_chat.reply(request))
+            return self.respond(*(r32_autonomy.respond(request) or r29_chat.reply(request)))
         assert len(request['messages'])==1 and 'tools' not in request
         assert not any(x in prompt for x in ('unread-snippet','hidden-script','menu-only','css-only','/trap','not-a-source','https://'))
         body = json.loads(prompt.split('\n')[-1])
@@ -109,6 +110,7 @@ def exercise(state, peer, start):
                 time.sleep(.1)
             raise AssertionError(status)
         start()
+        assert post('autonomy.get').status==401 and post('autonomy.save').status==401
         assert post('jobs.search').status==401
         page.goto(ORIGIN)
         page.fill('#invite',(state/'invite').read_text().strip())
@@ -187,6 +189,8 @@ def exercise(state, peer, start):
         chat_flow(page,ok,ENDPOINT,base)
         assert Pages.seen[12:]==['/search','/atlas','/atlas']
         print('R29: Chromium owner turn, mixed research, memory, specialist, checked answer and reopen OK')
+        page.goto('about:blank')
+        r32_autonomy.exercise(ok,post,wait,base,restart)
         assert not errors,errors
         browser.close()
 
