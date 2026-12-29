@@ -36,14 +36,16 @@ def respond(body,excerpt):
         elif stage=='WORK':
             assert data['role']=='Рецензент' and data['inputs'][0]['answer']==answer
         else:
-            assert stage=='JOIN' and len(data['inputs'])==2
+            assert stage=='JOIN' and len(data['inputs'])==(2 if goal==GOAL else 1)
     return {'content':answer},'stop'
 
 
 def exercise(page,ok,post,draft,usage,first,restart):
     settings(page,'models')
-    page.fill('#t1',first['destination']['model'])
-    page.fill('#t3',first['destination']['model'])
+    page.fill('#t1','')
+    page.fill('#t3','')
+    assert page.input_value('#t2')==first['destination']['model']
+    page.screenshot(path='target/r33-model.png')
     page.click('#save')
     page.wait_for_selector('#draft')
     from_context=ok('autonomy.get')
@@ -101,9 +103,11 @@ def exercise(page,ok,post,draft,usage,first,restart):
     completed=ok('session.open',id=current['id'])['turns'][-1]
     assert completed['reply']==RESULT and completed['tokens']==6*23 and 'jobs' not in completed
     page.set_viewport_size(dict(width=1360,height=920))
+    ok('autonomy.save',**dict(policy,revision=config['revision'],specialists=False))
+    assert not post('jobs.cloud',**req).ok
     draft(PLAIN)
     page.click('#chat-public')
     expect(page.locator('.thread .reply .bubble').last).to_have_text(TITLE,timeout=30000)
-    usage(15,2)
+    usage(13,2)
     page.screenshot(path='target/r33-result.png')
     print('R33: one cloud model, background review, restart at disclosure, exact cost and no history or duplicate read OK')

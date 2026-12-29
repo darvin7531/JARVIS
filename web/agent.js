@@ -255,7 +255,8 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
       const recipients=state.specialist?.cloud?`облачной модели ${destination.model} на ${destination.base_url} для решения и проверки в фоне`:coordinator?
         `специалисту «${state.specialist.role}» (${destination.model} на ${destination.base_url}) и координатору для проверки (${coordinator.model} на ${coordinator.base_url})`:
         `модели ${destination.model} на ${destination.base_url}`;
-      card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. '+(coordinator?
+      card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. '+(state.specialist?.cloud?
+        'Выбранная модель получит аргументы вызова и одобренные фрагменты в рамках этого поручения.':coordinator?
         'Аргументы вызова получит только специалист. Одобренные фрагменты могут повторно использоваться при проверке и доработке.':
         'В следующих запросах модель снова получит аргументы и все одобренные фрагменты этого задания.')),
         field('Текст для модели',draft),check(consent,`Текст публичный. Разрешаю передать его ${recipients}.`),

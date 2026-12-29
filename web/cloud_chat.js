@@ -22,6 +22,7 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
     notice.replaceChildren();
     submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
     if(background){
+      if(new TextEncoder().encode(text).length>4096)return notice.append(div('failure','Сократите поручение до 4096 байт или выберите обычный режим.'));
       notice.append(el('strong',{},'Публичное поручение · работа в фоне'),
         muted(`Модель получит задачу и свои промежуточные ответы для проверки${policy.specialists?' и рецензии':''}. Это несколько платных запросов даже после выхода. До ${policy.limit} чтений. История и профили не отправляются.`));
     }else if(policy?.mode==='independent'){

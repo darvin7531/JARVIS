@@ -4,11 +4,11 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
-### Server with a browser (R16–R32)
+### Server with a browser (R16–R33)
 
-[Install the verified web package and try a first task](docs/R30.md). Use interactive cloud tools on a small host or start [optional Ollama](docs/R30-ollama.md) for local background work. [Set the boundaries for autonomous plans and specialist review](docs/R32.md).
+[Install the verified web package and try a first task](docs/R30.md). A single cloud model handles interactive chat and [background work](docs/R32.md#одна-облачная-модель) on a small host. [Ollama](docs/R30-ollama.md) is optional. [Set the boundaries for autonomous plans and specialist review](docs/R32.md).
 
-[Give JARVIS a task in chat](docs/R29.md). After login, use the sidebar for conversations and **Настройки** for configuration. A local tool-capable model can retrieve a public note and answer in the same chat without a separate approval. Complex plans still require review.
+[Give JARVIS a task in chat](docs/R29.md). After login, use the sidebar for conversations and **Настройки** for configuration. A local tool-capable model can retrieve a public note and answer in the same chat without a separate approval. Plans outside the configured scope still require review.
 
 [Build, start and register the owner](docs/R16.md) for a cloud-first web chat on a small Linux server. Use the same Core for [tasks and memory](docs/R16-controls.md), [voice](docs/R16-voice.md) and [token accounting](docs/R16-providers.md). The web release runs a network-isolated worker and a separate, authenticated panel. The standard CLI and offline deployment below remain local. See [R17: connect MCP, import skills and use tools from chat](docs/R17.md) for the separate stdio sandbox and the approval flow. Use [R18 teams](docs/R18.md) to split a public request between specialists, review individual replies and synthesize an answer. Start [an investigation with `/agent`](docs/R19.md) to follow tool results across turns and inspect the evidence behind the answer. [Search and resume saved chats](docs/R20.md) after a restart. Local context is opt-in; cloud turns never include saved history.
 

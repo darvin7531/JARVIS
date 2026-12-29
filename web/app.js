@@ -219,6 +219,9 @@ function models(view){
   function update(){
     const local=kind.value==='local',same=c.kind===kind.value&&c.base_url===url.value;
     keyRow.hidden=consent.hidden=local;
+    for(const id of [ids[0],ids[2]]){
+      id.required=local;id.placeholder=local?'':'Как T2';
+    }
     key.placeholder=c.has_key&&same?'Ключ сохранён · оставьте пустым, чтобы не менять':'Введите новый ключ';
     key.required=!local&&(!same||!c.has_key);
     note.textContent=local?'Нужен сервер с API /v1/chat/completions на 127.0.0.1 в той же сетевой среде.':'Укажите базовый HTTPS-адрес без конечной косой черты. Ключ хранится на сервере и привязан к этому адресу.';
@@ -238,12 +241,12 @@ function models(view){
   const submit=el('button',{id:'save',className:'primary'},'Сохранить и открыть чат');
   const form=el('form',{className:'stack models'},
     div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
-    panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Используйте идентификаторы провайдера. Можно назначить одну модель на все уровни.')),
+    panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Для одной облачной модели заполните только T2. Пустые T1 и T3 возьмут её имя.')),
     panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),consent,
     row(submit,button('Отменить изменения',()=>go('models'),'ghost'))));
   form.onsubmit=async e=>{
     e.preventDefault();submit.disabled=true;
-    const data={kind:kind.value,base_url:url.value.trim(),models:Object.fromEntries(ids.map(i=>[i.id,i.value.trim()])),limit:+limit.value,max_output:+out.value,allow_public:kind.value==='local'||allow.checked};
+    const data={kind:kind.value,base_url:url.value.trim(),models:Object.fromEntries(ids.map(i=>[i.id,i.value.trim()||(kind.value==='local'?'':ids[1].value.trim())])),limit:+limit.value,max_output:+out.value,allow_public:kind.value==='local'||allow.checked};
     if(key.value&&kind.value!=='local')data.key=key.value;
     try{config=await api('save_provider',data);key.value='';await go('chat',{id:null})}
     catch(e){toast(explain(e))}finally{submit.disabled=false}
