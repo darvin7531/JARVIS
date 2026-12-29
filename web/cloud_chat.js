@@ -27,8 +27,8 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
     }
     return {...decision,direct:true};
   }
-  const cancel=button('Отмена',()=>box.close(),'ghost');
-  const submit=button('Отправить как публичное',()=>box.close('send'),'primary');
+  const cancel=button('Отмена',()=>finish(null),'ghost');
+  const submit=button('Отправить как публичное',()=>finish(route()),'primary');
   const choices=stack(),preview=stack(),notice=stack();
   const recipient=muted('');recipient.id='cloud-recipient';
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
@@ -68,7 +68,12 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   }
   submit.id='chat-public';submit.disabled=true;
   view.append(box);
-  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?route():null)});
+  let finish;
+  const decision=new Promise(resolve=>{
+    // The native close event is queued; release the composer before the next Enter.
+    finish=result=>{box.close();box.remove();resolve(result)};
+    box.oncancel=e=>{e.preventDefault();finish(null)};
+  });
   box.showModal();
   function option(item,label){
     const control=el('input',{type:'checkbox',autocomplete:'off'});
