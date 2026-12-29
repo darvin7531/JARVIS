@@ -35,7 +35,7 @@ def plan_reply(body):
             name,args = calls[len(results)]
             item = dict(index=0,id='inspect',type='function',function=dict(name=name,arguments=json.dumps(args)))
             return {'tool_calls':[item]}, 'tool_calls'
-        assert results[:2]==['created','ready'] and path in results[2] and results[3]=='42'
+        assert results[:2]==['created' if goal=='workspace' else path,'ready'] and path in results[2] and results[3]=='42'
         answer = 'Ready [1] [2] [3] [4]'
     else:
         assert 'tools' not in body
@@ -112,7 +112,7 @@ def project_plan(ok, post, task, policy):
     assert post('jobs.start',**stale).json()['error']=='stale_review'
     launched=ok('jobs.start',**start_chat())
     first,last=[dict(id=k) for k in launched['ids']]
-    for name,value in [('file_create','created'),('file_read','ready'),('git_status','chat.txt'),('terminal_run','42')]:
+    for name,value in [('file_create','chat.txt'),('file_read','ready'),('git_status','chat.txt'),('terminal_run','42')]:
         review=wait(first,'review')
         assert review['events'][-1]['name']==name and not review['grants']
         ok('jobs.approve',**ref(review))
@@ -133,7 +133,7 @@ def peer():
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             messages = body['messages']
             if messages[0]['content'].startswith('Создай файл'):
-                assert body['tools'][0]['function']['name']=='delegate'
+                assert body['tools'][-1]['function']['name']=='delegate'
                 args=dict(plan='Создать файл и проверить',tools=['file_create','file_read','git_status','terminal_run'])
                 proposal=dict(index=0,id='chat',type='function',function=dict(name='delegate',arguments=json.dumps(args)))
                 return self.respond({'tool_calls':[proposal]},'tool_calls')

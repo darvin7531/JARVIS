@@ -167,7 +167,10 @@ def exercise(state, peer, start):
         browser_flow(page,ok,ENDPOINT,base)
         assert Pages.seen[9:]==['/search','/atlas','/atlas'] and len(Model.seen)==5
         print('R28: browser consent, selection, cited report and mobile layout OK')
-        r29_chat.exercise(ok,post,wait,base,URLS,Pages.seen)
+        def restart():
+            start()
+            ok('login',password=password)
+        r29_chat.exercise(ok,post,wait,base,URLS,Pages.seen,restart)
         assert not errors,errors
         browser.close()
 

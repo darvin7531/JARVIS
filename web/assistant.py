@@ -3,7 +3,7 @@ import re
 
 import research
 from experience import suggest
-from extensions import require
+from extensions import BUILTINS, require
 from plans import local, target
 from plan_tools import LOCAL_TOOLS
 from skill_import import skill
@@ -38,16 +38,22 @@ async def catalog(jobs, core, request, selection):
                        task=dict(type='string')),required=['role','task'],additionalProperties=False))
     if guides:
         fields['guide'] = dict(type='string',enum=list(guides),description='Optional relevant active guide.')
-    spec = dict(name='delegate',description='Propose work requiring public notes, project tools, web sources or '
+    spec = dict(name='delegate',description='Plan multi-step work using project tools, web sources or '
                 'specialists. For ordinary conversation respond directly. Do not claim execution.',
                 inputSchema=dict(type='object',properties=fields,required=['plan'],additionalProperties=False))
-    return dict(schemas=[spec],models=config['models'],profiles=profiles,guides=guides,tools=tools,lead=lead,request=request,selection=selection)
+    return dict(schemas=[BUILTINS['memory'],spec],models=config['models'],profiles=profiles,guides=guides,tools=tools,lead=lead,request=request,selection=selection)
 
 
 def propose(extensions, session, context, proposal, tokens):
     args = proposal['arguments']
-    require(proposal['name']=='delegate' and type(args) is dict and 'plan' in args
-            and set(args)<=set(context['schemas'][0]['inputSchema']['properties']),'invalid_plan')
+    if proposal['name']=='memory':
+        require(type(args) is dict and set(args)=={'query'},'invalid_plan')
+        term = text(args['query'],1024)
+        require(len(term)<=256 and term.isprintable(),'invalid_plan')
+        args = dict(plan='Найти в публичной памяти: '+term,tools=['memory'])
+    else:
+        require(proposal['name']=='delegate' and type(args) is dict and 'plan' in args
+                and set(args)<=set(context['schemas'][-1]['inputSchema']['properties']),'invalid_plan')
     plan = text(args['plan'],2048)
     goal = text(context['request']['text'],4096)
     names = args.get('tools',[])

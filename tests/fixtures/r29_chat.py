@@ -15,7 +15,7 @@ def reply(request):
     prompt = messages[0]['content']
     names = [entry['function']['name'] for entry in request.get('tools',[])]
     assert 'private-field' not in str(request)
-    if names==['delegate']:
+    if names==['memory','delegate']:
         assert len(messages)==1 and prompt in (GOAL,'drift','wrong','direct','guide')
         plan = dict(plan=PLAN,tools=['memory'],roles=[dict(role='Аналитик',task='Разобрать расхождение')],web_search='Atlas')
         if prompt=='wrong':
@@ -47,7 +47,7 @@ def reply(request):
     return {'content':answer},'stop'
 
 
-def exercise(ok,post,wait,base,urls,seen):
+def exercise(ok,post,wait,base,urls,seen,restart):
     ok('ctl.register',host='web')
     ok('ctl.note.add',host='web',text='Atlas: открытие 12 мая.',public=True)
     spec=dict(role='Аналитик',instructions='Сравни проверенные данные',host='',tier='t2',capacity=1,steps=2,max_output=512)
@@ -80,7 +80,7 @@ def exercise(ok,post,wait,base,urls,seen):
     ok('ctl.skill.disable',**key)
     assert not post('jobs.start',**launch(plan)).ok
     assert before==(len(ok('jobs.list')),len(seen)) and not ok('session.list')
-    plan=draft(text='direct')
+    plan = draft(text='direct')
     task=launch(plan,urls=[])
     opened=ok('jobs.start',**task)
     assert not post('jobs.start',**task).ok
@@ -89,6 +89,9 @@ def exercise(ok,post,wait,base,urls,seen):
     chat=opened['session']
     assert post('session.delete',id=chat['id'],revision=chat['revision']).json()['error']=='busy'
     assert ok('session.open',id=chat['id'])['turns'][0]['jobs']==opened['ids']
+    restart()
+    assert ok('session.open',id=chat['id'])['turns'][0]['jobs']==opened['ids']
+    assert wait(job,'review')==job
     ok('jobs.reject',id=job['id'],revision=job['revision'])
     wait(dict(id=opened['ids'][-1]),'blocked')
     chat=ok('session.open',id=opened['session']['id'])
