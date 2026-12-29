@@ -41,7 +41,13 @@ def respond(body,excerpt):
 
 
 def exercise(page,ok,post,draft,usage,first,restart):
+    settings(page,'models')
+    page.fill('#t1',first['destination']['model'])
+    page.fill('#t3',first['destination']['model'])
+    page.click('#save')
+    page.wait_for_selector('#draft')
     from_context=ok('autonomy.get')
+    assert set(from_context['current']['models'].values())=={first['destination']['model']}
     policy=dict(revision=from_context['revision'],mode='independent',current=from_context['current'],
                 reads=[],limit=2,specialists=True,replan=True)
     assert not post('autonomy.save',**dict(policy,reads=['file_read'])).ok

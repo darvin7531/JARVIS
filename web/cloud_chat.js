@@ -6,17 +6,28 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
   const cancel=button('Отмена',()=>box.close(),'ghost');
   const submit=button('Отправить как публичное',()=>box.close('send'),'primary');
   const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
-  const choices=stack(),preview=stack();
+  const choices=stack(),preview=stack(),notice=stack();
+  let policy,background=false;
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
     stack(h('Отправить в облако?'),muted(`${model} · ${config.base_url}`),
       el('pre',{className:'review'},text),
       muted('Отправляйте только публичный текст. История чата не передаётся.'),
       automatic?muted('Поиск по публичным заметкам и списку задач — по вашим настройкам. Перед передачей результата JARVIS спросит вас.'):null,
-      choices,preview,row(cancel,submit)));
+      notice,choices,preview,row(cancel,submit)));
   let version=0;
   async function review(){
     const rev=++version;
     submit.disabled=true;preview.replaceChildren();
+    background=policy?.mode==='independent'&&!policy.stale&&items.length===2;
+    notice.replaceChildren();
+    submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
+    if(background){
+      notice.append(el('strong',{},'Публичное поручение · работа в фоне'),
+        muted(`Модель получит задачу и свои промежуточные ответы для проверки${policy.specialists?' и рецензии':''}. Это несколько платных запросов даже после выхода. До ${policy.limit} чтений. История и профили не отправляются.`));
+    }else if(policy?.mode==='independent'){
+      notice.append(muted(policy.stale?'Проверьте настройки автономности. Сейчас доступен только обычный чат.':
+        'Дополнительные инструменты доступны только в текущем сеансе.'));
+    }
     if(items.length>32)return preview.append(div('failure','Оставьте до 32 инструментов.'));
     try{
       if(items.length){
@@ -31,7 +42,7 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
   }
   submit.id='chat-public';submit.disabled=true;
   view.append(box);
-  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?items:null)});
+  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?{items,background,revision:policy?.revision}:null)});
   box.showModal();
   function option(item,label){
     const control=el('input',{type:'checkbox',autocomplete:'off'});
@@ -43,6 +54,7 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
   }
   try{
     if(automatic){
+      policy=await api('autonomy.get');
       const {project,servers}=await api('ext.list');
       if(!box.open)return decision;
       for(const entry of project)option(entry.item,entry.label);

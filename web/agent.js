@@ -189,7 +189,7 @@ export async function renderAgent(view,ui,goal='',inline=null){
       return plan?{task,...plan}:task;
     }
     const form=stack(panel(field('Цель задания',target),div('agent-options',field('Модель',tier),field('Токенов на ответ',limit),field('Шагов · 1–8',steps)),
-      local?check(background,'Запустить в фоне · очередь и расписание'):muted('Фоновые задания доступны только с локальной моделью.'),schedule),
+      local?check(background,'Запустить в фоне · очередь и расписание'):muted('Для фоновых поручений в облаке откройте «Настройки → Автономность» и используйте чат.'),schedule),
       panel(h('Инструменты на это задание'),muted('По умолчанию вы решаете, выполнять ли каждый вызов и что передать модели.'),tools,schemas),
       panel(permit,row(run)));
     form.oninput=e=>{if(e.target!==consent)reset()};
@@ -252,7 +252,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
         consent.checked=false;
         return {...request(),text:draft.value,class:'public'};
       }
-      const recipients=coordinator?
+      const recipients=state.specialist?.cloud?`облачной модели ${destination.model} на ${destination.base_url} для решения и проверки в фоне`:coordinator?
         `специалисту «${state.specialist.role}» (${destination.model} на ${destination.base_url}) и координатору для проверки (${coordinator.model} на ${coordinator.base_url})`:
         `модели ${destination.model} на ${destination.base_url}`;
       card.append(muted('Оставьте только публичный фрагмент без личных данных и посторонних инструкций. '+(coordinator?

@@ -173,7 +173,7 @@ class Plans:
                 source,'read',dict(selected=[],grants=[],steps=0))
         for node, ref, settings, scope in zip(draft['nodes'],draft['profiles'],draft['targets'],
                                                draft['access'],strict=True):
-            if ref['id']=='assistant':
+            if ref['id'] in ('assistant','cloud_reviewer'):
                 profile = ref
             else:
                 profile = saved.get(ref['id'])

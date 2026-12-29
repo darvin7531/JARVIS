@@ -53,6 +53,7 @@ class Agent:
         self.state = self.session = self.worker = None
         self.executing = False
         self.read_policy = None
+        self.cloud_work = False
         self.save_turn = None
 
     def active(self):
@@ -155,7 +156,7 @@ class Agent:
             self.executing = False
         self.check_time()
         event['result'] = result
-        if event['auto'] and not self.save_turn:
+        if event['auto'] and state['destination']['kind']=='local':
             try:
                 self.observation(result)
                 return
@@ -190,7 +191,7 @@ class Agent:
                 self.check_time()
                 if 'error' in reply:
                     raise ValueError(reply['error'])
-                if not catalog or (self.save_turn and not state['events'] and 'proposal' not in reply):
+                if not catalog or ((self.save_turn or self.cloud_work) and not state['events'] and 'proposal' not in reply):
                     require('proposal' not in reply and reply['text'].strip(), 'provider_failed')
                     state['answer'] = reply['text'].strip()
                     self.finish('done')
@@ -216,8 +217,8 @@ class Agent:
                 state['ticket'] = review.pop('ticket')
                 self.check_time()
                 # Cloud chat may read these locally, never disclose the result without review.
-                auto = identity in self.grants or (self.save_turn is not None and state.get('read_public',False)
-                        and item in (dict(builtin='memory',host='web'),dict(builtin='tasks')))
+                public_read = self.cloud_work or (self.save_turn is not None and state.get('read_public',False))
+                auto = identity in self.grants or (public_read and item in (dict(builtin='memory',host='web'),dict(builtin='tasks')))
                 if self.read_policy:
                     auto = automatic_read(self.read_policy,item,args,state['events'])
                 state['events'].append(dict(review, name=name, auto=auto, status='review'))

@@ -216,7 +216,7 @@ async def api(request):
         return fail('busy', 429)
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.chat', 'agent.approve', 'agent.share',
-                                                  'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search')):
+                                                  'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search','jobs.cloud')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
         return fail('invalid_request',400)
@@ -244,7 +244,9 @@ async def api(request):
                     agent.state.pop('read_public',None)
                 return web.json_response({'ok':result})
             if op.startswith('jobs.'):
-                if op=='jobs.start':
+                if op=='jobs.cloud':
+                    result = await cloud_chat.enqueue(jobs,conversations,core,data)
+                elif op=='jobs.start':
                     result = await assistant.launch(jobs,conversations,extensions,core,session_id,data)
                 else:
                     result = await jobs.handle(op,data,core,session_id)

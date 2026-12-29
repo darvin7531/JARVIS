@@ -23,9 +23,9 @@ export function monitorJobs(nav,{api,el},settings){
 
 export function jobPermissions({el,muted},{selected,grants,brief}){
   const lines=[];
-  if(brief?.auto_reads)lines.push(muted(`Автоматически: до ${brief.auto_reads} выз. на весь план. Дальше JARVIS спросит разрешение.`));
+  if(brief?.auto_reads)lines.push(muted(brief.coordinator.destination.kind!=='local'?`До ${brief.auto_reads} чтений. Передача только с подтверждением.`:`Автоматически: до ${brief.auto_reads} выз. на весь план. Дальше JARVIS спросит разрешение.`));
   for(const [index,item] of selected.entries()){
-    const name=item.builtin?`Память · ${item.host}`:`Проект · ${item.tool}`;
+    const name=item.builtin==='tasks'?'Список задач':item.builtin?`Память · ${item.host}`:`Проект · ${item.tool}`;
     const args=grants.filter(g=>g.index===index).map(g=>g.arguments);
     if(brief?.auto_reads){lines.push(muted(name));continue}
     lines.push(muted(name+(args.length?' · без подтверждения только для:':' · с подтверждением')));

@@ -366,7 +366,9 @@ class Jobs:
                     return self.finish(row,'cancelled')
                 if 'autonomy' in details['specialist']:
                     scope = self.autonomy.check(details['specialist'],config)
-                    if 'auto_reads' in details['brief']:
+                    if details['specialist'].get('cloud'):
+                        agent.cloud_work = True
+                    elif 'auto_reads' in details['brief']:
                         agent.read_policy = scope
                 await agent.prepare(core,row['id'],task,config=config)
             else:
@@ -486,6 +488,9 @@ class Jobs:
             progress = None
             if op=='jobs.share':
                 require(data['class']=='public','public_required')
+                meta = self.specialists.details(row,self.get)['specialist']
+                if meta and meta.get('cloud'):
+                    self.autonomy.check(meta,await owner_core('provider',{}))
                 progress = json.loads(row['progress'])
                 agent = Agent(self.extensions)
                 agent.state = progress

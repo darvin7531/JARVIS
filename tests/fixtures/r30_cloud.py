@@ -121,6 +121,7 @@ def exercise(page, state):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'target/r30-cloud{suffix}.png', full_page=True)
 
+    assert post('jobs.cloud').status==401
     assert post('agent.chat').status == 401
     password=secrets.token_urlsafe(24)
     ok('setup', invite=(state/'invite').read_text().strip(), password=password)

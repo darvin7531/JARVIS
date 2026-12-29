@@ -9,6 +9,7 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
 
   function edit(state,saved=false){
     const {revision,current,stale}=state;
+    const remote=!!current?.kind;
     const modes=el('div',{className:'autonomy-modes',role:'radiogroup',ariaLabel:'Режим обычного чата'});
     function choice(value,name,hint){
       const radio=el('input',{type:'radio',name:'autonomy-mode',value,checked:state.mode===value,
@@ -17,8 +18,8 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
     }
     choice('review','Всегда спрашивать','В чате вы подтверждаете каждый вызов и план, даже в облаке.');
     choice('standard','Обычный','Прямой поиск в публичной памяти — сразу. Планы — с вашего согласия.');
-    choice('independent','Самостоятельный',current?'JARVIS сам запускает локальные планы в рамках разрешений.':
-      'Сначала настройте доверенную локальную модель в разделе «Модели».');
+    choice('independent','Самостоятельный',current?'JARVIS работает в фоне, проверяет ответ и возвращает его в чат.':
+      'Сначала подключите модель и разрешите публичные сообщения в разделе «Модели».');
 
     const options=div('stack autonomy-options');
     const limit=el('select',{},...Array.from({length:8},(_,i)=>el('option',{value:i+1},i+1)));
@@ -30,18 +31,18 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
     if(current){
       const {t1,t2,t3}=current.models;
       options.append(div('autonomy-target',
-        div('',el('strong',{},'Локальные модели'),el('bdi',{dir:'ltr'},current.base_url),
+        div('',el('strong',{},remote?'Облачный провайдер':'Локальные модели'),el('bdi',{dir:'ltr'},current.base_url),
           el('bdi',{dir:'ltr'},`T1: ${t1} · T2: ${t2} · T3: ${t3}`)),
-        el('label',{},'Вызовов на план без вопросов',limit)),
-        note('JARVIS сам ищет в публичных заметках и передаёт результаты локальной модели. Общий предел — 8 вызовов на план.'));
+        el('label',{},remote?'Лимит чтений на задачу':'Вызовов на план без вопросов',limit)),
+        note(remote?'Все роли выполняет выбранная облачная модель. На одно сообщение уйдёт не менее трёх запросов к API, с рецензентом — не менее пяти. Установите денежный лимит у провайдера.':'JARVIS сам ищет в публичных заметках и передаёт результаты локальной модели. Общий предел — 8 вызовов на план.'));
       for(const name of state.available)reads.set(name,checkbox(state.reads.includes(name)));
       if(reads.size){
         options.append(el('strong',{},'Изолированный проект · только публичные данные'),
           div('three',...Array.from(reads,([name,box])=>check(box,project[name]))));
-      }else options.append(note('Чтение файлов и Git отключено. Доступ настраивается в разделе «Проект».'));
-      options.append(check(specialists,'Привлекать специалистов без инструментов — до четырёх из всех локальных, включая новых.'),
+      }else if(!remote)options.append(note('Чтение файлов и Git отключено. Доступ настраивается в разделе «Проект».'));
+      options.append(check(specialists,remote?'Рецензент: отдельно проверить ответ той же моделью, без доступа к инструментам.':'Привлекать специалистов без инструментов — до четырёх из всех локальных, включая новых.'),
         check(replan,'Пересмотреть план после неудачной доработки — один раз на исполнителя.'),
-        note('Сайты, навыки, запись и терминал требуют подтверждения. При смене модели или прав проекта проверьте настройки заново.'));
+        note(remote?'Фоновая работа продолжится после выхода. История и локальные профили не отправляются.':'Сайты, навыки, запись и терминал требуют подтверждения. При смене модели или прав проекта проверьте настройки заново.'));
     }
     const cloud=note('Когда вы отправляете публичное сообщение в облако, JARVIS может сам проверить только локальные публичные заметки и список задач. Передачу результата вы подтверждаете отдельно.');
     const status=el('span',{role:'status',className:'accent'},saved?'Сохранено':'');
@@ -49,7 +50,7 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
     const form=el('fieldset',{className:'autonomy-form stack'},
       stale?div('warn','Самостоятельный режим приостановлен. Проверьте модели и разрешения, затем сохраните настройки заново.'):null,
       modes,options,cloud,
-      note('Изменение настроек остановит задания, которые JARVIS запустил сам. Уже отправленные запросы не отозвать.'),
+      note('Изменение настроек остановит автоматически начатые задания, включая облачные. Уже отправленные запросы не отозвать.'),
       div('row spread rule',status,save));
     function policy(){
       const mode=modes.querySelector(':checked').value;

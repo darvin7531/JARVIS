@@ -11,8 +11,12 @@ MEMORY = dict(builtin='memory',host='web')
 
 
 def destination(config):
-    if config['configured'] and config['kind']=='local' and config['allow_public'] and not config['blocked']:
-        return dict(base_url=config['base_url'],models=config['models'])
+    if config['configured'] and config['allow_public'] and not config['blocked']:
+        target = dict(base_url=config['base_url'],models=config['models'])
+        if config['kind']=='local':
+            return target
+        if config['kind'] in ('openai','anthropic') and config['has_key']:
+            return dict(target,kind=config['kind'],max_output=config['max_output'])
 
 
 def valid_query(term):
@@ -46,7 +50,9 @@ class Autonomy:
                 bool(p['reads'] and p['project']!=self.project.policy['revision']))
 
     def describe(self,config):
-        available = sorted(c['item']['tool'] for c in self.project.choices() if c['item']['tool'] in READS)
+        available = []
+        if config['kind']=='local':
+            available = sorted(c['item']['tool'] for c in self.project.choices() if c['item']['tool'] in READS)
         public = {k:v for k,v in self.saved.items() if k!='project'}
         return dict(public,current=destination(config),available=available,stale=self.stale(config))
 
@@ -85,7 +91,7 @@ class Autonomy:
 
     def scope(self,config,plan):
         p = self.saved
-        if p['mode']=='review' or self.stale(config):
+        if config['kind']!='local' or p['mode']=='review' or self.stale(config):
             return None
         if plan is not None:
             draft = plan['draft']

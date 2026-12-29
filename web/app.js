@@ -323,11 +323,11 @@ async function chat(view,requested){
       return go(page,draft.value.trim().slice(command[0].length));
     }
     const link=intent(draft.value);if(link)return go('extensions',link);
-    if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
+    if(!cloud&&/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
     const useAgent=!plain.checked&&!temporary.checked&&!tools.selection().length;
-    const selected=cloud?await confirmCloud(ui,view,turn.text,turn.model,useAgent,tools.selection()):null;
-    if(cloud&&(!selected||!view.isConnected||draft.value!==turn.text))return;
+    const consent=cloud?await confirmCloud(ui,view,turn.text,turn.model,useAgent,tools.selection()):null;
+    if(cloud&&(!consent||!view.isConnected||draft.value!==turn.text))return;
     const selection=saved.request(),manual=tools.consume();
     const automatic=!cloud&&useAgent;
     const interactive=cloud&&useAgent;
@@ -338,6 +338,13 @@ async function chat(view,requested){
     try{
       const request={tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
       if(interactive){
+        const {items:selected,background,revision}=consent;
+        if(background){
+          const started=await api('jobs.cloud',{...request,session:selection,selected,background,revision});
+          saved.commit(started.session);
+          turn.reply='Работаю над поручением…';turn.tokens=null;draw();
+          follow(started.ids);return;
+        }
         const state=await api('agent.chat',{...request,session:selection,selected,autonomous:true});
         interactiveTurn(state,turn,draw);
         return;
