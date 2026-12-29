@@ -5,6 +5,7 @@ import r34_watch
 import r34_browser
 import r35_route
 import r36_send
+import r37_initiative
 import json
 import os
 from pathlib import Path
@@ -259,6 +260,7 @@ def exercise(page, state):
     print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
     r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
     r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
+    r37_initiative.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
     assert not errors
 
 
