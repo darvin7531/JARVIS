@@ -144,7 +144,7 @@ async function mount(){
   const nav=el('nav');
   for(const [key,[title,path]] of Object.entries(pages)){
     if(key==='models')nav.append(div('sep'));
-    const b=button(title,()=>go(key));b.prepend(icon(path));b.dataset.page=key;nav.append(b);
+    const b=button(title,()=>go(key));b.disabled=true;b.prepend(icon(path));b.dataset.page=key;nav.append(b);
   }
   const exit=button('Выйти',async()=>{await api('logout');location.reload()},'exit');exit.prepend(icon('M10 4H4v16h6 M9 12h12 M17 8l4 4-4 4'));
   const menu=button('',()=>$('shell').classList.add('open'),'menu ghost');menu.ariaLabel='Навигация';menu.append(icon('M3 5h18 M3 12h18 M3 19h18'));
@@ -154,6 +154,7 @@ async function mount(){
   monitorJobs(nav,{api,el});
   try{config=await api('provider');await go(config.configured?'home':'models')}
   catch(e){await go('system');toast(explain(e))}
+  finally{for(const b of nav.querySelectorAll('button'))b.disabled=false}
 }
 function ready(){return config?.configured && !config.blocked && config.allow_public && (config.kind==='local'||config.has_key)}
 function mode(){return config?.kind==='local'?'Локальная':config?.kind==='anthropic'?'Anthropic':'OpenAI API'}

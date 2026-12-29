@@ -158,8 +158,17 @@ def exercise(state, peer, start):
         assert usage['tool']['used']==9 and usage['inference']['used']==92
         print('R28: public-only TLS, exact search, failed page, citation repair, rejected forgery, restart, stop and billing OK')
         from r28_browser import exercise as browser_flow
+        # A click must not race the initial provider read and get replaced by the dashboard.
+        startup=[]
+        def check_startup(route):
+            if not startup and route.request.post_data_json['op']=='provider':
+                startup.append(page.is_disabled('[data-page=chat]'))
+            route.continue_()
+        page.route(ORIGIN+'/api',check_startup)
         page.reload()
         page.click('[data-page=chat]')
+        page.unroute(ORIGIN+'/api',check_startup)
+        assert startup==[True]
         page.fill('#draft','/research Сравни даты')
         page.press('#draft','Enter')
         page.wait_for_selector('#research-goal')
