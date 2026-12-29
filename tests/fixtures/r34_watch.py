@@ -113,12 +113,14 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
         time.sleep(.1)
     assert not ok('session.list')[0]['unread']
     revision=4
+    release.clear()
     hold=True
     arrived.clear()
     ok('watch.check',**key(row))
     try:
         assert arrived.wait(10)
         pending,=ok('watch.list')
+        assert pending['running']
         ok('watch.pause',**key(pending))
     finally:
         hold=False
@@ -130,6 +132,16 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     ok('watch.add',**search)
     row=settled(7)
     assert ok('session.list')[0]['count']==2
+    ok('ctl.rules.pause')
+    ok('watch.check',**key(row))
+    for _ in range(120):
+        blocked,=ok('watch.list')
+        if blocked['error']=='watch_paused':
+            break
+        time.sleep(.1)
+    assert blocked['error']=='watch_paused' and len(received)==7,blocked
+    ok('ctl.rules.resume')
+    row=blocked
     revision=5
     ok('watch.check',**key(row))
     row=settled(8)
