@@ -1,4 +1,4 @@
-"""Approve a local fork and join, follow its review, then stop a second plan."""
+"""Approve a local fork and join, follow its review, stop a second plan, then resume a third."""
 import http.server
 import json
 import os
@@ -15,6 +15,9 @@ from playwright.sync_api import expect, sync_playwright
 
 ORIGIN = 'http://127.0.0.1:18176'
 GOAL = 'Подготовь объявление об открытии выставки.'
+STOP_GOAL = GOAL+' Ещё вариант.'
+PAUSE_GOAL = GOAL+' Для афиши.'
+GUIDANCE = 'Начни с названия выставки.'
 ROLES = ['Куратор','Организатор','Редактор']
 RULES = ['Уточни тему выставки.','Укажи время открытия.','Пиши для посетителей.']
 NODES = [dict(role=ROLES[0],task='Назвать тему.',after=[]),
@@ -46,7 +49,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             assert self.resume.wait(20)
             return THEME
         if phase=='WORK':
-            if data['role']==ROLES[2] and data['goal']!=GOAL:
+            if data['role']==ROLES[2] and data['goal']==STOP_GOAL:
                 self.editing.set()
                 assert self.release.wait(20)
             return [DRAFT,TIME,COPY][ROLES.index(data['role'])]
@@ -88,9 +91,9 @@ def exercise(state, peer):
             assert response.status==200,(op,response.status,response.json().get('error'))
             return response.json()['ok']
 
-        def capture(name):
+        def capture(name, release='r24'):
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
-            page.screenshot(path=f'target/r24-{name}.png',full_page=True)
+            page.screenshot(path=f'target/{release}-{name}.png',full_page=True)
 
         for _ in range(100):
             try:
@@ -184,7 +187,7 @@ def exercise(state, peer):
         joined, = [str(d) for p,m,d in Model.seen if p=='JOIN' and m=='lead']
         assert all(text in joined for text in (THEME,TIME,COPY)) and DRAFT not in joined
 
-        setup(GOAL+' Ещё вариант.')
+        setup(STOP_GOAL)
         page.check('#plan-approve');page.click('#plan-launch')
         expect(jobs).to_have_count(4)
         assert Model.editing.wait(15)
@@ -202,6 +205,74 @@ def exercise(state, peer):
         expect(jobs.last).to_contain_text('Остановлено',timeout=15000)
         expect(answer).to_have_text(THEME)
         assert sum(p=='JOIN' for p,m,d in Model.seen)==1
+
+        setup(PAUSE_GOAL)
+        enabled = page.locator('#plan-checkpoints')
+        before = page.locator('#plan-before')
+        approve = page.locator('#plan-approve')
+        expect(enabled).not_to_be_checked()
+        expect(before).to_be_hidden()
+        approve.check();enabled.check()
+        expect(approve).not_to_be_checked()
+        expect(before).to_have_value('0')
+        expect(before.locator('option')).to_have_text(['Без плановой паузы','2. Организатор','3. Редактор','4. Координатор'])
+        approve.check();before.select_option('3')
+        expect(approve).not_to_be_checked()
+        approve.check();page.check('#plan-replan')
+        expect(page.locator('#plan-launch')).to_be_disabled()
+        expect(approve).not_to_be_checked()
+        approve.check()
+        capture('settings','r27')
+        with page.expect_request(lambda r:r.url==ORIGIN+'/api' and r.method=='POST' and r.post_data_json['op']=='jobs.launch') as launch:
+            page.click('#plan-launch')
+        assert launch.value.post_data_json['data']['checkpoint']==dict(before=3,replan=True)
+        editor = jobs.nth(2)
+        expect(editor).to_contain_text('На паузе',timeout=30000)
+        expect(page.locator('.plan-job.warn')).to_contain_text('Редактор')
+        expect(page.get_by_text('План · готово 2 из 4',exact=True)).to_be_visible()
+        paused, = [j for j in ok('jobs.list') if j['status']=='checkpoint']
+        assert paused['specialist']['checkpoints'] and paused['specialist']['role']==ROLES[2]
+        assert not any(p=='WORK' and d['goal']==PAUSE_GOAL and d['role']==ROLES[2] for p,m,d in Model.seen)
+        editor.click()
+        decision = page.locator('#plan-decision')
+        expect(decision).to_be_focused()
+        for text in ['Запланированная пауза','Редактор','copy','координатор','lead',base]:
+            expect(decision).to_contain_text(text)
+        expect(page.locator('#job-stop_plan')).to_be_enabled()
+        page.select_option('#jobs-status','checkpoint')
+        expect(page.locator('.job-item')).to_have_count(1)
+        note = page.locator('#job-note')
+        consent = page.locator('#job-resume-consent')
+        consent.check();note.fill(GUIDANCE)
+        expect(consent).not_to_be_checked()
+        expect(page.locator('#job-resume')).to_be_disabled()
+        page.click('#job-ack')
+        expect(page.locator('#job-ack')).to_be_hidden()
+        expect(note).to_have_value(GUIDANCE)
+        capture('checkpoint','r27')
+        when = page.locator('#job-resume-at')
+        consent.check();when.fill('2000-01-01T12:00')
+        expect(consent).not_to_be_checked()
+        consent.check();page.click('#job-resume')
+        expect(when).to_be_focused()
+        when.fill('');note.fill('я'*1025)
+        consent.check();page.click('#job-resume')
+        expect(note).to_be_focused()
+        expect(page.locator('#toast')).to_contain_text('2048 байт')
+        note.fill(GUIDANCE)
+        expect(page.locator('#toast')).to_be_hidden(timeout=8000)
+        page.set_viewport_size({'width':390,'height':844})
+        capture('checkpoint-mobile','r27')
+        consent.check();page.click('#job-resume')
+        expect(answer).to_have_text(COPY,timeout=20000)
+        page.get_by_text('История пауз',exact=False).click()
+        expect(page.locator('details[open]')).to_contain_text(GUIDANCE)
+        jobs.last.click()
+        expect(answer).to_have_text(FINAL,timeout=30000)
+        expect(page.get_by_text('План · готово 4 из 4',exact=True)).to_be_visible()
+        work = [d for p,m,d in Model.seen if p=='WORK' and d['goal']==PAUSE_GOAL]
+        assert sorted(d['role'] for d in work)==sorted(ROLES)
+        assert next(d for d in work if d['role']==ROLES[2])['guidance']==GUIDANCE
         assert not errors,errors
         browser.close()
 

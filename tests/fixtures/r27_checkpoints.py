@@ -5,6 +5,7 @@ import time
 
 
 seen = []
+opened = []
 held = threading.Event()
 release = threading.Event()
 
@@ -32,6 +33,7 @@ def reply(data):
         assert role=='Editor' and body['inputs']==[dict(role='Research',answer='Monday')]
         if phase=='WORK':
             if mode=='pause':
+                opened.append(time.time())
                 assert body['guidance']=='Mention opening'
                 return 'Opens Monday'
             if mode=='crash':
@@ -59,7 +61,7 @@ def exercise(ok, request, wait, ref, restart, base):
         for bad in [None,dict(before=4,replan=False),dict(before=True,replan=True),
                     dict(before=0,replan=1),dict(before=0,replan=True,permissions=True)]:
             assert request('jobs.launch',dict(args,checkpoint=bad),True)=='invalid_plan'
-        return ok('jobs.launch',**args,checkpoint=dict(before=before,replan=True))
+        return ok('jobs.launch',**args,checkpoint=dict(before=before,replan=mode!='limit'))
     def resume(row, note=''):
         return ref(row)|{'class':'public','background':True,'note':note,'at':0}
     def calls(mode, phase):
@@ -79,12 +81,14 @@ def exercise(ok, request, wait, ref, restart, base):
                     {'class':'private'},dict(grants=[]),dict(revision=0),ref(accepted)]:
         request('jobs.resume',args|invalid,True)
     assert wait(editor,'checkpoint')==paused
-    ok('jobs.resume',**dict(args,at=int(time.time())+5))
+    due = int(time.time())+5
+    ok('jobs.resume',**dict(args,at=due))
     assert request('jobs.resume',args,True)=='stale_review'
     restart()
     assert wait(final,'done')['answer']=='Complete'
     assert wait(first,'done')==accepted and calls('pause','WORK')==1
     assert wait(editor,'done')['checkpoint']['history'][0]['note']=='Mention opening'
+    assert opened[0]>=due
     _,editor,final = launch('automatic')
     wait(final,'done')
     assert wait(editor,'done')['approach']=='Use weekday' and calls('automatic','REPLAN')==1
@@ -102,6 +106,14 @@ def exercise(ok, request, wait, ref, restart, base):
             ok('jobs.stop_plan',**ref(paused))
             wait(final,'cancelled');wait(editor,'cancelled')
             request('jobs.resume',resume(paused,'Use Monday'),True)
+    _,editor,final = launch('limit')
+    for count in range(1,4):
+        paused = wait(editor,'checkpoint')
+        assert len(paused['checkpoint']['history'])==count
+        ok('jobs.resume',**resume(paused,'Still incomplete'))
+    assert wait(editor,'failed')['error']=='revision_failed'
+    wait(final,'blocked')
+    assert calls('limit','REPLAN')==0 and calls('limit','REVISE')==4
     assert ok('ctl.summary')['usage']['inference']['used']==start+23*len(seen)
     first,editor,final = launch('crash')
     try:

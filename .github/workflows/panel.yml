@@ -56,4 +56,5 @@ jobs:
             target/r24-*.png
             target/r25-*.png
             target/r26-*.png
+            target/r27-*.png
           retention-days: 1

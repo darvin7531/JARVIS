@@ -35,8 +35,10 @@ export async function renderJobs(view,ui,id){
   const error=el('div',{className:'failure',role:'alert',hidden:true});
   const create=button('Новое задание',()=>go('agent'));
   const profile=select('jobs-profile',{'':'Все исполнители'});
+  const waiting=['review','share','checkpoint'];
+  const activeStates=['queued','running',...waiting];
   const status=select('jobs-status',{'':'Все статусы',...Object.fromEntries(
-    ['queued','running','review','share','done','failed','blocked','cancelled'].map(key=>[key,labels[key]]))});
+    [...activeStates,'done','failed','blocked','cancelled'].map(key=>[key,labels[key]]))});
   const sidebar=el('fieldset',{className:'agent stack',ariaLabel:'Очередь'},create,
     div('jobs-filters',field('Исполнитель',profile),field('Статус',status)),list);
   view.append(error,div('jobs',sidebar,detail));
@@ -64,6 +66,7 @@ export async function renderJobs(view,ui,id){
       try{
         await api('jobs.'+op,args);
         if(op==='delete')id=undefined;
+        if(op==='resume')status.value='';
       }catch(e){if(view.isConnected)toast(agentError(e.message,explain))}
       if(view.isConnected)await refresh();
       sidebar.disabled=detail.disabled=false;
@@ -72,7 +75,7 @@ export async function renderJobs(view,ui,id){
     return control;
   }
   const progress=div('stack');
-  const active=job=>['queued','running','review','share'].includes(job.status);
+  const active=job=>activeStates.includes(job.status);
   function showPlan(job,items){
     const group=items.filter(j=>j.specialist?.plan&&j.specialist.chain===job.specialist.chain)
       .sort((a,b)=>a.specialist.position-b.specialist.position);
@@ -81,19 +84,60 @@ export async function renderJobs(view,ui,id){
     progress.replaceChildren(div('row spread',el('strong',{ariaLive:'polite'},`План · готово ${completed} из ${job.specialist.total}`),stop));
     for(const item of group){
       const s=item.specialist;
-      const waiting=item.status==='review'||item.status==='share';
+      const pending=waiting.includes(item.status);
       const link=button('',async()=>{
         if(item.id!==id){
           profile.value=status.value='';
           await selectJob(item.id);
         }
-        if(waiting&&shown?.id===item.id)detail.querySelector('#plan-decision')?.focus();
-      },waiting?'plan-job warn':'plan-job');
+        if(pending&&shown?.id===item.id)detail.querySelector('#plan-decision')?.focus();
+      },pending?'plan-job warn':'plan-job');
       if(item.id===job.id)link.ariaCurrent='true';
       const after=item.after.map(dep=>group.find(j=>j.id===dep)?.specialist.position).join(', ');
       link.append(el('span',{},`${s.position}. ${s.role}${after?' · после '+after:''}`),el('span',{},labels[item.status]));
       progress.append(link);
     }
+  }
+  const stages={work:'Подготовка ответа',check:'Проверка',revise:'Доработка',recheck:'Повторная проверка',
+    replan:'Поиск другого подхода',join:'Итоговый ответ'};
+  function reason(code){
+    if(code==='planned')return 'Запланированная пауза';
+    if(code==='revision_failed')return 'Координатор отклонил доработанный ответ';
+    if(code==='agent_interrupted')return 'Запрос к модели прерван';
+    if(code==='invalid_plan')return 'Ответ модели не соответствует формату плана';
+    return agentError(code,explain);
+  }
+  function resumePanel(job,request,pause){
+    const note=el('textarea',{id:'job-note',rows:3,autocomplete:'off',required:pause.reason==='revision_failed'});
+    const when=el('input',{id:'job-resume-at',type:'datetime-local',autocomplete:'off'});
+    const consent=el('input',{id:'job-resume-consent',type:'checkbox',autocomplete:'off'});
+    const resume=action('resume','Продолжить шаг',()=>{
+      if(!consent.checked||!note.reportValidity()||!when.reportValidity())return;
+      if((note.required||note.value)&&!note.value.trim()){note.focus();return toast('Уточните, что изменить в ответе.')}
+      const size=new TextEncoder().encode(note.value).length;
+      if(size>2048){note.focus();return toast(`Сократите указание: ${size} из 2048 байт UTF-8.`)}
+      const at=when.value?new Date(when.value).getTime()/1000:0,now=Date.now()/1000;
+      if(when.value&&!(at>now&&at<=now+90*86400)){
+        when.focus();return toast('Выберите будущее время в пределах 90 дней или оставьте поле пустым.');
+      }
+      consent.checked=false;resume.disabled=true;
+      return {...request(),class:'public',background:true,note:note.value,at};
+    },'primary');
+    resume.disabled=true;
+    consent.onchange=()=>resume.disabled=!consent.checked;
+    note.oninput=when.oninput=()=>{consent.checked=false;resume.disabled=true};
+    const target=({model,base_url})=>`${model} на ${base_url}`;
+    const coordinator=`координатор (${target(job.brief.coordinator.destination)})`;
+    const recipients=job.stage==='join'?`Указание получит только ${coordinator}.`:
+      `Указание получат специалист «${job.specialist.role}» (${target(job.destination)}) и ${coordinator}.`;
+    return el('div',{className:'panel stack',id:'plan-decision',tabIndex:-1},
+      el('h2',{className:'warn'},reason(pause.reason)),muted(`${stages[pause.stage]} · ${jobTime(pause.at)}`),
+      muted('Шаг занимает место в очереди. Готовые шаги и выполненные вызовы не повторятся. Разрешения на инструменты не изменятся.'),
+      field(`Публичное указание · ${note.required?'обязательно':'необязательно'}, до 2048 байт UTF-8`,note),
+      field('Когда продолжить · местное время, до 90 дней. Без даты — сразу.',when),
+      muted(recipients),
+      el('label',{className:'check'},consent,'Подтверждаю, что данные публичны. Разрешаю передать указание и продолжить работу в фоне.'),
+      row(resume));
   }
   function show(job,items){
     const request=()=>({id:job.id,revision:job.revision});
@@ -106,11 +150,25 @@ export async function renderJobs(view,ui,id){
     if(job.specialist){
       header.prepend(el('strong',{className:'accent'},assigned(job)));
       if(plan){
-        const stages={work:'Подготовка ответа',check:'Проверка',revise:'Доработка',recheck:'Повторная проверка'};
         if(['running','queued'].includes(job.status)&&job.stage!=='join')header.append(el('strong',{},stages[job.stage]));
         if(job.brief.task)header.append(div('agent-text',job.brief.task));
         if(job.feedback)header.append(div('agent-text',el('strong',{},'Замечания координатора: '),job.feedback));
+        if(job.approach)header.append(div('agent-text',el('strong',{},'Новый подход координатора: '),job.approach));
+        if(job.guidance)header.append(div('agent-text',el('strong',{},'Ваше указание: '),job.guidance));
         header.append(progress);
+        if(job.specialist.checkpoints){
+          const {before,replan,history}=job.checkpoint;
+          const paused=job.status==='checkpoint';
+          if(paused)rest.unshift(resumePanel(job,request,history.at(-1)));
+          const past=paused?history.slice(0,-1):history;
+          if(past.length)settings.append(el('details',{},el('summary',{},`История пауз · ${past.length}`),
+            ...past.map(item=>stack(el('strong',{},reason(item.reason)),
+              muted(`${stages[item.stage]} · ${jobTime(item.at)}`),
+              item.note?div('agent-text',item.note):null,
+              item.resumeAt!=null?muted('Продолжение: '+jobTime(item.resumeAt)):null))));
+          if(before&&!history.length&&job.status==='queued')settings.append(muted('Перед началом шага запланирована пауза.'));
+          if(replan&&job.stage!=='join')settings.append(muted('После двух отказов координатор может один раз предложить другой подход.'));
+        }
       }
       const brief=el('details',{},el('summary',{},'Инструкции и входные данные'),div('agent-text',job.brief.instructions));
       if(job.brief.source)brief.append(muted('Переданный фрагмент'),div('agent-text',job.brief.source.text));

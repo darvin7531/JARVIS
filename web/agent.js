@@ -13,7 +13,7 @@ const messages={
   too_large:'Сократите текст или число инструментов.'};
 export const agentError=(code,explain)=>messages[code]||explain(Error(code));
 export const labels={queued:'В очереди',blocked:'Заблокировано',running:'В работе',review:'Подтвердите вызов',share:'Проверьте результат',done:'Готово',
-  failed:'Ошибка',cancelled:'Остановлено',sent:'Передано модели',rejected:'Отклонено'};
+  checkpoint:'На паузе',failed:'Ошибка',cancelled:'Остановлено',sent:'Передано модели',rejected:'Отклонено'};
 
 function agentFields(el){
   const check=(box,label)=>el('label',{className:'check'},box,label);

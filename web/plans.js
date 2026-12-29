@@ -192,19 +192,43 @@ export async function renderPlans(view,ui,link){
     }
     const tools=access.some(a=>a.selected.length);
     const auto=access.some(a=>a.grants.length)?checkbox('plan-auto-approve'):null;
+    const checkpoints=checkbox('plan-checkpoints'),replan=checkbox('plan-replan');
+    const before=select('plan-before',{0:'Без плановой паузы'});
+    for(const [i,role] of [...nodes.map(n=>n.role),'Координатор'].entries()){
+      if(i)before.append(el('option',{value:i+1},`${i+1}. ${role}`));
+    }
+    const options=stack(
+      muted('При сбое текстового запроса или отклонении доработки можно продолжить шаг вручную до трёх раз. Прерванную работу с инструментами возобновить нельзя.'),
+      field('Сделать паузу перед шагом',before),
+      muted('Выбранный шаг остановится, когда будут готовы нужные ему ответы. Независимые шаги продолжатся.'),
+      check(replan,'Разрешаю координатору предложить другой подход после двух отказов.'),
+      muted('Для каждого специалиста это один дополнительный запрос к координатору, одна доработка и проверка. Без смены получателей и вызовов инструментов.'));
+    options.hidden=true;
     const approve=checkbox('plan-approve');
     const ready=()=>approve.checked&&(!auto||auto.checked);
     const launch=button('Запустить план',async()=>{
       if(!ready()||root.disabled)return;
-      if(auto)auto.checked=false;
-      root.disabled=true;approve.checked=false;launch.disabled=true;
+      const data={ticket,background:true,class:'public',auto:!!auto};
+      if(checkpoints.checked)data.checkpoint={before:Number(before.value),replan:replan.checked};
+      root.disabled=true;resetApproval();
       try{
-        const jobs=await api('jobs.launch',{ticket,background:true,class:'public',auto:!!auto});
+        const jobs=await api('jobs.launch',data);
         if(view.isConnected)go('jobs',jobs.at(-1).id);
       }catch(e){
         if(view.isConnected){reset();preview.prepend(div('failure',explain(e)))}
       }finally{root.disabled=false}
     },'primary');
+    function resetApproval(){
+      approve.checked=false;
+      if(auto)auto.checked=false;
+      launch.disabled=true;
+    }
+    checkpoints.onchange=()=>{
+      options.hidden=!checkpoints.checked;
+      if(options.hidden){before.value='0';replan.checked=false}
+      resetApproval();
+    };
+    before.onchange=replan.onchange=resetApproval;
     launch.id='plan-launch';launch.disabled=true;
     approve.onchange=()=>launch.disabled=!ready();
     if(auto)auto.onchange=approve.onchange;
@@ -213,7 +237,8 @@ export async function renderPlans(view,ui,link){
       div('agent-text','Координатор проверяет каждый ответ. Он может один раз вернуть его специалисту с замечаниями и проверить повторно. Из всех принятых ответов он составит итог.')),
       div('notice','Специалист получит цель, своё задание, инструкции и ответы только с указанных предыдущих шагов.'+
         (tools?' При проверке и доработке модели используют одобренные данные без новых вызовов.':'')),
-      muted('План можно запустить один раз в этом сеансе в течение 10 минут. После изменения параметров составьте его заново.'),
+      check(checkpoints,'Включить контрольные точки · паузы и продолжение плана'),options,
+      muted('План можно запустить один раз в этом сеансе в течение 10 минут. Если измените цель, роли или настройки моделей, составьте план заново.'),
       check(approve,'Данные публичны. Разрешаю передавать цель, задания, инструкции, ответы и замечания указанным локальным моделям, сохранять данные на сервере и продолжать работу после выхода.'+
         (tools?' Разрешаю передать схемы и аргументы каждого инструмента только назначенному специалисту.':'')));
     if(tools)preview.append(muted('Если вызов не разрешён заранее, подтвердите его в очереди и выберите публичный фрагмент для специалиста и координатора.'));
