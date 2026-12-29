@@ -21,15 +21,62 @@ export function monitorJobs(nav,{api,el},settings){
   queueMicrotask(poll);
 }
 
-export function jobPermissions({el,muted},{selected,grants}){
+export function jobPermissions({el,muted},{selected,grants,brief}){
   const lines=[];
+  if(brief?.auto_reads)lines.push(muted(`Автоматически: до ${brief.auto_reads} выз. на весь план. Дальше JARVIS спросит разрешение.`));
   for(const [index,item] of selected.entries()){
     const name=item.builtin?`Память · ${item.host}`:`Проект · ${item.tool}`;
     const args=grants.filter(g=>g.index===index).map(g=>g.arguments);
+    if(brief?.auto_reads){lines.push(muted(name));continue}
     lines.push(muted(name+(args.length?' · без подтверждения только для:':' · с подтверждением')));
     if(args.length)lines.push(el('pre',{className:'review',tabIndex:0},JSON.stringify(args,null,2)));
   }
   return lines;
+}
+
+const stages={work:'Подготовка ответа',check:'Проверка',revise:'Доработка',recheck:'Повторная проверка',
+  replan:'Поиск другого подхода',join:'Итоговый ответ'};
+function reason(code,explain){
+  if(code==='planned')return 'Запланированная пауза';
+  if(code==='revision_failed')return 'Координатор отклонил доработанный ответ';
+  if(code==='agent_interrupted')return 'Запрос к модели прерван';
+  if(code==='invalid_plan')return 'Ответ модели не соответствует формату плана';
+  return agentError(code,explain);
+}
+export function resumePanel({el,muted,field,row,toast,explain},job,action,request,inline=false){
+  const pause=job.checkpoint.history.at(-1);
+  const note=el('textarea',{id:'job-note',rows:3,autocomplete:'off',required:pause.reason==='revision_failed'});
+  const when=el('input',{id:'job-resume-at',type:'datetime-local',autocomplete:'off'});
+  const consent=el('input',{id:'job-resume-consent',type:'checkbox',autocomplete:'off'});
+  const resume=action('resume','Продолжить шаг',()=>{
+    if(!consent.checked||!note.reportValidity()||!when.reportValidity())return;
+    if((note.required||note.value)&&!note.value.trim()){note.focus();return toast('Уточните, что изменить в ответе.')}
+    const size=new TextEncoder().encode(note.value).length;
+    if(size>2048){note.focus();return toast(`Сократите указание: ${size} из 2048 байт UTF-8.`)}
+    const at=when.value?new Date(when.value).getTime()/1000:0,now=Date.now()/1000;
+    if(when.value&&!(at>now&&at<=now+90*86400)){
+      when.focus();return toast('Выберите будущее время в пределах 90 дней или оставьте поле пустым.');
+    }
+    consent.checked=false;resume.disabled=true;
+    return {...request(),class:'public',background:true,note:note.value,at};
+  },'primary');
+  resume.disabled=true;
+  consent.onchange=()=>resume.disabled=!consent.checked;
+  note.oninput=when.oninput=()=>{consent.checked=false;resume.disabled=true};
+  const target=({model,base_url})=>`${model} на ${base_url}`;
+  const coordinator=`координатор (${target(job.brief.coordinator.destination)})`;
+  const recipients=job.stage==='join'?`Указание получит только ${coordinator}.`:
+    `Указание получат специалист «${job.specialist.role}» (${target(job.destination)}) и ${coordinator}.`;
+  return el('div',{className:'panel stack',id:'plan-decision',tabIndex:-1},
+    el('h2',{className:'warn'},inline&&note.required?'Нужно ваше уточнение':reason(pause.reason,explain)),
+    inline&&job.feedback?el('p',{},job.feedback):muted(`${stages[pause.stage]} · ${jobTime(pause.at)}`),
+    inline?null:muted('Шаг занимает место в очереди. Готовые шаги и выполненные вызовы не повторятся. Разрешения на инструменты не изменятся.'),
+    field(inline?'Что учесть при продолжении?':`Публичное указание · ${note.required?'обязательно':'необязательно'}, до 2048 байт UTF-8`,note),
+    inline?el('details',{},el('summary',{},'Получатели и время запуска'),muted(recipients),
+      field('Когда продолжить · без даты — сразу',when)):
+      el('div',{},field('Когда продолжить · местное время, до 90 дней. Без даты — сразу.',when),muted(recipients)),
+    el('label',{className:'check'},consent,'Подтверждаю, что данные публичны. Разрешаю передать указание и продолжить работу в фоне.'),
+    row(resume));
 }
 
 export async function renderJobs(view,ui,id){
@@ -102,47 +149,6 @@ export async function renderJobs(view,ui,id){
       progress.append(link);
     }
   }
-  const stages={work:'Подготовка ответа',check:'Проверка',revise:'Доработка',recheck:'Повторная проверка',
-    replan:'Поиск другого подхода',join:'Итоговый ответ'};
-  function reason(code){
-    if(code==='planned')return 'Запланированная пауза';
-    if(code==='revision_failed')return 'Координатор отклонил доработанный ответ';
-    if(code==='agent_interrupted')return 'Запрос к модели прерван';
-    if(code==='invalid_plan')return 'Ответ модели не соответствует формату плана';
-    return agentError(code,explain);
-  }
-  function resumePanel(job,request,pause){
-    const note=el('textarea',{id:'job-note',rows:3,autocomplete:'off',required:pause.reason==='revision_failed'});
-    const when=el('input',{id:'job-resume-at',type:'datetime-local',autocomplete:'off'});
-    const consent=el('input',{id:'job-resume-consent',type:'checkbox',autocomplete:'off'});
-    const resume=action('resume','Продолжить шаг',()=>{
-      if(!consent.checked||!note.reportValidity()||!when.reportValidity())return;
-      if((note.required||note.value)&&!note.value.trim()){note.focus();return toast('Уточните, что изменить в ответе.')}
-      const size=new TextEncoder().encode(note.value).length;
-      if(size>2048){note.focus();return toast(`Сократите указание: ${size} из 2048 байт UTF-8.`)}
-      const at=when.value?new Date(when.value).getTime()/1000:0,now=Date.now()/1000;
-      if(when.value&&!(at>now&&at<=now+90*86400)){
-        when.focus();return toast('Выберите будущее время в пределах 90 дней или оставьте поле пустым.');
-      }
-      consent.checked=false;resume.disabled=true;
-      return {...request(),class:'public',background:true,note:note.value,at};
-    },'primary');
-    resume.disabled=true;
-    consent.onchange=()=>resume.disabled=!consent.checked;
-    note.oninput=when.oninput=()=>{consent.checked=false;resume.disabled=true};
-    const target=({model,base_url})=>`${model} на ${base_url}`;
-    const coordinator=`координатор (${target(job.brief.coordinator.destination)})`;
-    const recipients=job.stage==='join'?`Указание получит только ${coordinator}.`:
-      `Указание получат специалист «${job.specialist.role}» (${target(job.destination)}) и ${coordinator}.`;
-    return el('div',{className:'panel stack',id:'plan-decision',tabIndex:-1},
-      el('h2',{className:'warn'},reason(pause.reason)),muted(`${stages[pause.stage]} · ${jobTime(pause.at)}`),
-      muted('Шаг занимает место в очереди. Готовые шаги и выполненные вызовы не повторятся. Разрешения на инструменты не изменятся.'),
-      field(`Публичное указание · ${note.required?'обязательно':'необязательно'}, до 2048 байт UTF-8`,note),
-      field('Когда продолжить · местное время, до 90 дней. Без даты — сразу.',when),
-      muted(recipients),
-      el('label',{className:'check'},consent,'Подтверждаю, что данные публичны. Разрешаю передать указание и продолжить работу в фоне.'),
-      row(resume));
-  }
   function show(job,items){
     const request=()=>({id:job.id,revision:job.revision});
     ack=action('ack','Отметить прочитанным',request);
@@ -164,10 +170,10 @@ export async function renderJobs(view,ui,id){
         if(job.specialist.checkpoints){
           const {before,replan,history}=job.checkpoint;
           const paused=job.status==='checkpoint';
-          if(paused)rest.unshift(resumePanel(job,request,history.at(-1)));
+          if(paused)rest.unshift(resumePanel(ui,job,action,request));
           const past=paused?history.slice(0,-1):history;
           if(past.length)settings.append(el('details',{},el('summary',{},`История пауз · ${past.length}`),
-            ...past.map(item=>stack(el('strong',{},reason(item.reason)),
+            ...past.map(item=>stack(el('strong',{},reason(item.reason,explain)),
               muted(`${stages[item.stage]} · ${jobTime(item.at)}`),
               item.note?div('agent-text',item.note):null,
               item.resumeAt!=null?muted('Продолжение: '+jobTime(item.resumeAt)):null))));

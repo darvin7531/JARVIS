@@ -11,7 +11,7 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
     stack(h('Отправить в облако?'),muted(`${model} · ${config.base_url}`),
       el('pre',{className:'review'},text),
       muted('Отправляйте только публичный текст. История чата не передаётся.'),
-      automatic?muted('JARVIS может сам найти публичные заметки и посмотреть список задач. Перед передачей результата он спросит вас.'):null,
+      automatic?muted('Поиск по публичным заметкам и списку задач — по вашим настройкам. Перед передачей результата JARVIS спросит вас.'):null,
       choices,preview,row(cancel,submit)));
   let version=0;
   async function review(){

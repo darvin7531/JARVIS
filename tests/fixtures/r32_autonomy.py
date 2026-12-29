@@ -2,6 +2,7 @@
 import json
 import threading
 
+from playwright.sync_api import expect
 from r29_chat import call, MEMORY, GOAL
 
 TEAM = 'Поручи аналитикам проверить дату по публичным заметкам Atlas'
@@ -119,3 +120,29 @@ def exercise(ok,post,wait,base,restart):
     assert ok('ctl.summary')['usage']['tool']['used']==used+2
     configure('standard')
     print('R32: persistence, team and replan, limit, stale decision and in-flight revocation OK')
+
+
+def in_chat(page,ok):
+    seen=[]
+    def record(req):
+        if req.url.endswith('/api') and req.method=='POST':
+            seen.append(req.post_data_json['op'])
+    page.on('request',record)
+    before=ok('ctl.summary')['usage']['tool']['used']
+    page.fill('#draft',PAUSE)
+    page.click('#send')
+    page.wait_for_selector('.assistant-monitor #job-note',timeout=30000)
+    assert not page.locator('.assistant-proposal').count()
+    assert {'jobs.start','jobs.approve','jobs.share','jobs.resume'}.isdisjoint(seen)
+    page.reload()
+    page.wait_for_selector('.assistant-monitor #job-note')
+    expect(page.locator('.assistant-monitor')).to_contain_text('Уточните источник')
+    page.fill('#job-note','Сверь с заметкой и укажи проверенную дату.')
+    page.check('#job-resume-consent')
+    page.screenshot(path='target/r32-question.png')
+    page.get_by_role('button',name='Продолжить шаг',exact=True).click()
+    expect(page.locator('.thread .reply .bubble').last).to_contain_text('Проверено аналитиком',timeout=30000)
+    assert seen.count('jobs.resume')==1 and {'jobs.start','jobs.approve','jobs.share'}.isdisjoint(seen)
+    assert ok('ctl.summary')['usage']['tool']['used']==before+1
+    page.screenshot(path='target/r32-done.png')
+    print('R32: failed revision asks in the original chat after reload, answer saved without repeat read')

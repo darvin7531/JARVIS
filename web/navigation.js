@@ -1,4 +1,5 @@
 import {monitorJobs} from './jobs.js';
+import {renderAutonomy} from './autonomy.js';
 
 export function navigation({el,div,button,icon,api,go,pages,explain}){
   const groups=[
@@ -21,13 +22,31 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
   close.id='settings-close';close.ariaLabel='Закрыть настройки';close.append(icon('M6 6l12 12M6 18L18 6'));
   const logout=button('Выйти',async()=>{await api('logout');location.reload()},'ghost');
   logout.prepend(icon('M10 4H4v16h6 M9 12h12 M17 8l4 4-4 4'));
+  const title=el('h2',{},'Настройки');
+  const home=div('',nav,tools);
+  const back=button('',showHome,'ghost');
+  back.ariaLabel='Назад к настройкам';back.append(icon('M20 12H4 M11 5l-7 7 7 7'));back.hidden=true;
+  const autonomy=button('Автономность',()=>{
+    home.hidden=autonomy.hidden=true;back.hidden=false;
+    title.textContent='Автономность';
+    const view=div('autonomy');dialog.append(view);
+    dialog.scrollTop=0;back.focus();
+    renderAutonomy(view,{el,div,button,api,explain});
+  });
+  autonomy.id='autonomy';
   const dialog=el('dialog',{id:'preferences',ariaLabel:'Настройки'},
-    div('row spread',el('h2',{},'Настройки'),close),nav,tools);
+    div('row settings-heading',back,title,autonomy,close),home);
+  function showHome(){
+    dialog.querySelector('.autonomy')?.remove();
+    home.hidden=autonomy.hidden=false;back.hidden=true;
+    title.textContent='Настройки';
+    if(dialog.open){dialog.scrollTop=0;autonomy.focus()}
+  }
   dialog.onclick=e=>{if(e.target===dialog){
     const r=dialog.getBoundingClientRect();
     if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)dialog.close();
   }};
-  const settings=button('Настройки',()=>{drawer(false);dialog.showModal();dialog.scrollTop=0});
+  const settings=button('Настройки',()=>{drawer(false);showHome();dialog.showModal();dialog.scrollTop=0});
   settings.id='settings';settings.ariaHasPopup='dialog';
   settings.prepend(icon('M10 2h4l.6 2.4 2 .9 2.2-1.1 2.8 3-1.2 2 .8 2 2.2.6v3l-2.6.7-.9 1.8 1.1 2-2.6 2.5-2.2-1.2-2 .8-.5 2h-4l-.6-2.4-2-.9-2.1 1-2.7-2.8 1.2-2-.8-2L1 14v-4l2.4-.6.9-2-1.1-2.1L6 2.8l2.1 1.3 1.5-.6z M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0'));
   const create=button('Новый чат',()=>go('chat',{id:null}),'primary');
@@ -45,7 +64,7 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
   };
   const find=button('Найти чат',openSearch,'ghost');
   find.id='find-chat';find.prepend(icon('M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6'));
-  dialog.append(div('row spread settings-footer',find,logout));
+  home.append(div('row spread settings-footer',find,logout));
   document.addEventListener('keydown',e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&!document.querySelector('dialog[open]:not(#preferences)')){
       e.preventDefault();openSearch();

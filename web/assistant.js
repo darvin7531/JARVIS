@@ -1,3 +1,4 @@
+import {resumePanel} from './jobs.js';
 import {agentError,agentPanels,labels} from './agent.js';
 
 function pageURL(value){
@@ -144,7 +145,7 @@ export function monitor(ui,area,ids,onFinish){
         const slot=slots[index];
         const {id,status,revision}=job;
         if(slot.dataset.revision===String(revision))continue;
-        const gate=status==='review'||status==='share';
+        const gate=status==='review'||status==='share'||status==='checkpoint';
         const name=job.research?'Исследование':job.specialist?.role||'Агент';
         const link=button('',()=>go('jobs',id),gate?'plan-job warn':'plan-job');
         link.append(el('span',{},name),el('span',{role:'status'},labels[status]));
@@ -152,8 +153,11 @@ export function monitor(ui,area,ids,onFinish){
           const detail=await api('jobs.open',{id});
           if(stale())return;
           if(detail.revision!==revision)continue;
-          const [,decision]=agentPanels(ui,detail,action,()=>({id,revision}),null);
+          const request=()=>({id,revision});
+          const decision=status==='checkpoint'?resumePanel(ui,detail,action,request,true):
+            agentPanels(ui,detail,action,request,null)[1];
           slot.replaceChildren(link,decision);
+          slot.scrollIntoView({block:'nearest'});
         }else{
           slot.replaceChildren(link);
           if(job.error)slot.append(div('failure',agentError(job.error,explain)));

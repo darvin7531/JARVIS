@@ -191,6 +191,12 @@ def exercise(state, peer, start):
         print('R29: Chromium owner turn, mixed research, memory, specialist, checked answer and reopen OK')
         page.goto('about:blank')
         r32_autonomy.exercise(ok,post,wait,base,restart)
+        from r32_browser import configure
+        page.goto(ORIGIN)
+        page.wait_for_selector('#session-new:enabled')
+        page.click('#session-new')
+        configure(page,ok)
+        r32_autonomy.in_chat(page,ok)
         assert not errors,errors
         browser.close()
 

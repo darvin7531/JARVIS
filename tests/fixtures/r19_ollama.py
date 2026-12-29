@@ -38,7 +38,7 @@ async def exercise(state):
     url = 'http://127.0.0.1:11434/v1'
     await core('save_provider', dict(kind='local', base_url=url, max_output=256, limit=100000,
         models=dict.fromkeys(('t1','t2','t3'), name), allow_public=True))
-    await core('ctl.budget', dict(kind='tool', expected=0, limit=4, offline=True))
+    await core('ctl.budget', dict(kind='tool', expected=0, limit=5, offline=True))
     await core('ctl.register', dict(host='lab'))
     await core('ctl.note.add', dict(host='lab', text='Atlas launch code is 74623.', public=True))
     agent = Agent(Extensions(state, 'http://127.0.0.1:8787'))
@@ -257,6 +257,28 @@ async def exercise(state):
         assert usage['tool']['used']==final_usage['tool']['used']+1
         assert usage['inference']['used']==final_usage['inference']['used']+turn['tokens']
         print('R29: local model selected memory from chat and delivered the saved answer automatically:',turn['reply'])
+        # Exercise the worker without an exact grant. The model must construct its own query.
+        config = await core('provider',{})
+        queue.autonomy.save(dict(mode='independent',revision=0,specialists=False,replan=True,reads=[],
+                                  current=queue.autonomy.describe(config)['current'],limit=1),config,queue)
+        plan = dict(name='delegate',arguments=dict(plan='Find the city in the public note about Beacon.',tools=['memory']))
+        launched = await propose(queue,saved,agent.extensions,core,'chat',context,plan,0,autonomous=True)
+        work, join = launched['started']['ids']
+        for key in (work, join):
+            while queue.get(key)['status'] in ('queued','running'):
+                await asyncio.sleep(.1)
+            row=await queue.handle('jobs.open',dict(id=key),core)
+            assert row['status']=='done',(row['status'],row['error'])
+            if key==work:
+                event,=row['events']
+                assert not row['grants'] and event['auto'] and 'Lisbon' in event['shared']
+        chat=saved.handle('session.open',dict(id=launched['started']['session']['id']))
+        turn,=chat['turns']
+        assert 'lisbon' in turn['reply'].lower() and 'jobs' not in turn
+        paid=(await core('ctl.summary',{}))['usage']
+        assert paid['tool']['used']==usage['tool']['used']+1
+        assert paid['inference']['used']==usage['inference']['used']+turn['tokens']
+        print('R32: local worker chose a public query under a one-call limit; saved result:',turn['reply'])
     finally:
         await queue.close(None)
         await saved.close(None)
@@ -264,5 +286,5 @@ async def exercise(state):
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 with tempfile.TemporaryDirectory() as directory:
-    # Bound the whole R19–R29 sequence on shared CPU runners, not individual model turns.
+    # Bound the whole R19–R32 sequence on shared CPU runners, not individual model turns.
     asyncio.run(asyncio.wait_for(exercise(Path(directory)), 600))

@@ -352,6 +352,7 @@ def run():
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
+                 'autonomy.js', 'autonomy.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
                  'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css', 'cloud_chat.js']:
         app.router.add_get('/' + name, static(name))

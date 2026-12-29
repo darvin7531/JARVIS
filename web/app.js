@@ -350,7 +350,7 @@ async function chat(view,requested){
       if(answer.unsaved)turn.failed='Ответ получен, но не сохранён. Проверьте место на диске.';
       if(automatic&&answer.started){
         saved.commit(answer.started.session);
-        turn.reply='Проверяю заметки…';turn.tokens=null;draw();
+        turn.reply='Работаю над поручением…';turn.tokens=null;draw();
         follow(answer.started.ids);
       }else if(automatic&&answer.proposal){
         turn.reply='Предлагаю такой план:';turn.tokens=null;

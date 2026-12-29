@@ -3,7 +3,6 @@ import json
 
 from extensions import require
 from project_tools import READS
-from sessions import deliver
 
 
 DEFAULT = dict(revision=0,mode='standard',specialists=False,replan=False,limit=3,
@@ -76,14 +75,10 @@ class Autonomy:
                 SELECT job FROM assignments JOIN agent_jobs ON job=id
                 WHERE json_extract(metadata,'$.autonomy') IS NOT NULL
                 AND status IN ('queued','running','review','share','checkpoint')""")]
-            for key in ids:
-                self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
-                    updated=unixepoch(),unread=1 WHERE id=? AND status!='running'""",(key,))
-                self.db.execute("UPDATE agent_jobs SET phase='stopping' WHERE id=? AND status='running'",(key,))
-                deliver(self.db,key)
+            jobs.cancel_pending(ids)
         self.saved = new
         if jobs.current in ids and jobs.runner and jobs.runner.state:
-            # Do not interrupt an admitted read; settle it without a further model call.
+            # Settle an admitted read, then stop before a subsequent model call.
             jobs.runner.state['stopping'] = True
         jobs.wake.set()
         return self.describe(config)

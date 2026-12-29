@@ -272,6 +272,7 @@ class Jobs:
 
     async def run_wave(self, rows):
         calls, pending = [], []
+        config = None
         for row in rows:
             if self.get(row['id'])['phase']=='stopping':
                 self.finish(row,'cancelled')
@@ -279,7 +280,9 @@ class Jobs:
             try:
                 details = self.specialists.details(row,self.get)
                 if 'autonomy' in details['specialist']:
-                    self.autonomy.check(details['specialist'],await self.core('provider',{}))
+                    if config is None:
+                        config = await self.core('provider',{})
+                    self.autonomy.check(details['specialist'],config)
                     if self.get(row['id'])['phase']=='stopping':
                         self.finish(row,'cancelled')
                         continue
@@ -310,16 +313,18 @@ class Jobs:
             else:
                 self.finish(row,status,progress=progress)
 
+    def cancel_pending(self, ids):
+        for key in ids:
+            if key in self.wave or key==self.current:
+                self.db.execute("UPDATE agent_jobs SET phase='stopping' WHERE id=? AND status='running'",(key,))
+            else:
+                self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
+                    unread=1,updated=? WHERE id=? AND status IN ('queued','review','share','checkpoint')""",(int(time.time()),key))
+            deliver(self.db,key)
+
     async def stop_plan(self, ids):
         with self.db:
-            for key in ids:
-                if key in self.wave:
-                    self.db.execute("UPDATE agent_jobs SET phase='stopping' WHERE id=? AND status='running'",(key,))
-                elif key!=self.current:
-                    self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
-                        unread=1,updated=? WHERE id=? AND status IN ('queued','review','share','checkpoint')""",(int(time.time()),key))
-            if ids:
-                deliver(self.db,ids[-1])
+            self.cancel_pending(ids)
         if self.current in ids and self.runner:
             await self.stop_runner(self.get(self.current))
         self.wake.set()
