@@ -96,4 +96,5 @@ def exercise(ok,post,wait,base,urls,seen,restart):
     wait(dict(id=opened['ids'][-1]),'blocked')
     chat=ok('session.open',id=opened['session']['id'])
     assert 'jobs' not in chat['turns'][0] and 'Atlas:' not in str(chat)
+    ok('session.delete',id=chat['id'],revision=chat['revision'])
     print('R29: local chat, forged grants, stale role/skill, one-use approval and rejection OK')

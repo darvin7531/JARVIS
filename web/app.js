@@ -1,3 +1,4 @@
+import {proposal,monitor} from './assistant.js';
 import {renderResearch} from './research.js';
 import {renderExperience} from './experience.js';
 import {renderPlans} from './plans.js';
@@ -164,7 +165,7 @@ async function go(key,link){
   window.scrollTo(0,0);
   try{
     const render={research:renderResearch,agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
-    if(key==='models'||render){
+    if(key==='models'||key==='chat'||render){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -264,6 +265,10 @@ async function chat(view,requested){
   function display(turn){
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(div('pill',turn.model));
     thread.append(mine,div('reply',meta,reply));
+    if(turn.jobs){
+      reply.textContent='Работаю над поручением…';
+      return;
+    }
     function draw(){
       reply.textContent=turn.reply||'…';
       if(turn.failed)meta.append(div('failure',turn.failed));
@@ -271,16 +276,33 @@ async function chat(view,requested){
     }
     draw();return draw;
   }
-  const empty=div('empty',orbit(),h('Чем помочь?'),muted('Включите инструменты или напишите «Подключи MCP» и вставьте ссылку.'));
+  const empty=div('empty',orbit(),h('Чем помочь?'),muted(config.kind==='local'?'Опишите задачу. Если нужны инструменты, я предложу план.':'Отправьте публичное сообщение или выберите инструменты.'));
   if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
   const send=button('Отправить',submit,'primary');send.id='send';send.append(icon('M4 12h16 M14 6l6 6-6 6'));
   const check=el('input',{type:'checkbox'}),cloud=config.kind!=='local';
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
   const note=cloud?el('label',{className:'check'},check,`Текст и выбранные схемы публичны. Передать на ${new URL(config.base_url).hostname}`):null;
+  const auto=el('input',{type:'checkbox',id:'chat-assistant',checked:true,autocomplete:'off'});
+  const mode=cloud?null:el('label',{className:'check'},auto,'JARVIS · предложить план и подобрать инструменты в сохранённом чате');
+  let working=false,offer;
+  function follow(ids){
+    working=send.disabled=true;
+    const area=stack();thread.append(area);
+    monitor(ui,area,ids,async()=>{
+      if(!area.isConnected)return;
+      const chat=await api('session.open',{id:saved.key().id});
+      if(!area.isConnected)return;
+      saved.commit(chat);
+      thread.replaceChildren();
+      for(const turn of chat.turns)display(turn);
+      working=send.disabled=false;
+      thread.lastElementChild?.scrollIntoView({block:'nearest'});
+    });
+  }
   draft.oninput=()=>check.checked=false;
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
-    if(pending||!draft.value.trim())return;
+    if(pending||working||!draft.value.trim())return;
     const command=draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
     if(command){
       const page=/research|исследование/i.test(command[1])?'research':/agent|агент/i.test(command[1])?'agent':'team';
@@ -290,18 +312,34 @@ async function chat(view,requested){
     if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
-    const selection=saved.request();
+    const selection=saved.request(),manual=tools.consume();
+    const automatic=!cloud&&auto.checked&&selection&&!manual.selected;
+    offer?.remove();
     empty.remove();draft.value='';check.checked=false;
     pending=send.disabled=tier.disabled=mic.disabled=true;saved.busy(true);
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
-      const answer=await api('chat',{...tools.consume(),...(selection?{session:selection}:{}),tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
+      const answer=await api('chat',{...manual,...(automatic?{assistant:true}:{}),...(selection?{session:selection}:{}),tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
       });turn.tokens=answer.tokens;
       if(answer.session)saved.commit(answer.session);
       if(answer.unsaved)turn.failed='Ответ получен, но не сохранён. Проверьте место на диске.';
-      if(answer.proposal){
+      if(automatic&&answer.proposal){
+        turn.reply='Предлагаю такой план:';turn.tokens=null;
+        const area=offer=stack();thread.append(area);
+        proposal(ui,area,answer.proposal,async urls=>{
+          if(pending||!area.isConnected||saved.request()?.id!==selection.id)throw Error('stale_review');
+          pending=send.disabled=true;saved.busy(true);
+          try{
+            const started=await api('jobs.start',{ticket:answer.proposal.ticket,class:'public',background:true,urls});
+            saved.commit(started.session);area.remove();
+            turn.reply='Работаю над поручением…';turn.tokens=null;draw();
+            follow(started.ids);
+          }finally{pending=false;send.disabled=working;saved.busy(false)}
+        });
+        area.scrollIntoView({block:'nearest'});
+      }else if(answer.proposal){
         if(!turn.reply)turn.reply='Предложен вызов инструмента.';
         thread.append(extensions.approval(answer.proposal,draft));
         window.scrollTo(0,document.body.scrollHeight);
@@ -309,10 +347,11 @@ async function chat(view,requested){
     }catch(e){
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
       if(e.message==='session_stale'&&!draft.value)draft.value=turn.text;
-    }finally{pending=send.disabled=tier.disabled=mic.disabled=false;saved.busy(false);draw();draft.focus()}
+    }finally{pending=send.disabled=tier.disabled=mic.disabled=false;saved.busy(false);draw();draft.focus({preventScroll:true})}
   }
   view.append(div('chat',saved.bar,thread,
-    div('panel compose stack',saved.context,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
+    div('panel compose stack',saved.context,mode,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
+  if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
   if(saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
 }
 function metric(label,value,max,unit,path){

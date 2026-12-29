@@ -170,7 +170,13 @@ def exercise(state, peer, start):
         def restart():
             start()
             ok('login',password=password)
+        page.goto('about:blank')
         r29_chat.exercise(ok,post,wait,base,URLS,Pages.seen,restart)
+        from r29_browser import exercise as chat_flow
+        page.goto(ORIGIN)
+        chat_flow(page,ok,ENDPOINT,base)
+        assert Pages.seen[12:]==['/search','/atlas','/atlas']
+        print('R29: Chromium owner turn, mixed research, memory, specialist, checked answer and reopen OK')
         assert not errors,errors
         browser.close()
 

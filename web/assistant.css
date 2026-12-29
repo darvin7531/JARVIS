@@ -1,0 +1,11 @@
+.assistant-proposal .panel,.assistant-monitor .panel { gap:12px; padding:clamp(16px,2vw,24px) }
+.assistant-proposal .check > *, .assistant-monitor .plan-job > * { min-width:0 }
+.assistant-proposal .stack,.assistant-monitor,.assistant-monitor > .stack { gap:10px }
+.assistant-proposal .assistant-results .stack,.assistant-proposal .assistant-selected { gap:2px }
+.assistant-selected { font-size:14px }
+.assistant-results .check:has(:checked) { color:var(--accent) }
+.assistant-monitor .plan-job { border-color:var(--line); background:var(--panel) }
+.assistant-monitor .plan-job:hover { border-color:var(--accent) }
+.assistant-monitor .plan-job.warn { background:var(--soft) }
+.assistant-monitor .danger { padding:7px 12px }
+.chat:has(.assistant-proposal,.assistant-monitor .panel) .compose { position:static }
