@@ -29,7 +29,10 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     assert ok('provider')['direct_send']
     page.goto(origin)
     page.wait_for_selector('#draft')
-    page.evaluate("window.prompts=0;document.addEventListener('beforetoggle',e=>{if(e.target.id==='cloud-confirm')window.prompts++},true)")
+    page.evaluate("""() => {
+      window.prompts=0;
+      document.addEventListener('beforetoggle',e=>{if(e.target.id==='cloud-confirm')window.prompts++},true);
+    }""")
     page.fill('#draft',r35_route.SHORT)
     page.press('#draft','Enter')
     reply=page.locator('.thread .reply .bubble').last
@@ -61,6 +64,8 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     page.wait_for_selector('#draft')
     # The owner turns prompts back on from a second tab.
     ok('save_provider',**fields,direct_send=False)
+    assert post('chat',direct_send=True,tier='t2',text=hello,**{'class':'public'},
+                destination=dict(kind=fields['kind'],base_url=fields['base_url'],model=fields['models']['t2'])).json()['error']=='stale_review'
     draft(hello)
     page.keyboard.press('Escape')
     usage(24,12)

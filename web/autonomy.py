@@ -54,7 +54,8 @@ class Autonomy:
         if config['kind']=='local':
             available = sorted(c['item']['tool'] for c in self.project.choices() if c['item']['tool'] in READS)
         public = {k:v for k,v in self.saved.items() if k!='project'}
-        return dict(public,current=destination(config),available=available,stale=self.stale(config))
+        return dict(public,current=destination(config),available=available,stale=self.stale(config),
+                    direct_send=config.get('direct_send',False))
 
     def save(self,data,config,jobs):
         data = {'background_t1':False,**data}

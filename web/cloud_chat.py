@@ -4,6 +4,8 @@ from extensions import require
 from plans import target
 from team import text
 
+PUBLIC_TOOLS = [MEMORY,dict(builtin='tasks')]
+
 
 async def start(agent, conversations, core, session, data, *, review=False):
     autonomous = data.pop('autonomous',False)
@@ -19,7 +21,7 @@ async def start(agent, conversations, core, session, data, *, review=False):
     selected = data['selected']
     require(type(selected) is list and 1<=len(selected)<=32,'invalid_request')
     for item in selected:
-        require(type(item) is dict and (item in (dict(builtin='memory',host='web'),dict(builtin='tasks'))
+        require(type(item) is dict and (item in PUBLIC_TOOLS
                 or set(item) in ({'project','tool'},{'name','revision','tool'})),'invalid_request')
     config = await core('provider',{})
     require(config['kind']==dest['kind'],'provider_changed')
@@ -44,8 +46,8 @@ async def enqueue(jobs, conversations, core, data):
             and data['background'] is True and data['class']=='public'
             and type(data['revision']) is int and type(data['session']) is dict
             and data['session'].get('context') is False,'invalid_background')
-    selected = [MEMORY,dict(builtin='tasks')]
-    require(data['selected']==selected,'invalid_grant')
+    selected = data['selected']
+    require(selected==PUBLIC_TOOLS,'invalid_grant')
     config = await core('provider',{})
     policy = jobs.autonomy.saved
     require(config['kind'] in ('openai','anthropic') and policy['mode']=='independent'

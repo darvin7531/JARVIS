@@ -215,11 +215,19 @@ function models(view){
   const limit=input('limit','number',c.limit),out=input('output','number',c.max_output);
   limit.min=out.min=1;out.max=32768;
   const allow=el('input',{type:'checkbox',checked:c.allow_public});
-  const keyRow=field('Ключ API',key),consent=el('label',{className:'check'},allow,'Разрешаю отправлять в облако только отмеченные мной публичные сообщения.');
+  const keyRow=field('Ключ API',key),consent=el('label',{className:'check'},allow,'Разрешаю отправлять публичные сообщения в облако.');
+  const ask=el('input',{id:'confirm-cloud',type:'checkbox',autocomplete:'off',checked:!c.direct_send});
+  const prompt=el('label',{className:'check'},ask,'Спрашивать перед отправкой в облако');
+  const warning=muted('Enter и кнопка отправки сразу передадут текст как публичный. Для агента добавятся описания поиска заметок и списка задач. Фоновые запросы могут быть платными. Перед отправкой результатов JARVIS спросит отдельно.');
+  allow.onchange=ask.onchange=update;
+  for(const node of [...ids,key])node.oninput=()=>{ask.checked=true;update()};
   const note=muted('');
   function update(){
     const local=kind.value==='local',same=c.kind===kind.value&&c.base_url===url.value;
-    keyRow.hidden=consent.hidden=local;
+    keyRow.hidden=consent.hidden=prompt.hidden=local;
+    ask.disabled=local||!allow.checked;
+    if(ask.disabled)ask.checked=true;
+    warning.hidden=ask.checked;
     for(const id of [ids[0],ids[2]]){
       id.required=local;id.placeholder=local?'':'Как T2';
     }
@@ -243,11 +251,12 @@ function models(view){
   const form=el('form',{className:'stack models'},
     div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
     panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Если модель одна, заполните только T2. Для простых фоновых задач укажите другую модель в T1 и включите её в «Автономности».')),
-    panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),consent,
+    panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),consent,prompt,warning,
     row(submit,button('Отменить изменения',()=>go('models'),'ghost'))));
   form.onsubmit=async e=>{
     e.preventDefault();submit.disabled=true;
     const data={kind:kind.value,base_url:url.value.trim(),models:Object.fromEntries(ids.map(i=>[i.id,i.value.trim()||(kind.value==='local'?'':ids[1].value.trim())])),limit:+limit.value,max_output:+out.value,allow_public:kind.value==='local'||allow.checked};
+    if(!ask.checked&&allow.checked&&kind.value!=='local')data.direct_send=true;
     if(key.value&&kind.value!=='local')data.key=key.value;
     try{config=await api('save_provider',data);key.value='';await go('chat',{id:null})}
     catch(e){toast(explain(e))}finally{submit.disabled=false}
@@ -301,6 +310,10 @@ async function chat(view,requested){
   if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
   const send=button('',submit,'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
   const cloud=config.kind!=='local';
+  if(cloud&&config.direct_send){
+    draft.placeholder='Публичное сообщение в облако';
+    send.ariaLabel=send.title='Отправить в облако без подтверждения';
+  }
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
   const plain=el('input',{id:'text-only',type:'checkbox',autocomplete:'off'});
   const basic=el('label',{className:'check'},plain,'Только текст, без инструментов');
@@ -340,9 +353,17 @@ async function chat(view,requested){
     const link=intent(draft.value);if(link)return go('extensions',link);
     if(!cloud&&/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     const text=draft.value;
-    const useAgent=!plain.checked&&!temporary.checked&&!tools.selection().length;
-    const consent=cloud?await confirmCloud(ui,view,text,tier.value,useAgent,tools.selection()):null;
-    if(cloud&&(!consent||!view.isConnected||draft.value!==text))return;
+    const selected=tools.selection(),choice=tier.value,isTemporary=temporary.checked,textOnly=plain.checked;
+    const useAgent=!textOnly&&!isTemporary&&!selected.length;
+    let consent;
+    if(cloud){
+      pending=send.disabled=true;
+      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected)}
+      catch(e){return toast(explain(e))}
+      finally{pending=send.disabled=false}
+      if(!consent||!view.isConnected||draft.value!==text||tier.value!==choice||selected!==tools.selection()||
+        textOnly!==plain.checked||isTemporary!==temporary.checked)return;
+    }
     const selectedTier=cloud?consent.tier:tier.value;
     const turn={text,model:config.models[selectedTier],reply:''};
     const selection=saved.request(),manual=tools.consume();
@@ -354,6 +375,7 @@ async function chat(view,requested){
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
       const request={tier:selectedTier,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
+      if(consent?.direct)request.direct_send=true;
       if(interactive){
         const {items:selected,background,revision}=consent;
         if(background){
@@ -397,7 +419,7 @@ async function chat(view,requested){
       }
     }catch(e){
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
-      if((interactive||e.message==='session_stale')&&!draft.value)draft.value=turn.text;
+      if((interactive||e.message==='session_stale'||e.message==='stale_review')&&!draft.value)draft.value=turn.text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
   const composer=div('panel compose',draft,mic,send);

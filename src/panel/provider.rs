@@ -30,6 +30,8 @@ struct Settings {
     limit: u64,
     max_output: u32,
     allow_public: bool,
+    #[serde(default)]
+    direct_send: bool,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -56,7 +58,8 @@ impl Settings {
     fn validate(&self) -> Result<()> {
         transport::endpoint(self)?;
         let models = &self.models;
-        if !(1..=9_007_199_254_740_991).contains(&self.limit)
+        if (self.direct_send && (!self.allow_public || self.kind == "local"))
+            || !(1..=9_007_199_254_740_991).contains(&self.limit)
             || !(1..=32768).contains(&self.max_output)
             || [&models.t1, &models.t2, &models.t3].iter().any(|name| {
                 name.is_empty()
@@ -348,7 +351,7 @@ pub(super) fn handle(root: &Path, secrets: &Path, op: &str, data: &Value) -> Res
             None => Ok(json!({
                 "kind":"openai","base_url":"https://api.openai.com/v1",
                 "models":{"t1":"gpt-4.1-nano","t2":"gpt-4.1-mini","t3":"gpt-4.1"},
-                "limit":100000,"max_output":1024,"allow_public":false,
+                "limit":100000,"max_output":1024,"allow_public":false,"direct_send":false,
                 "configured":false,"has_key":false,"blocked":local_only(root)
             })),
         },

@@ -8,14 +8,28 @@ function simpleText(text){
   return /^(?:пожалуйста,?\s+|please\s+)?(?:сократи|переведи|перефразируй|исправь (?:опечатки|ошибки в тексте)|составь краткую сводку|сделай краткое резюме|кратко перескажи|translate|shorten|summari[sz]e|rephrase|proofread)(?:\s|:)/.test(task);
 }
 
-// Bind disclosure to this draft, destination and the catalog shown in the dialog.
+// Only text and the two built-in schemas can use the saved sending preference.
 export async function confirmCloud(ui,view,text,choice,automatic,manual){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
+  const policy=automatic||config.direct_send?await api('autonomy.get'):null;
+  if(!view.isConnected)return null;
+  const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
+  function route(){
+    const background=automatic&&policy.mode==='independent'&&!policy.stale&&items.length===2;
+    const fast=background&&policy.background_t1&&choice==='auto'&&simpleText(text);
+    const tier=choice==='auto'?(fast?'t1':'t2'):choice;
+    return {items,background,tier,revision:policy?.revision};
+  }
+  if(config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
+    const decision=route();
+    if(decision.background&&new TextEncoder().encode(text).length>4096){
+      ui.toast('Сократите поручение до 4096 байт или выберите обычный режим.');return null;
+    }
+    return {...decision,direct:true};
+  }
   const cancel=button('Отмена',()=>box.close(),'ghost');
   const submit=button('Отправить как публичное',()=>box.close('send'),'primary');
-  const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
   const choices=stack(),preview=stack(),notice=stack();
-  let policy,background=false,tier;
   const recipient=muted('');recipient.id='cloud-recipient';
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
     stack(h('Отправить в облако?'),recipient,
@@ -27,12 +41,10 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   async function review(){
     const rev=++version;
     submit.disabled=true;preview.replaceChildren();
-    background=policy?.mode==='independent'&&!policy.stale&&items.length===2;
-    const fast=background&&policy.background_t1&&choice==='auto'&&simpleText(text);
-    tier=choice==='auto'?(fast?'t1':'t2'):choice;
+    const {background,tier}=route();
     recipient.textContent=`${config.models[tier]} · ${config.base_url}`;
     notice.replaceChildren();
-    if(fast)notice.append(muted('Автовыбор: T1 на всё поручение.'));
+    if(choice==='auto'&&tier==='t1')notice.append(muted('Автовыбор: T1 на всё поручение.'));
     submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
     if(background){
       if(new TextEncoder().encode(text).length>4096)return notice.append(div('failure','Сократите поручение до 4096 байт или выберите обычный режим.'));
@@ -56,7 +68,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   }
   submit.id='chat-public';submit.disabled=true;
   view.append(box);
-  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?{items,background,tier,revision:policy?.revision}:null)});
+  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?route():null)});
   box.showModal();
   function option(item,label){
     const control=el('input',{type:'checkbox',autocomplete:'off'});
@@ -68,7 +80,6 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   }
   try{
     if(automatic){
-      policy=await api('autonomy.get');
       const {project,servers}=await api('ext.list');
       if(!box.open)return decision;
       for(const entry of project)option(entry.item,entry.label);

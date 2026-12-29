@@ -239,6 +239,14 @@ async def api(request):
 
         session_id = owner.token
         try:
+            if op in ('chat','agent.chat','jobs.cloud') and 'direct_send' in data:
+                # A second tab may have restored confirmation since the draft was submitted.
+                require(data.pop('direct_send') is True and (await core('provider',{})).get('direct_send') is True,
+                        'stale_review')
+                if op=='chat':
+                    require(not {'assistant','selected','autonomous'}.intersection(data),'invalid_grant')
+                else:
+                    require(data.get('selected')==cloud_chat.PUBLIC_TOOLS,'invalid_grant')
             if op in ('autonomy.get','autonomy.save'):
                 config = await core('provider',{})
                 if op=='autonomy.get':
