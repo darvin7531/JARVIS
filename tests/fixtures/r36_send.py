@@ -45,6 +45,8 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     page.fill('#draft',hello)
     page.click('#send')
     expect(reply).to_have_text(greeting,timeout=20000)
+    # The last text delta can arrive before the gateway settles usage.
+    expect(page.locator('#send')).to_be_enabled()
     usage(23,11)
     policy=ok('autonomy.get')
     ok('autonomy.save',mode='standard',revision=policy['revision'],current=policy['current'],
