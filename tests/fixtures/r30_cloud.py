@@ -48,7 +48,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             delta, finish = dict(content=GREETING), 'stop'
         else:
             assert HELLO not in str(body) and GREETING not in str(body)
-            if len(self.seen) == 2:
+            if len(self.seen) in (2,4):
                 assert messages == [dict(role='user', content=GOAL)]
                 call = dict(index=0, id='lookup', type='function',
                             function=dict(name='memory', arguments=json.dumps({'query':'Atlas'})))
@@ -196,6 +196,17 @@ def exercise(page, state):
     assert [turn['tokens'] for turn in opened['turns']] == [23, 46]
     assert len(requests) == 3 and not errors
     usage(3, 1)
+    info=ok('autonomy.get')
+    assert info['current'] is None
+    policy=dict(revision=info['revision'],current=None,limit=2,specialists=False,reads=[],replan=False)
+    assert not post('autonomy.save',**policy,mode='independent').ok
+    ok('autonomy.save',**policy,mode='review')
+    draft(GOAL)
+    page.click('#chat-public')
+    page.wait_for_selector('#agent-approve')
+    usage(4, 1)
+    assert not page.locator('#agent-result').count()
+    print('R32: cloud cannot enable independent mode; manual review stops before local read')
 
 
 work = Path(sys.argv[1])

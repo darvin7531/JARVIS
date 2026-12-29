@@ -81,6 +81,15 @@ def exercise(ok,post,wait,base,restart):
     assert 'proposal' in ask(TEAM)
     assert 'proposal' in ask(GOAL)
     config=configure('independent',specialists=True,replan=True)
+    models=config['current']['models']
+    provider=ok('provider')
+    def replace_names(names):
+        ok('save_provider',kind='local',base_url=base,models=names,limit=provider['limit'],
+           max_output=provider['max_output'],allow_public=True)
+    replace_names(dict(models,t1='new'))
+    assert ok('autonomy.get')['stale'] and 'proposal' in ask(TEAM)
+    assert not post('autonomy.save',**dict(spec,revision=config['revision'])).ok
+    replace_names(models)
     restart()
     assert ok('autonomy.get')==config
     used=ok('ctl.summary')['usage']['tool']['used']

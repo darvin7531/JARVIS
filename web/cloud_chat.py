@@ -2,7 +2,7 @@
 from extensions import require
 
 
-async def start(agent, conversations, core, session, data):
+async def start(agent, conversations, core, session, data, *, review=False):
     autonomous = data.pop('autonomous',False)
     require(type(autonomous) is bool,'invalid_request')
     require(set(data)=={'text','tier','destination','session','selected','class'},'invalid_request')
@@ -26,7 +26,7 @@ async def start(agent, conversations, core, session, data):
     await agent.prepare(core,session,task,config=config)
     agent.call['text'] = task['goal']
     agent.state['chat'] = selection['id']
-    if autonomous:
+    if autonomous and not review:
         agent.state['read_public'] = True
 
     def save(answer,tokens):

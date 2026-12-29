@@ -8,6 +8,7 @@ import time
 
 import research
 from agent import Agent, encoded
+from autonomy import Autonomy
 from checkpoints import pause, recover, resume
 from extensions import require
 from team import code
@@ -52,6 +53,7 @@ class Jobs:
         """)
         self.specialists = Specialists(db)
         self.plans = Plans(self.specialists,self.extensions)
+        self.autonomy = Autonomy(db,self.extensions.project)
         self.wave = set()
         # An interrupted tool turn stays terminal, even between two model calls.
         for row in db.execute("SELECT * FROM agent_jobs WHERE status='running'").fetchall():
@@ -143,7 +145,7 @@ class Jobs:
     def finish(self, row, status, error=None, progress=None, at=None):
         if status=='failed' and row['phase']=='model':
             saved = progress or json.loads(row['progress'])
-            if recover(row,saved,error):
+            if error!='stale_review' and recover(row,saved,error):
                 status, error, progress = 'checkpoint', None, saved
         with self.db:
             changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,at=?,revision=revision+1,
@@ -276,10 +278,18 @@ class Jobs:
                 continue
             try:
                 details = self.specialists.details(row,self.get)
+                if 'autonomy' in details['specialist']:
+                    self.autonomy.check(details['specialist'],await self.core('provider',{}))
+                    if self.get(row['id'])['phase']=='stopping':
+                        self.finish(row,'cancelled')
+                        continue
                 calls.append(prepare_turn(row,details,self.get))
                 pending.append(row)
-            except ValueError as exc:
-                self.finish(row,'failed',code(exc))
+            except (ValueError,OSError) as exc:
+                if self.get(row['id'])['phase']=='stopping':
+                    self.finish(row,'cancelled')
+                else:
+                    self.finish(row,'failed',code(exc))
         if not calls:
             return
         try:
@@ -346,7 +356,14 @@ class Jobs:
                 task.pop('role')
                 work = prepare_turn(row,details,self.get)
                 task['goal'] = work['text']
-                await agent.prepare(core,row['id'],task)
+                config = await core('provider',{})
+                if self.get(row['id'])['phase']=='stopping':
+                    return self.finish(row,'cancelled')
+                if 'autonomy' in details['specialist']:
+                    scope = self.autonomy.check(details['specialist'],config)
+                    if 'auto_reads' in details['brief']:
+                        agent.read_policy = scope
+                await agent.prepare(core,row['id'],task,config=config)
             else:
                 await agent.prepare(core,row['id'],task,**details)
             agent.state.update(progress, id=row['id'], status='running')

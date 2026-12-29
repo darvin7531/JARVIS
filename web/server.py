@@ -209,7 +209,8 @@ async def api(request):
             return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
-                                    'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog'):
+                                    'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog',
+                                    'autonomy.get','autonomy.save'):
         return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
         return fail('busy', 429)
@@ -233,6 +234,15 @@ async def api(request):
 
         session_id = owner.token
         try:
+            if op in ('autonomy.get','autonomy.save'):
+                config = await core('provider',{})
+                if op=='autonomy.get':
+                    require(not data,'invalid_request')
+                    return web.json_response({'ok':jobs.autonomy.describe(config)})
+                result = jobs.autonomy.save(data,config,jobs)
+                if result['mode']=='review' and agent.state:
+                    agent.state.pop('read_public',None)
+                return web.json_response({'ok':result})
             if op.startswith('jobs.'):
                 if op=='jobs.start':
                     result = await assistant.launch(jobs,conversations,extensions,core,session_id,data)
@@ -246,7 +256,8 @@ async def api(request):
             if op.startswith(('team.', 'agent.')):
                 runner = agent if op.startswith('agent.') else team
                 if op=='agent.chat':
-                    result = await cloud_chat.start(agent,conversations,core,session_id,data)
+                    result = await cloud_chat.start(agent,conversations,core,session_id,data,
+                                                    review=jobs.autonomy.saved['mode']=='review')
                 else:
                     result = await runner.handle(core, session_id, op, data)
                 if not owner.authorized(request):

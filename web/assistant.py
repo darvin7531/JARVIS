@@ -2,6 +2,7 @@
 import re
 
 import research
+from autonomy import MEMORY, valid_query
 from experience import suggest
 from extensions import BUILTINS, require
 from plans import local, target
@@ -18,7 +19,7 @@ async def catalog(jobs, core, request, selection):
     lead = target(config,dict(tier=request['tier'],max_output=config['max_output']))
     require(lead['destination']==request['destination'],'provider_changed')
     goal = request['text']
-    tools = {'memory':dict(builtin='memory',host='web')}
+    tools = {'memory':MEMORY}
     for choice in jobs.extensions.project.choices():
         item = choice['item']
         if item['tool'] in LOCAL_TOOLS:
@@ -41,7 +42,7 @@ async def catalog(jobs, core, request, selection):
     spec = dict(name='delegate',description='Plan multi-step work using project tools, web sources or '
                 'specialists. For ordinary conversation respond directly. Do not claim execution.',
                 inputSchema=dict(type='object',properties=fields,required=['plan'],additionalProperties=False))
-    return dict(schemas=[BUILTINS['memory'],spec],models=config['models'],profiles=profiles,guides=guides,tools=tools,lead=lead,request=request,selection=selection)
+    return dict(schemas=[BUILTINS['memory'],spec],config=config,models=config['models'],profiles=profiles,guides=guides,tools=tools,lead=lead,request=request,selection=selection)
 
 
 async def propose(jobs, conversations, extensions, core, session, context, proposal, tokens, *, autonomous):
@@ -53,8 +54,7 @@ async def propose(jobs, conversations, extensions, core, session, context, propo
         term = text(args['query'],1024)
         require(len(term)<=256 and term.isprintable(),'invalid_plan')
         if autonomous:
-            require(context['tools']['memory']==dict(builtin='memory',host='web') and '*' not in term
-                    and len(term.encode())<=256 and any(c.isalnum() for c in term),'invalid_grant')
+            require(context['tools']['memory']==MEMORY and valid_query(term),'invalid_grant')
             grants = [dict(index=0,arguments=dict(query=term))]
         args = dict(plan='Найти в публичной памяти: '+term,tools=['memory'])
     else:
@@ -94,8 +94,10 @@ async def propose(jobs, conversations, extensions, core, session, context, propo
                  for r,p in zip(roles,workers)],guide=guide,query=query,urls=urls,destination=context['lead']['destination'])
     state = dict(draft=draft,selected=selected,workers=workers,lead=context['lead'],selection=context['selection'],
                  guide=context['guides'].get(guide),tokens=tokens,request=context['request'])
-    if grants:
-        return dict(started=await enqueue(jobs,conversations,core,state,[],grants))
+    if autonomous:
+        policy = jobs.autonomy.scope(context['config'],None if grants else state)
+        if policy:
+            return dict(started=await enqueue(jobs,conversations,core,state,[],grants,policy))
     return dict(proposal=dict(draft,ticket=extensions.issue(session,'jobs.start',state)))
 
 
@@ -106,7 +108,7 @@ async def launch(jobs, conversations, extensions, core, session, data):
     return await enqueue(jobs,conversations,core,state,data['urls'],[])
 
 
-async def enqueue(jobs, conversations, core, state, urls, grants):
+async def enqueue(jobs, conversations, core, state, urls, grants, policy=None):
     draft, lead = state['draft'],state['lead']
     config = await core('provider',{})
     local(config)
@@ -140,7 +142,17 @@ async def enqueue(jobs, conversations, core, state, urls, grants):
         if 'model' in node:
             require(node['model']==dest['destination']['model'],'provider_changed')
     plan = dict(goal=draft['goal'],coordinator=lead,nodes=nodes,profiles=profiles,targets=targets,access=scopes)
-    entries = jobs.plans.entries(plan,config,source=source,advice=advice)
+    checkpoint = None
+    if policy and policy['mode']=='independent':
+        checkpoint = dict(before=0,replan=policy['replan'])
+    entries = jobs.plans.entries(plan,config,source=source,advice=advice,checkpoint=checkpoint)
+    if policy:
+        require(policy==jobs.autonomy.saved and not jobs.autonomy.stale(config),'stale_review')
+        for entry in entries:
+            meta, brief = entry[4]
+            meta['autonomy'] = policy['revision']
+            if meta['id']=='assistant' and not grants:
+                brief['auto_reads'] = policy['limit']
     commit = conversations.begin(state['request'],dict(state['selection'],context=False))
     ids = [row[0] for row in entries]
     meta = jobs.enqueue(entries,chat=lambda:commit('',state['tokens'],ids))
