@@ -9,14 +9,15 @@ PLAIN = 'Предложи короткое название для проект�
 TITLE = 'Северный свет'
 
 
-def respond(body,excerpt):
+def respond(body,excerpt,extra=None):
     messages=body['messages']
     prompt=messages[0]['content']
     data=json.loads(prompt.split('\n')[-1])
     stage=prompt.split('Task: ')[-1].split(':')[0]
     goal=data['goal']
-    assert goal in (GOAL,PLAIN)
-    answer=RESULT if goal==GOAL else TITLE
+    answers=extra or {GOAL:RESULT,PLAIN:TITLE}
+    assert goal in answers
+    answer=answers[goal]
     if stage=='WORK' and data['role']=='JARVIS':
         assert [t['function']['name'] for t in body['tools']]==['memory','tasks']
         if goal==GOAL:

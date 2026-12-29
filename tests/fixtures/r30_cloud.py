@@ -3,6 +3,7 @@ import http.server
 import r33_cloud
 import r34_watch
 import r34_browser
+import r35_route
 import json
 import os
 from pathlib import Path
@@ -46,6 +47,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if len(self.seen)>13:
+            assert body['stream'] is True and len(body['messages'])==1
+            return self.respond(*r33_cloud.respond(body,EXCERPT,extra={r35_route.SHORT:r35_route.ANSWER,
+                                                                     r35_route.HARD:r33_cloud.TITLE}))
         assert body['model'] == DEST['model'] and body['stream'] is True
         if len(self.seen)>4:
             assert HELLO not in str(body) and GREETING not in str(body)
@@ -241,6 +246,7 @@ def exercise(page, state):
     r34_browser.exercise(page,ok,r34_watch.URL)
     usage(13,11)
     print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
+    r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
     assert not errors
 
 
