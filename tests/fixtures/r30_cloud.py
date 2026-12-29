@@ -1,6 +1,7 @@
 """Hosted only: Chromium → owner gateway → Core → isolated TLS peer (r30_cloud.sh)."""
 import http.server
 import r33_cloud
+import r34_watch
 import json
 import os
 from pathlib import Path
@@ -33,7 +34,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        r34_watch.serve(self)
+
     def do_POST(self):
+        if self.path=='/search':
+            return r34_watch.serve(self)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.seen.append(body)
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
@@ -128,7 +134,7 @@ def exercise(page, state):
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
-    ok('ctl.budget', kind='tool', expected=0, limit=3, offline=True)
+    ok('ctl.budget', kind='tool', expected=0, limit=20, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
@@ -218,14 +224,19 @@ def exercise(page, state):
     print('R32: manual review stops before local read')
     page.click('#agent-reject')
     expect(page.locator('#send')).to_be_enabled()
-    def restart():
+    def login():
+        ok('login',password=password)
+
+    def restart(auth=True):
         global app
         app.terminate()
         app.wait(timeout=10)
         app=sp.Popen(run+['serve'])
         wait_ready()
-        ok('login',password=password)
+        if auth:
+            login()
     r33_cloud.exercise(page,ok,post,draft,usage,first,restart)
+    r34_watch.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
     assert not errors
 
 

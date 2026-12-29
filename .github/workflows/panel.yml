@@ -65,4 +65,5 @@ jobs:
             target/r31-*.png
             target/r32-*.png
             target/r33-*.png
+            target/r34-*.png
           retention-days: 1
