@@ -39,7 +39,7 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
         options.append(el('strong',{},'Изолированный проект · только публичные данные'),
           div('three',...Array.from(reads,([name,box])=>check(box,project[name]))));
       }else options.append(note('Чтение файлов и Git отключено. Доступ настраивается в разделе «Проект».'));
-      options.append(check(specialists,'Подключать до четырёх локальных специалистов, включая новых. У них не будет инструментов.'),
+      options.append(check(specialists,'Привлекать специалистов без инструментов — до четырёх из всех локальных, включая новых.'),
         check(replan,'Пересмотреть план после неудачной доработки — один раз на исполнителя.'),
         note('Сайты, навыки, запись и терминал требуют подтверждения. При смене модели или прав проекта проверьте настройки заново.'));
     }

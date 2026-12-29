@@ -300,7 +300,7 @@ async function chat(view,requested){
     followCloud(ui,thread,state,saved,turn,draw,()=>{composer.hidden=working=send.disabled=false});
   }
   function follow(ids){
-    working=send.disabled=true;
+    composer.hidden=working=send.disabled=true;
     const area=stack();thread.append(area);
     monitor(ui,area,ids,async()=>{
       if(!area.isConnected)return;
@@ -309,7 +309,7 @@ async function chat(view,requested){
       saved.commit(chat);
       thread.replaceChildren();
       for(const turn of chat.turns)display(turn);
-      working=send.disabled=false;
+      composer.hidden=working=send.disabled=false;
       thread.lastElementChild?.scrollIntoView({block:'nearest'});
     });
   }
