@@ -1,5 +1,7 @@
 """Saved owner turns only: local interests through the isolated R30 gateway."""
 import json
+from panel_nav import settings
+from playwright.sync_api import expect
 
 
 def exercise(page,ok,post,origin):
@@ -60,6 +62,23 @@ def exercise(page,ok,post,origin):
         changed = ok('watch.rename',**edit)
         renamed, = changed['items']
         assert changed==profile() and renamed['topic']==edit['topic'] and renamed['priority']=='high'
+        page.goto(origin)
+        page.wait_for_selector('#draft')
+        settings(page)
+        page.click('#watch-open')
+        panel=page.locator('#watch-interests')
+        panel.locator('summary').click()
+        draft=panel.get_by_role('button',name='В черновик цели')
+        expect(draft).to_be_enabled()
+        page.screenshot(path='target/r37-topic.png')
+        draft.click()
+        expect(page.locator('#watch-goal')).to_have_value(edit['topic'])
+        expect(page.locator('#watch-priority')).to_have_value('high')
+        expect(page.locator('#watch-url')).to_have_value('')
+        expect(page.locator('#watch-consent')).not_to_be_checked()
+        expect(page.locator('#watch-analysis')).not_to_be_checked()
+        assert ok('watch.list')==rules
+        page.goto('about:blank')
         assert not post('watch.forget',**key).ok and profile()==changed
         removed = ok('watch.forget',id=goal['id'],revision=changed['revision'])
         assert removed==profile() and not removed['items']

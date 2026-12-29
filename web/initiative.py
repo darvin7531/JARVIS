@@ -107,7 +107,7 @@ def record(db,key,rule,result,now):
     elif row['feedback']=='more' or (level in (None,'digest') and (plan['priority']=='high' or relevant(db,updates))):
         level='urgent'
     elif level is None:
-        ignored=db.execute('''SELECT count(*) FROM (SELECT 1 FROM watch_notices n JOIN turns t USING(chat,seq)
+        ignored=db.execute('''SELECT count(*) FROM (SELECT DISTINCT n.created FROM watch_notices n JOIN turns t USING(chat,seq)
                               WHERE n.unread=1 AND t.text=? AND n.created>? LIMIT 2)''',
                            ('Сводка · '+rule['topic'],now-7*DAY)).fetchone()[0]
         if ignored>=2:
@@ -147,9 +147,11 @@ def deliver(db,now):
 
 def suggestions(db,now):
     row=db.execute('SELECT suggested,last_offer FROM attention').fetchone()
-    if now-row['last_offer']<DAY or not 7<=now%DAY//3600<19:
+    if now-row['last_offer']<DAY or not 7 <= now%DAY//3600 < 19:
         return []
     items=interests.handle(db,'watch.interests',{})['items']
+    if not items:
+        return []
     tracked={json.loads(r[0])['topic'].casefold() for r in db.execute('SELECT rule FROM watches')}
     seen=json.loads(row['suggested'])
     return [i['id'] for i in items if i['id'] not in seen and i['topic'].casefold() not in tracked]

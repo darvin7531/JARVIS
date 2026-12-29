@@ -25,7 +25,7 @@ function zone(offset){
   return `UTC${offset<0?'−':'+'}${Math.floor(minutes/60)}:${String(minutes%60).padStart(2,'0')}`;
 }
 function recipient({current,tier}){
-  const name=current.kind==='openai'?'OpenAI':'Anthropic';
+  const name=current.kind==='openai'?'OpenAI API':'Anthropic API';
   return `${name} · ${current.base_url} · ${tier.toUpperCase()}: ${current.models[tier]}`;
 }
 function invalidAddress(input){
@@ -79,12 +79,12 @@ export function renderWatch(view,{el,div,button,api,explain}){
   const learn=box('learn'),topics=div('stack'),profileStatus=el('div',{role:'alert',className:'failure'});
   const profile=el('fieldset',{className:'stack watch-options',disabled:true},
     check(learn,'Изучать интересы','watch-mode'),
-    div('muted','JARVIS локально запоминает темы только из новых сообщений в сохранённых чатах. Темы с высоким приоритетом могут повысить важность новости по вашей цели.'),
-    div('muted','В режиме «Самостоятельный» JARVIS сам предложит наблюдение по новой теме. В локальном сообщении чата — ссылка на настройки без текста темы. Передачу данных и проверку сайтов вы разрешаете отдельно.'),
+    div('muted','JARVIS запоминает темы новых сообщений в сохранённых чатах на 30 дней. Например, напишите «Меня интересует робототехника» или дважды упомяните проект.'),
+    div('muted','В самостоятельном режиме JARVIS предложит следить за новой темой. Профиль хранится на сервере. Проверку сайтов и передачу данных в облако вы разрешаете отдельно.'),
     div('muted','При выключении профиль и недоставленные предложения удаляются.'),topics);
   const profileTitle=el('summary',{},'Интересы из чатов');
   const interests=el('details',{id:'watch-interests'},profileTitle,profile,profileStatus);
-  view.append(div('muted','Первую проверку JARVIS проведёт без уведомления. Об изменениях напишет в новый чат «Наблюдение».'),
+  view.append(div('muted','Первую проверку JARVIS проведёт без уведомления. Об изменениях напишет в чат «Наблюдение».'),
     interests,notice,editor,status,list,
     div('muted rule','При изменении настроек автономности все наблюдения встанут на паузу.'));
 
@@ -192,7 +192,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
       el('bdi',{dir:'ltr'},plan.verify));
     cloud.hidden=!plan?.analysis;
     if(plan?.analysis)cloudPreview.replaceChildren('Разрешаю отправлять в облако публичную цель и свежие фрагменты',
-      plan.verify?', включая фрагмент сверки. ':'. ','Без адресов, интересов и истории чатов.',
+      plan.verify?', включая фрагмент сверки. ':'. ','Без ссылок на источники, профиля и истории чатов.',
       el('bdi',{},plan.goal),el('bdi',{dir:'ltr'},recipient(plan.analysis)),cloudCost);
   }
   form.oninput=({target})=>{

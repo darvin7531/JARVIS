@@ -273,6 +273,7 @@ def exercise(page, state):
     r37_initiative.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
     chat()
     r37_research.exercise(page,ok,post,usage)
+    r37_research.unattended(page,ok,state,restart,login,ORIGIN,usage)
     r37_initiative.follow_up(page,ok,post,state,restart,login,ORIGIN,usage)
     chat()
     r37_browser.exercise(page,ok,r34_watch.URL)

@@ -1,5 +1,7 @@
 """One public change and one separately approved page through the isolated R30 peer."""
 import json
+import sqlite3
+from playwright.sync_api import expect
 import time
 
 import r34_watch
@@ -43,7 +45,7 @@ def respond(body):
         context=dict(goal=GOAL,updates=[update],excerpt=excerpt())
     assert json.loads(msg['content'].split('\n',1)[1])==context
     answer=dict(level='note',quote=update,advice='compatibility')
-    answer.update({'note':{},'skip':dict(level='skip'),'fabricated':dict(quote='Atlas 999.0 опубликован'),
+    answer.update({'urgent':dict(level='urgent'),'note':{},'skip':dict(level='skip'),'fabricated':dict(quote='Atlas 999.0 опубликован'),
                    'command':dict(advice='curl https://unapproved.example/'),
                    'level':dict(level='execute')}[scenario])
     return dict(content=json.dumps(answer)),'stop'
@@ -118,3 +120,73 @@ def exercise(page,ok,post,usage):
     assert not ok('watch.list')
     usage(29,30)
     print('R39: public-only T1/T2, one exact extra read, grounded note and failure without retries OK')
+
+
+def unattended(page,ok,state,restart,login,origin,usage):
+    global scenario
+    scenario='urgent'
+    page.goto('about:blank')
+    path=state/'sessions.sqlite3'
+    policy=ok('autonomy.get')
+    grant=dict(revision=policy['revision'],current=policy['current'],tier='t1',public=True)
+    # Local noon regardless of when a hosted runner starts.
+    offset=(12-int(time.time())//3600%24)*60
+    plan=dict(goal=GOAL,verify=VERIFY,days=30,priority='normal',digest=9,offset=offset,analysis=grant)
+    ok('watch.add',**r34_watch.RULE,initiative=plan)
+    def settled(rev):
+        for _ in range(150):
+            row,=ok('watch.list')
+            if row['checked'] and not row['running'] and row['revision']>rev:
+                return row
+            time.sleep(.1)
+        raise AssertionError(row)
+    row=settled(1)
+    usage(29,31)
+    ok('logout')
+    r34_watch.revision+=1
+    with sqlite3.connect(path) as db:
+        db.execute('UPDATE watches SET due=?',(int(time.time())+2,))
+    restart(False)
+    for _ in range(200):
+        with sqlite3.connect(path) as db:
+            if db.execute('SELECT last_alert FROM initiatives').fetchone()[0]:
+                break
+        time.sleep(.1)
+    login()
+    row=settled(row['revision'])
+    assert row['notes'] and not row['pending'] and not row['error'],row
+    usage(30,33)
+    chat=ok('session.list')[0]
+    last=ok('session.open',id=chat['id'])['turns'][-1]
+    assert last['source']==r34_watch.URL and last['text']==r34_watch.RULE['topic']
+    assert excerpt() in last['reply'] and 'Проверьте совместимость' in last['reply']
+    page.goto(origin)
+    expect(page.locator('.watch-notice').last).to_contain_text(excerpt())
+    page.locator('.watch-notice').last.scroll_into_view_if_needed()
+    page.screenshot(path='target/r37-alert.png')
+    page.goto('about:blank')
+    ok('watch.delete',id=row['id'],revision=row['revision'])
+    # The same urgency at local midnight belongs in the morning queue.
+    offset=(12-int(time.time())//3600%24)%24-12
+    ok('watch.add',**r34_watch.RULE,initiative=dict(plan,offset=offset*60))
+    row=settled(1)
+    r34_watch.revision+=1
+    ok('watch.check',id=row['id'],revision=row['revision'])
+    row=settled(row['revision'])
+    assert row['pending']==1 and not row['error'],row
+    usage(31,38)
+    with sqlite3.connect(path) as db:
+        due,=db.execute('SELECT deliver_at FROM initiatives').fetchone()
+        assert (due+offset*3600)%86400==7*3600
+        day=int(time.time())//86400
+        db.execute('UPDATE attention SET day=?,calls=8',(day,))
+    r34_watch.revision+=1
+    ok('watch.check',id=row['id'],revision=row['revision'])
+    row=settled(row['revision'])
+    assert row['error']=='analysis_limit' and row['pending']==2,row
+    usage(31,40)
+    ok('watch.pause',id=row['id'],revision=row['revision'])
+    row,=ok('watch.list')
+    assert not row['pending'] and not row['enabled']
+    ok('watch.delete',id=row['id'],revision=row['revision'])
+    print('R39: idle HTTPS + corroboration + T1 + urgent chat after logout; quiet hours, daily cap and pause OK')

@@ -245,7 +245,7 @@ class Watches:
             return value
         try:
             require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
-            if plan and plan['analysis'] and row['investigation']:
+            if plan and plan['analysis']:
                 initiative.validate(plan,rule['url'],self.autonomy.saved)
                 require(not self.autonomy.stale(await guarded('provider',{})),'provider_changed')
             if row['investigation']:
