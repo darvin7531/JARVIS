@@ -237,7 +237,7 @@ async def exercise(state):
         context = await catalog(queue,core,request,selection)
         picked, = await core('panel.batch',dict(calls=[dict(request,max_output=256,tools=context['schemas'])]))
         preview = propose(agent.extensions,'chat',context,picked['proposal'],picked['tokens'])
-        assert preview['tools']==['Core / memory / web'] and not preview['query'],preview
+        assert preview['tools']==['Core / memory / web'] and not preview['query'],picked
         queued = await launch(queue,saved,agent.extensions,core,'chat',
                               {'ticket':preview['ticket'],'background':True,'class':'public','urls':[]})
         for status in ('review','share','done'):

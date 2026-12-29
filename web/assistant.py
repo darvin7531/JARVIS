@@ -31,7 +31,7 @@ async def catalog(jobs, core, request, selection):
     fields = dict(plan=dict(type='string',description='Short ordered plan in the language of the request.'),
                   tools=dict(type='array',items=dict(type='string',enum=list(tools)),
                              description='Only tools needed by the main worker. Use memory for public notes.'),
-                  query=dict(type='string',description='Only for web research: a short public search query.'))
+                  web_search=dict(type='string',description='Only when external websites are needed. Omit for local notes and files.'))
     if profiles:
         fields['roles'] = dict(type='array',maxItems=4,description='Optional specialists to review the work in order.',
             items=dict(type='object',properties=dict(role=dict(type='string',enum=list(profiles)),
@@ -55,7 +55,7 @@ def propose(extensions, session, context, proposal, tokens):
             and len(names)==len(set(names)),'invalid_plan')
     selected = [context['tools'][n] for n in names]
     tools = ['Core / memory / web' if n=='memory' else extensions.project.label(n) for n in names]
-    query = args.get('query','')
+    query = args.get('web_search','')
     require(type(query) is str and len(query.encode())<=512,'invalid_plan')
     query = query.strip()
     urls = []

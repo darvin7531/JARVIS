@@ -17,7 +17,7 @@ def reply(request):
     assert 'private-field' not in str(request)
     if names==['delegate']:
         assert len(messages)==1 and prompt in (GOAL,'drift','wrong','direct','guide')
-        plan = dict(plan=PLAN,tools=['memory'],roles=[dict(role='Аналитик',task='Разобрать расхождение')],query='Atlas')
+        plan = dict(plan=PLAN,tools=['memory'],roles=[dict(role='Аналитик',task='Разобрать расхождение')],web_search='Atlas')
         if prompt=='wrong':
             plan['grants']=[dict(index=0,arguments={'query':'Atlas'})]
         if prompt=='guide':
@@ -86,6 +86,9 @@ def exercise(ok,post,wait,base,urls,seen):
     assert not post('jobs.start',**task).ok
     job=wait(dict(id=opened['ids'][0]),'review')
     assert not job['grants'] and len(job['events'])==1
+    chat=opened['session']
+    assert post('session.delete',id=chat['id'],revision=chat['revision']).json()['error']=='busy'
+    assert ok('session.open',id=chat['id'])['turns'][0]['jobs']==opened['ids']
     ok('jobs.reject',id=job['id'],revision=job['revision'])
     wait(dict(id=opened['ids'][-1]),'blocked')
     chat=ok('session.open',id=opened['session']['id'])
