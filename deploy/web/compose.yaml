@@ -1,0 +1,94 @@
+x-runtime: &runtime
+  image: ${JARVIS_IMAGE:?Set the local web release tag}
+  pull_policy: never
+  user: "10001:10001"
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  ulimits:
+    core: 0
+  pids_limit: 128
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=32m
+  restart: unless-stopped
+services:
+  core:
+    <<: *runtime
+    entrypoint: ["/usr/local/bin/jarvis"]
+    command: [daemon, --config, /data/private/core/worker.json, --socket, /data/private/core/daemon.sock]
+    network_mode: none
+    volumes: [state:/data]
+    mem_limit: 768m
+    healthcheck:
+      test: [CMD, jarvis, client, --socket, /data/private/core/daemon.sock, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  stdio:
+    <<: *runtime
+    entrypoint: ["/usr/bin/python3", "-I", "/opt/web/stdio_worker.py"]
+    volumes: [stdio:/run/stdio]
+    network_mode: none
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 32
+    healthcheck:
+      test: [CMD, /usr/bin/python3, -I, /opt/web/stdio_worker.py, health]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  project:
+    <<: *runtime
+    entrypoint: ["/usr/bin/python3", "-I", "/opt/web/project_worker.py"]
+    volumes: [workspace:/project, project_socket:/run/project]
+    network_mode: none
+    mem_limit: 320m
+    memswap_limit: 320m
+    cpus: 0.75
+    pids_limit: 48
+    healthcheck:
+      test: [CMD, /usr/bin/python3, -I, /opt/web/project_worker.py, health]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  panel:
+    <<: *runtime
+    volumes: [state:/data, stdio:/run/stdio:ro, project_socket:/run/project:ro]
+    depends_on:
+      stdio:
+        condition: service_healthy
+    mem_limit: 2048m
+    command: [serve, --origin, "${JARVIS_ORIGIN:-http://127.0.0.1:8787}"]
+    ports: ["127.0.0.1:8787:8787"]
+    healthcheck:
+      test: [CMD, curl, --silent, --fail, -H, "Host: ${JARVIS_HOST:-127.0.0.1:8787}", http://127.0.0.1:8787/session]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+  ollama:
+    profiles: [ollama]
+    image: ollama/ollama@sha256:2c9595c555fd70a28363489ac03bd5bf9e7c5bdf2890373c3a830ffd7252ce6d
+    network_mode: service:panel
+    environment:
+      OLLAMA_HOST: 127.0.0.1:11434
+      OLLAMA_NO_CLOUD: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    volumes: [ollama:/root/.ollama]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,nodev,size=256m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 6g
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, ollama, list]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+volumes:
+  state:
+  stdio:
+  workspace:
+  project_socket:
+  ollama:

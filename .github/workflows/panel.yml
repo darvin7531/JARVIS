@@ -1,0 +1,71 @@
+name: Server control panel
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - name: Control, audio and provider boundary
+        run: |
+          cargo test --locked --test r16_controls --test r16_provider --test r16_voice --test r17_agent --test r18_batch --test r19_observations --no-fail-fast
+          cargo test --locked --bin jarvis panel::provider
+      - name: Browser lifecycle and loopback inference
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends python3-aiohttp python3-pyotp
+          python3 -m pip install playwright==1.51.0
+          /usr/bin/python3 -I tests/fixtures/r17_remote.py
+          /usr/bin/python3 -I tests/fixtures/r17_oauth.py
+          /usr/bin/python3 -I tests/fixtures/r17_skills.py
+          /usr/bin/python3 -I tests/fixtures/r17_extensions.py
+          bash tests/fixtures/r30_cloud.sh
+          python3 tests/fixtures/r28_research.py
+          python3 tests/fixtures/r22_queue.py
+          python3 tests/fixtures/r22_browser.py
+          python3 tests/fixtures/r23_browser.py
+          python3 tests/fixtures/r24_browser.py
+          python3 tests/fixtures/r25_browser.py
+          python3 tests/fixtures/r26_browser.py
+          python3 tests/fixtures/r16_web.py
+          python3 tests/fixtures/r17_panel.py
+          python3 tests/fixtures/r20_sessions.py
+      - name: Isolated stdio worker over Compose socket
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        run: bash tests/fixtures/r17_stdio.sh
+      - name: Save disposable browser renders
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: r16-renders
+          path: |
+            target/r1[6789]-*.png
+            target/r20-*.png
+            target/r21-*.png
+            target/r22-*.png
+            target/r23-*.png
+            target/r24-*.png
+            target/r25-*.png
+            target/r26-*.png
+            target/r27-*.png
+            target/r28-*.png
+            target/r29-*.png
+            target/r30-*.png
+            target/r31-*.png
+            target/r32-*.png
+            target/r33-*.png
+            target/r34-*.png
+            target/r35-*.png
+            target/r36-*.png
+          retention-days: 1

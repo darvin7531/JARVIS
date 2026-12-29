@@ -51,17 +51,29 @@ fn saved(store: &SqliteStore, task: &str, state: &str) -> Result<Value> {
 
 impl Workflow {
     pub(super) fn completed(&self, store: &SqliteStore, nodes: &mut Results) -> Result<()> {
+        if self.parent_state(store)?.title != self.title() {
+            nodes.clear();
+        }
         for child in &self.owner.children {
             let task = self.task(&child.id);
             let current = state(store, &task)?;
-            if matches!(current.as_str(), "closed" | "running") {
-                let result = match saved(store, &task, &current) {
-                    Ok(value) => value,
-                    Err(UNKNOWN) => json!({"status":UNKNOWN}),
-                    Err(error) => return Err(error),
-                };
-                nodes.insert(child.id.clone(), result);
+            if current == "cancelled" {
+                if !store
+                    .workflow_failure_before_cancel(&self.parent, &task)
+                    .map_err(|_| STORAGE)?
+                {
+                    continue;
+                }
+            } else if !matches!(current.as_str(), "closed" | "running") {
+                continue;
             }
+            let result = match saved(store, &task, &current) {
+                Ok(value) => value,
+                Err(UNKNOWN) if current == "cancelled" => continue,
+                Err(UNKNOWN) => json!({"status":UNKNOWN}),
+                Err(error) => return Err(error),
+            };
+            nodes.insert(child.id.clone(), result);
         }
         Ok(())
     }

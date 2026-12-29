@@ -1,8 +1,10 @@
 use super::*;
 
+pub(super) const VERSION: i64 = 3;
+
 pub(super) fn migrate(db: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    if version(db)? == 3 {
+    if version(db)? == VERSION {
         return Ok(());
     }
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;

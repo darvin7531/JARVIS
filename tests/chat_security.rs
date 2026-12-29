@@ -32,6 +32,79 @@ fn config(port: u16, timeout: u64, name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn empty_ollama_prompt_never_reserves_or_connects() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let path = config(listener.local_addr().unwrap().port(), 1, "empty");
+    let root = path.with_extension("workspace");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["chat", "--config"])
+            .arg(&path)
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        run(&["--data", "internal", "--stdin"]).stderr,
+        b"{\"error\":\"data_not_allowed\"}\n"
+    );
+    for args in [&["--data", "sensitive", "--stdin"][..], &[""]] {
+        let out = run(args);
+        assert!(!out.status.success());
+        assert_eq!(out.stderr, b"{\"error\":\"invalid_prompt\"}\n");
+        assert!(out.stdout.is_empty());
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let store = jarvis::storage::SqliteStore::open(&root).unwrap();
+    assert!(store.pending_inference().unwrap().is_empty());
+    assert!(store.center_usage().unwrap()["inference"]["limit"].is_null());
+    drop(store);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn empty_chat_completions_message_is_not_an_ollama_load() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let path = config(listener.local_addr().unwrap().port(), 5, "empty-chat");
+    let mut cfg: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let mut chat = cfg["models"][0].clone();
+    chat["provider"] = "chat_completions".into();
+    chat["name"] = "other".into();
+    chat["context"] = serde_json::json!({"window_tokens":2048,"template_tokens":64});
+    cfg["models"].as_array_mut().unwrap().push(chat);
+    fs::write(&path, cfg.to_string()).unwrap();
+    let server = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let body = request_body(&mut socket);
+        assert_eq!(body["messages"][0]["content"], "");
+        let response = concat!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1,\"total_tokens\":5}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        socket.write_all(response.as_bytes()).unwrap();
+    });
+    let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .args(["chat", "--config"])
+        .arg(&path)
+        .args(["--model", "other", ""])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(out.stdout, b"ok");
+    server.join().unwrap();
+    fs::remove_dir_all(path.with_extension("workspace")).unwrap();
+    fs::remove_file(path).unwrap();
+}
+
+#[test]
 fn sensitive_argv_is_rejected() {
     let path = config(1, 5, "argv");
     let output = Command::new(env!("CARGO_BIN_EXE_jarvis"))
@@ -49,33 +122,37 @@ fn sensitive_argv_is_rejected() {
     assert_eq!(output.stderr, b"{\"error\":\"sensitive_requires_stdin\"}\n");
 }
 
+fn request_body(socket: &mut std::net::TcpStream) -> serde_json::Value {
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut headers = Vec::new();
+    let mut byte = [0];
+    while !headers.ends_with(b"\r\n\r\n") {
+        socket.read_exact(&mut byte).unwrap();
+        headers.push(byte[0]);
+    }
+    let headers = String::from_utf8(headers).unwrap();
+    let length: usize = headers
+        .lines()
+        .find_map(|s| {
+            s.to_ascii_lowercase()
+                .strip_prefix("content-length:")
+                .map(|v| v.trim().parse().unwrap())
+        })
+        .unwrap();
+    let mut body = vec![0; length];
+    socket.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
 #[test]
 fn sensitive_stdin_reaches_provider() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let path = config(listener.local_addr().unwrap().port(), 5, "stdin");
     let server = thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut headers = Vec::new();
-        let mut byte = [0];
-        while !headers.ends_with(b"\r\n\r\n") {
-            socket.read_exact(&mut byte).unwrap();
-            headers.push(byte[0]);
-        }
-        let headers = String::from_utf8(headers).unwrap();
-        let length: usize = headers
-            .lines()
-            .find_map(|s| {
-                s.to_ascii_lowercase()
-                    .strip_prefix("content-length:")
-                    .map(|v| v.trim().parse().unwrap())
-            })
-            .unwrap();
-        let mut body = vec![0; length];
-        socket.read_exact(&mut body).unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let body = request_body(&mut socket);
         assert_eq!(body["prompt"], "secret from stdin");
         socket.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{\"response\":\"ok\",\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":1,\"eval_count\":1}\n").unwrap();
     });

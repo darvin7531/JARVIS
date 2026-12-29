@@ -7,11 +7,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: 1.89.0
           components: rustfmt, clippy
+      - name: Check R15 concurrent inbox
+        run: cargo test --locked --test r11_proactive inbox_reads_committed -- --nocapture
+      - name: Check R15 installation and recovery
+        run: cargo test --locked --test r15_deployment -- --nocapture
       - name: Check R14 Control Center
         run: |
           cargo test --locked --no-fail-fast --test scheduler_worker --test r09_context center_ -- --nocapture

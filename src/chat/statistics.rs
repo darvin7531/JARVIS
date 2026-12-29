@@ -124,7 +124,7 @@ WITH peaks AS (
            c.run, c.role, c.started_ms, c.latency_ms, c.ok, c.input, c.output, c.usd, p.peak
     FROM inference_budget b LEFT JOIN observations.calls c ON c.reservation=b.id
     LEFT JOIN peaks p ON p.reservation=b.id
-    LEFT JOIN observations.runs r ON r.id=c.run WHERE b.id>0
+    LEFT JOIN observations.runs r ON r.id=c.run WHERE b.id>=0
 ), attempts AS (
     SELECT *, lag(tier) OVER (PARTITION BY task_id,revision ORDER BY id) AS prior FROM ledger
 ), cohort AS (
@@ -217,6 +217,13 @@ mod tests {
         assert_eq!(report["groups"][0]["input_tokens"], 10);
         assert_eq!(report.as_object().unwrap().len(), 1);
         assert!(!report.to_string().contains("private-backend"));
+        // Old databases could record the first call after a restore as ID 0.
+        Connection::open(root.join("jarvis.sqlite3"))
+            .unwrap()
+            .execute("UPDATE inference_budget SET id=0 WHERE id=?", [id])
+            .unwrap();
+        db.execute("UPDATE calls SET reservation=0", []).unwrap();
+        assert_eq!(scheduled_stats(&root, "small").unwrap(), report);
         assert!(scheduled_stats(&root, "other").is_err());
         let other = root.join("other");
         fs::create_dir(&other).unwrap();

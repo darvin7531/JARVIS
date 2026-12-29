@@ -1,5 +1,16 @@
 use super::*;
 use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
+
+pub(super) fn create_private(path: &Path) -> Result<()> {
+    fs::File::options()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|_| DENIED)?;
+    Ok(())
+}
 
 // A trusted, rolling recovery copy. Both databases use SQLite rollback journals.
 fn connect(db: &Connection, root: &Path) -> Result<()> {
@@ -25,7 +36,7 @@ pub(super) fn attach(db: &Connection, root: &Path, create: bool) -> Result<()> {
     )?;
     if create {
         if !enabled {
-            fs::File::create_new(root.join("memory.recovery")).map_err(|_| DENIED)?;
+            create_private(&root.join("memory.recovery"))?;
             connect(db, root)?;
         }
         return Ok(());
@@ -86,7 +97,7 @@ pub(super) fn restore(root: &Path, token: &str) -> Result<()> {
         return Err(DENIED);
     }
     jarvis::storage::SqliteStore::open(root).map_err(|_| DENIED)?;
-    fs::File::create_new(&staging).map_err(|_| DENIED)?;
+    create_private(&staging)?;
     let result = (|| {
         let mut db = Connection::open_with_flags(
             &staging,

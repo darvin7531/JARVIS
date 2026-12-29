@@ -365,7 +365,16 @@ fn parked_claim_isolated_from_unsettled_inference() {
     use jarvis::tool_policy::Broker;
     use std::sync::atomic::AtomicBool;
 
-    for case in ["different", "same", "legacy", "backup", "overbudget"] {
+    for case in [
+        "different",
+        "same",
+        "legacy",
+        "backup",
+        "overbudget",
+        "settled",
+        "after_approval",
+        "expired_approval",
+    ] {
         let dir =
             std::env::temp_dir().join(format!("jarvis-park-cross-{}-{case}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -408,12 +417,66 @@ fn parked_claim_isolated_from_unsettled_inference() {
                 &AtomicBool::new(false),
             )
             .unwrap();
+        if case == "different" {
+            for paused in [false, true] {
+                if paused {
+                    store.queue_pause("parked", 1, "review").unwrap();
+                }
+                assert!(store.side_busy().unwrap());
+                assert!(store
+                    .reserve_side_tokens(100, 1, ("side:review", 1))
+                    .unwrap()
+                    .is_none());
+            }
+            store.queue_resume("parked", 1).unwrap();
+        }
         let other_resource = if case == "same" {
             "mock/item"
         } else {
             "mock/other"
         };
         store.enqueue_task("uncertain", other_resource).unwrap();
+        if matches!(case, "after_approval" | "expired_approval") {
+            let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+            store.decide_tool_proposal(&proposal, true).unwrap();
+            assert!(store.claim_inference_task("uncertain").unwrap().is_none());
+            if case == "after_approval" {
+                let id = store.reserve_tokens(100, 10).unwrap().unwrap();
+                store.settle_tokens(id, 4).unwrap();
+            } else {
+                let db = rusqlite::Connection::open(dir.join("jarvis.sqlite3")).unwrap();
+                db.execute_batch(
+                    "UPDATE tool_proposals SET expires=1; UPDATE tool_approvals SET expires=1;",
+                )
+                .unwrap();
+            }
+            drop(store);
+            let mut store = SqliteStore::open(&dir).unwrap();
+            assert!(store.claim_inference_task("parked").unwrap().is_none());
+            let next = store.claim_inference_task("uncertain").unwrap();
+            assert!(
+                next.is_some(),
+                "{case}: stale approval blocked another task"
+            );
+            assert!(store.recover_exited_worker(&next.unwrap()).unwrap());
+            assert!(store.claim_inference_task("parked").unwrap().is_none());
+            drop(store);
+            std::fs::remove_dir_all(dir).unwrap();
+            continue;
+        }
+        if case == "settled" {
+            let id = store.reserve_tokens(100, 10).unwrap().unwrap();
+            store.settle_tokens(id, 4).unwrap();
+            let proposal = store.tool_proposal("proposal").unwrap().unwrap();
+            assert!(store.decide_tool_proposal(&proposal, true).is_err());
+            assert_eq!(store.tool_proposal("proposal").unwrap().unwrap(), proposal);
+            store.decide_tool_proposal(&proposal, false).unwrap();
+            assert!(!store.side_busy().unwrap());
+            assert!(store.claim_inference_task("uncertain").unwrap().is_some());
+            drop(store);
+            std::fs::remove_dir_all(dir).unwrap();
+            continue;
+        }
         let uncertain_claim = store.claim_task_identity("uncertain").unwrap().unwrap();
         if case == "legacy" {
             store.reserve_tokens(100, 10).unwrap().unwrap();

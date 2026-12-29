@@ -8,6 +8,22 @@ Pipe raw signed 16-bit little-endian mono PCM at 16 kHz to the listener. Close t
 
 Success returns one UTF-8 JSON line with `text`, `samples` and `stt_ms`. `samples` counts input samples processed, including initial silence and the endpoint pause, excluding padding. `stt_ms` measures wall time from the start of GGUF verification through model loading and decoding, excluding VAD and capture. Silence yields empty text and zero STT time without opening the GGUF. Treat nonzero status as failure; the listener emits no diagnostics containing paths, transcripts or audio. Do not log stdout. Audio stays in process memory; there is no microphone, network or recording code in the listener.
 
+## External recognizers
+
+For [a named listener](R13.md#switch-recognizers), implement the same one-turn protocol:
+
+```text
+ROOT/bin/jarvis-listen-ID MODELS THREADS [THRESHOLD_PERCENT PRE_ROLL_MS PAUSE_MS]
+```
+
+`MODELS` is `ROOT/models`. Read the PCM described above until EOF, an endpoint or the 30-second limit. Close stdin at an early endpoint. Emit exactly one final UTF-8 JSON object (at most 16 KiB including newline), then exit successfully. Example for one second of input:
+
+```json
+{"text":"Проверка","samples":16000,"stt_ms":82}
+```
+
+Keep partial results and diagnostics off stdout: output ends capture. Do not retain or forward audio or text. Check the model before use. Exit nonzero on failure. Use a single foreground process; if adapting a CLI via a launcher, replace the launcher with `exec` so cancellation stops the recognizer. The controller supplies only `PATH=/usr/bin:/bin` and `LANG=C.UTF-8` in the environment. Configure engine-specific options on the recognizer side. `--repeat` below is specific to the default helper, not required by the interface.
+
 ## Tune and measure
 
 ```text

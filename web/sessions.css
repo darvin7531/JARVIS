@@ -1,0 +1,12 @@
+fieldset.session-bar,fieldset.session-options{border:0;margin:0;padding:0;min-width:0;gap:8px}
+.session-bar .row,.session-options .row{gap:8px}
+.session-bar button{font-size:14px;padding:8px 11px}
+.session-bar>.check{justify-self:start}
+.session-options .check{align-items:center}
+.session-options small:empty,.session-dialog .failure:empty,.session-results:empty{display:none}
+.session-dialog{color:var(--text);width:min(620px,94vw);max-height:88dvh}
+.session-dialog::backdrop{background:#000a}
+.session-dialog form.row{align-items:end}
+.session-results{overflow:auto;max-height:48dvh;gap:6px;padding:5px;margin:-5px}
+.session-results button{text-align:left;unicode-bidi:plaintext;justify-content:start}
+.session-note{white-space:pre-wrap;overflow-wrap:anywhere}

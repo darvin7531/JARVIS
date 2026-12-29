@@ -1,0 +1,65 @@
+name: Small server build
+on:
+  push:
+    paths: ['scripts/build-full.sh', 'native/**', 'deploy/standalone/**', 'deploy/web/**', 'web/**', 'tests/fixtures/r16_compose.sh', 'rust-toolchain.toml', '.github/workflows/small-build.yml']
+  pull_request:
+    paths: ['scripts/build-full.sh', 'native/**', 'deploy/standalone/**', 'deploy/web/**', 'web/**', 'tests/fixtures/r16_compose.sh', 'rust-toolchain.toml', '.github/workflows/small-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  full:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.89.0
+      - name: Build under a 3 GiB / 2 CPU limit without swap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build libssl-dev nlohmann-json3-dev
+          sudo systemd-run --wait --pipe --collect --uid="$(id -u)" --working-directory="$PWD" \
+            -p MemoryMax=3G -p MemorySwapMax=0 -p CPUQuota=200% \
+            --setenv=HOME="$HOME" --setenv=PATH="$PATH" /bin/bash scripts/build-full.sh
+      - name: Start the packaged Core and check relocated speech binaries
+        run: |
+          set -euo pipefail
+          umask 077
+          rev=$(git rev-parse HEAD)
+          out="dist/$rev"
+          (cd "$out" && sha256sum --strict -c SHA256SUMS)
+          work=$(mktemp -d)
+          tar -xf "$out/jarvis-linux-x86_64-$rev.tar.gz" -C "$work"
+          tar -xf "$out/jarvis-speech-linux-x86_64-$rev.tar.gz" -C "$work"
+          cd "$work"
+          (cd "jarvis-linux-x86_64-$rev" && sha256sum --strict -c SHA256SUMS)
+          core="./jarvis-linux-x86_64-$rev/jarvis"
+          "$core" --version | grep -F "$rev"
+          "$core" setup "$work/empty"
+          "$core" doctor "$work/empty"
+          test ! -e models
+          for helper in bin/jarvis-listen bin/jarvis-speak; do
+            status=0
+            "$helper" </dev/null || status=$?
+            test "$status" = 2
+          done
+          du -sh "$GITHUB_WORKSPACE/dist/$rev"
+      - name: Check packaged daemon IPC, speech, optional Qwen chat and restart
+        run: bash tests/fixtures/r16_compose.sh
+      - name: Save the verified web release
+        if: success() && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: jarvis-web-${{ github.sha }}
+          path: |
+            dist/${{ github.sha }}/*.tar.gz
+            dist/${{ github.sha }}/compose.yaml
+            dist/${{ github.sha }}/start.sh
+            dist/${{ github.sha }}/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7

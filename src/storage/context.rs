@@ -25,7 +25,11 @@ pub(super) fn discard(db: &Connection, task: &str, revision: i64) -> Result<(), 
 pub(super) fn side_busy(db: &Connection) -> Result<bool, StorageError> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM agent_runtime WHERE pending=1 AND terminal=0 AND closed=0)
-         OR EXISTS(SELECT 1 FROM task_queue WHERE state='running' OR (foreground=1 AND state='queued'))",
+         OR EXISTS(SELECT 1 FROM task_queue WHERE state='running' OR (foreground=1 AND state='queued'))
+         OR EXISTS(SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key
+                   AND p.task_id=q.task_id AND p.revision=q.revision
+                   WHERE q.state IN ('waiting_approval','paused','queued')
+                   AND p.status IN ('pending','approved') AND p.expires>unixepoch())",
         [],
         |r| r.get(0),
     )?)

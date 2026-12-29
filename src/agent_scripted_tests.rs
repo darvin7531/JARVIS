@@ -50,7 +50,7 @@ fn configured_worker_uses_owner_snapshot_and_preserves_approval_binding() {
 #[test]
 fn invalid_worker_entries_do_not_starve_valid_claims() {
     use std::sync::mpsc;
-    for case in ["expired_queued", "malformed_queued", "expired_closed", "malformed_closed"] {
+    for case in ["expired_queued", "malformed_queued", "expired_closed", "malformed_closed", "expired_foreground"] {
         let root = std::env::temp_dir().join(format!("r07-scan-{}-{case}", std::process::id()));
         let mut store = SqliteStore::create(&root).unwrap();
         store.initialize_tool_budget(4).unwrap();
@@ -68,6 +68,9 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
             std::fs::write(root.join(format!("{task}-owner.json")), owner.to_string()).unwrap();
             std::fs::write(root.join(format!("{task}-script.json")), script.to_string()).unwrap();
         }
+        if case == "expired_foreground" {
+            store.set_task_policy("first", None, true, 3).unwrap();
+        }
         drop(store);
         let db = rusqlite::Connection::open(root.join("jarvis.sqlite3")).unwrap();
         db.execute_batch("INSERT INTO mock_state(resource,value,data_class) VALUES ('mock/first','original','public'),('mock/second','original','public')").unwrap();
@@ -79,6 +82,18 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
             assert_eq!(crate::worker::run(worker.as_os_str(), false), Ok(()));
         }
         let first = root.join("first-owner.json");
+        if case == "expired_foreground" {
+            std::fs::write(&worker, json!({"store":root,"owners":[entry("first")]}).to_string()).unwrap();
+            let mut stale: serde_json::Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
+            stale["expires_unix"] = json!(1);
+            std::fs::write(root.join("stale.json"), stale.to_string()).unwrap();
+            let other = root.join("other-worker.json");
+            let copy = json!({"owner":root.join("stale.json"),"config":root.join("unused-config.json")});
+            std::fs::write(&other, json!({"store":root,"owners":[entry("second"),copy]}).to_string()).unwrap();
+            assert_eq!(crate::worker::run(other.as_os_str(), false), Err("agent_expired"));
+            let store = SqliteStore::open(&root).unwrap();
+            assert_eq!(store.queue_inspect("second").unwrap().unwrap().0, "queued");
+        }
         if case.starts_with("expired") {
             let mut owner: serde_json::Value = serde_json::from_slice(&std::fs::read(&first).unwrap()).unwrap();
             owner["expires_unix"] = json!(1);
@@ -87,7 +102,12 @@ fn invalid_worker_entries_do_not_starve_valid_claims() {
             std::fs::write(&first, "{").unwrap();
         }
         let bad_entry = json!({"owner":root.join("first-owner.json"),"config":root.join("unused-config.json")});
-        std::fs::write(&worker, json!({"store":root,"owners":[bad_entry,entry("second")]}).to_string()).unwrap();
+        let owners = if case == "expired_foreground" {
+            vec![entry("second"), bad_entry]
+        } else {
+            vec![bad_entry, entry("second")]
+        };
+        std::fs::write(&worker, json!({"store":root,"owners":owners}).to_string()).unwrap();
         let (claimed, claimed_rx) = mpsc::channel();
         let (release, release_rx) = mpsc::channel();
         let thread = std::thread::spawn(move || {

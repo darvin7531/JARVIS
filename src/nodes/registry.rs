@@ -121,7 +121,7 @@ pub(crate) fn observation(root: &Path, id: &str, cap: Capability) -> Result<Opti
     Ok(value.map(|(at, metric)| (at as u64, metric as u64)))
 }
 
-fn queue(db: &Connection, root: &Path, id: &str, name: &str, ttl: &str, at: i64) -> Result<Value> {
+fn queue(db: &Connection, root: &Path, id: &str, name: &str, ttl: &str, at: i64) -> Result<i64> {
     let (target, generation) = authorized(db, root, id)?;
     if !target.capabilities.contains(&capability(name)?) {
         return Err(DENIED);
@@ -148,7 +148,7 @@ fn queue(db: &Connection, root: &Path, id: &str, name: &str, ttl: &str, at: i64)
         [id, id],
     )
     .map_err(|_| STORAGE)?;
-    Ok(json!({"sequence":sequence,"state":"queued"}))
+    Ok(sequence)
 }
 
 fn pending(db: &Connection, root: &Path, id: &str, generation: i64, sequence: i64) -> Result<()> {
@@ -165,14 +165,31 @@ fn pending(db: &Connection, root: &Path, id: &str, generation: i64, sequence: i6
     active.then_some(()).ok_or(DENIED)
 }
 
-fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
+pub(crate) fn panel_read(root: &Path, id: &str, name: &str) -> Result<Value> {
+    if !valid_id(id) {
+        return Err(DENIED);
+    }
+    sync(&mut open(root)?, root, id, Some(name))
+}
+
+fn sync(db: &mut Connection, root: &Path, id: &str, read: Option<&str>) -> Result<Value> {
     let (target, generation) = authorized(db, root, id)?;
     let lock = create(&root.join(format!("{id}.sync.lock")))?;
     lock.try_lock().map_err(|_| "node_busy")?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| STORAGE)?;
-    expire(&tx, id, now()? as i64)?;
+    let at = now()? as i64;
+    expire(&tx, id, at)?;
+    // Admission and FIFO selection share one write transaction. Never drain an older read.
+    let expected = if let Some(name) = read {
+        if !matches!(target.transport, Transport::Ssh(_)) {
+            return Err(DENIED);
+        }
+        Some(queue(&tx, root, id, name, "30000", at)?)
+    } else {
+        None
+    };
     let row = tx
         .query_row(
             "SELECT seq,capability,nonce,queued,expires FROM commands
@@ -191,9 +208,15 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
         .optional()
         .map_err(|_| STORAGE)?;
     let Some((sequence, name, nonce, queued, expires)) = row else {
+        if read.is_some() {
+            return Err(DENIED);
+        }
         tx.commit().map_err(|_| STORAGE)?;
         return Err("node_empty");
     };
+    if expected.is_some_and(|seq| seq != sequence) {
+        return Err("node_busy");
+    }
     let capability = capability(&name)?;
     if !target.capabilities.contains(&capability) || authorized(&tx, root, id)?.1 != generation {
         return Err(DENIED);
@@ -207,6 +230,9 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
         expires_ms: expires as u64,
         nonce,
     };
+    if read.is_some() {
+        crate::panel::node_allowed(root)?;
+    }
     tx.commit().map_err(|_| STORAGE)?;
     let result = exchange(root, &target, &request, || {
         pending(db, root, id, generation, sequence)
@@ -233,7 +259,11 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
                 params![at, id],
             )
             .map_err(|_| STORAGE)?;
-            Ok(json!({"sequence":sequence,"state":"done"}))
+            if read.is_some() {
+                Ok(json!({"id":id,"capability":name,"value":response.value}))
+            } else {
+                Ok(json!({"sequence":sequence,"state":"done"}))
+            }
         }
         Err(error) => {
             expire(&tx, id, at)?;
@@ -249,7 +279,7 @@ fn sync(db: &mut Connection, root: &Path, id: &str) -> Result<Value> {
 pub(super) fn command(root: &Path, op: &str, id: &str, args: &[&str]) -> Result<Value> {
     let mut db = open(root)?;
     if op == "sync" && args.is_empty() {
-        return sync(&mut db, root, id);
+        return sync(&mut db, root, id, None);
     }
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -286,7 +316,10 @@ pub(super) fn command(root: &Path, op: &str, id: &str, args: &[&str]) -> Result<
             .map_err(|_| STORAGE)?;
             json!({"revoked":id})
         }
-        ("queue", [name, ttl]) => queue(&tx, root, id, name, ttl, at)?,
+        ("queue", [name, ttl]) => {
+            let sequence = queue(&tx, root, id, name, ttl, at)?;
+            json!({"sequence":sequence,"state":"queued"})
+        }
         ("cancel", [seq]) => {
             let seq: i64 = seq.parse().map_err(|_| DENIED)?;
             let changed = tx.execute(

@@ -93,6 +93,73 @@ fn scheduled_notice_survives_restart_yields_to_foreground_and_is_delivered_once(
 }
 
 #[test]
+fn expired_owner_of_a_closed_task_does_not_block_idle_notifications() {
+    let w = Workspace::new("expired-owner");
+    w.config(json!({"rules":[reminder()]}));
+    let mut store = SqliteStore::open(&w.0).unwrap();
+    let task = Task {
+        id: "old".into(),
+        title: "old".into(),
+        version: 1,
+    };
+    store.create_task(&task, "created", &[]).unwrap();
+    store.enqueue_task("old", "mock/item").unwrap();
+    let owner = w.0.join("old.json");
+    let plan = json!({
+        "store":w.0,"task":"old","revision":1,"approval":"read","read_approval":"verify",
+        "resource":"mock/item","data_class":"public","permitted_text":"","expected":"",
+        "expires_unix":1,"context":"Read the item."
+    });
+    fs::write(&owner, plan.to_string()).unwrap();
+    let path = w.0.join("worker.json");
+    let config = json!({"store":w.0,"proactive":true,
+        "owners":[{"owner":owner,"config":w.0.join("models.json")}]});
+    fs::write(&path, config.to_string()).unwrap();
+    let pass = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+            .args(["worker", "--once", "--config"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("worker entry 0 rejected: agent_expired"));
+        assert!(stderr.contains(r#"{"error":"agent_expired"}"#));
+    };
+    pass();
+    assert_eq!(w.run("inbox")["notifications"], json!([]));
+    assert!(store.claim_task("old").unwrap());
+    store
+        .close_recovered_task(
+            "old",
+            jarvis::storage::RecoveryOutcome::NotExecuted,
+            "owner confirmed no dispatch",
+        )
+        .unwrap();
+    w.run("pause");
+    pass();
+    assert_eq!(w.run("inbox")["notifications"], json!([]));
+    w.run("resume");
+    let mut mixed = config.clone();
+    mixed["owners"].as_array_mut().unwrap().push(json!({
+        "owner":w.0.join("missing.json"),"config":w.0.join("models.json")
+    }));
+    fs::write(&path, mixed.to_string()).unwrap();
+    pass();
+    assert_eq!(w.run("inbox")["notifications"], json!([]));
+    fs::write(&path, config.to_string()).unwrap();
+    pass();
+    pass();
+    let inbox = w.run("inbox");
+    assert_eq!(inbox["notifications"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["notifications"][0]["rule"], "review");
+    assert_eq!(inbox["notifications"][0]["outcome"], "notified");
+    let state = json!(store.queue_diagnose("old").unwrap().unwrap());
+    assert_eq!(state["state"], "closed");
+    assert_eq!(state["claim_generation"], 1);
+}
+
+#[test]
 fn policy_controls_do_not_reset_dedup_or_authorize_a_write() {
     let w = Workspace::new("controls");
     let mut rule = reminder();
@@ -119,6 +186,19 @@ fn policy_controls_do_not_reset_dedup_or_authorize_a_write() {
     w.config(json!({"rules":[rule]}));
     w.call("tick", &[], false);
     assert_eq!(w.run("inbox")["notifications"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn inbox_reads_committed_notices_while_workers_hold_write_reservations() {
+    let w = Workspace::new("readers");
+    w.config(json!({"rules":[reminder()]}));
+    w.run("tick");
+    for name in ["jarvis.sqlite3", "proactive.sqlite3"] {
+        let db = rusqlite::Connection::open(w.0.join(name)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(w.run("inbox")["notifications"][0]["rule"], "review");
+        db.execute_batch("ROLLBACK").unwrap();
+    }
 }
 
 #[test]

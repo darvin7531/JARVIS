@@ -70,20 +70,74 @@ fn open(root: &Path, init: bool) -> Result<Connection> {
         return Err(DENIED);
     }
     // Never initialize over a lost primary with an existing recovery journal.
-    if init && !root.join("memory.sqlite3").exists() && root.join("memory.recovery").exists() {
-        return Err(DENIED);
+    let path = root.join("memory.sqlite3");
+    if init && !path.try_exists().map_err(|_| DENIED)? {
+        if root
+            .join("memory.recovery")
+            .try_exists()
+            .map_err(|_| DENIED)?
+        {
+            return Err(DENIED);
+        }
+        recovery::create_private(&path)?;
     }
-    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-    if init {
-        flags |= OpenFlags::SQLITE_OPEN_CREATE;
-    }
-    let mut db = Connection::open_with_flags(root.join("memory.sqlite3"), flags)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    let mut db = Connection::open_with_flags(path, flags)?;
     db.execute_batch(
         "PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON; PRAGMA trusted_schema=OFF;",
     )?;
     schema(&mut db, init)?;
     recovery::attach(&db, root, false)?;
     Ok(db)
+}
+
+/// Offline diagnosis must not run schema migrations, install triggers or create a recovery file.
+pub(crate) fn inspect(root: &Path) -> Result<()> {
+    let read = |name: &str| -> Result<Connection> {
+        let path = root.join(name);
+        crate::world::owner_file(&path).map_err(|_| DENIED)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let db = Connection::open_with_flags(path, flags)?;
+        db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+        if db.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? != "ok" {
+            return Err(DENIED);
+        }
+        Ok(db)
+    };
+    let db = read("memory.sqlite3")?;
+    if db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? != records::VERSION {
+        return Err(DENIED);
+    }
+    db.prepare("SELECT entries.revision, entries.kind, hosts.alias, bundles.digest, persona.profile FROM entries, hosts, bundles, persona LIMIT 0")?;
+    let enabled: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='recovery_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if enabled {
+        let rescue = read("memory.recovery")?;
+        // Restore uses positional INSERT ... SELECT *, so column order matters too.
+        for (primary, copy) in [
+            ("SELECT * FROM entries", "SELECT * FROM saved"),
+            ("SELECT * FROM hosts", "SELECT * FROM aliases"),
+        ] {
+            let original = db.prepare(primary)?;
+            let saved = rescue.prepare(copy)?;
+            if original.column_names().ne(saved.column_names()) {
+                return Err(DENIED);
+            }
+        }
+        let token: String = db.query_row("SELECT token FROM recovery_id", [], |r| r.get(0))?;
+        if rescue.query_row("SELECT token FROM anchor", [], |r| r.get::<_, String>(0))? != token {
+            return Err(DENIED);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn prepare(root: &Path, init: bool) -> Result<()> {
+    open(root, init)?;
+    Ok(())
 }
 
 fn schema(db: &mut Connection, init: bool) -> Result<()> {
@@ -422,6 +476,9 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
     } else {
         (root, args.as_slice())
     };
+    if action == "backup" && !args.is_empty() {
+        return Err(Error::InvalidArguments);
+    }
     if let ("restore", [token]) = (action, args) {
         return recovery::restore(root, token);
     }
@@ -439,8 +496,7 @@ pub fn run(args: impl Iterator<Item = OsString>) -> Result<()> {
         } else {
             jarvis::storage::SqliteStore::open(root).map_err(|_| DENIED)?;
         }
-        open(root, true)?;
-        return Ok(());
+        return prepare(root, true);
     }
     if let ("stage", [host, proposal, owner]) = (action, args) {
         let proposal = formula::delegated::read(Path::new(proposal))?;

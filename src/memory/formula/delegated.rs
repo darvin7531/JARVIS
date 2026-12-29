@@ -47,6 +47,9 @@ pub(in crate::memory) fn read(path: &Path) -> Result<String> {
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_string(&mut text)
         .map_err(|_| DENIED)?;
+    if text.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(DENIED);
+    }
     Ok(text)
 }
 

@@ -19,7 +19,40 @@ pub(super) struct Window {
 
 #[derive(Deserialize, PartialEq)]
 struct Workspace {
-    id: i64,
+    #[serde(default, deserialize_with = "present")]
+    id: Option<i64>,
+    #[serde(default, deserialize_with = "present")]
+    address: Option<String>,
+    #[serde(rename = "type", default, deserialize_with = "present")]
+    kind: Option<String>,
+}
+
+// Only an omitted field selects a different IPC format, never an explicit null.
+fn present<'de, D, T>(data: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(data).map(Some)
+}
+
+impl Workspace {
+    fn valid(&self) -> bool {
+        match (self.id, self.kind.as_deref(), self.address.as_deref()) {
+            // Before 0.57, named and special workspaces had negative IDs.
+            (Some(id), None, None) => id != -1 && id != 0,
+            (Some(id), Some("normal"), Some(address)) => {
+                id > 0 && id <= i64::from(u32::MAX) && address == id.to_string()
+            }
+            (None, Some("normal"), Some(address)) => {
+                !address.trim().is_empty() && !address.bytes().all(|b| b.is_ascii_digit())
+            }
+            (None, Some("special"), Some(address)) => address
+                .strip_prefix("special:")
+                .is_some_and(|name| !name.trim().is_empty()),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -90,6 +123,7 @@ impl Scene {
             || window.visible == Some(false)
             || !window.mapped
             || window.address.is_empty()
+            || !window.workspace.valid()
             || window.pid == 0
             || w < 1
             || h < 1

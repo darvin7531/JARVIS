@@ -1,0 +1,427 @@
+"""JARVIS single-owner gateway. Run behind HTTPS or through a loopback tunnel."""
+import argparse
+import asyncio
+import fcntl
+import json
+import logging
+import os
+from pathlib import Path
+import resource
+import secrets
+import shutil
+import signal
+import sqlite3
+import stat
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+from aiohttp import web
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from owner import Owner, fail
+import speech
+import assistant
+import cloud_chat
+from extensions import Extensions, require
+from team import Team
+from agent import Agent
+from sessions import Sessions
+from jobs import Jobs, READ_ONLY
+
+ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
+MAX = 2_100_000
+HEADERS = {
+    'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+    'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY',
+    'Permissions-Policy': 'camera=(),geolocation=(),microphone=(self)',
+    'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; "
+        "connect-src 'self'; media-src blob:; img-src 'self' data:; base-uri 'none'; "
+        "form-action 'none'; frame-ancestors 'none'",
+}
+
+
+def private(path):
+    st = path.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise SystemExit('Use a private state directory (0700) owned by this account.')
+
+
+def cpu():
+    with open('/proc/stat') as f:
+        fields = list(map(int, f.readline().split()[1:9]))
+    return sum(fields), sum(fields[3:5])
+
+
+async def metrics(root):
+    total, idle = cpu()
+    disk = shutil.disk_usage(root)
+    with open('/proc/meminfo') as f:
+        mem = {p[0][:-1]: int(p[1]) * 1024 for p in map(str.split, f)}
+    # The daemon may live in the network-isolated sibling container.
+    proc = await asyncio.create_subprocess_exec(binary, 'client', '--socket', root / 'daemon.sock', 'ping',
+        env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        active = await asyncio.wait_for(proc.wait(), 2) == 0
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        active = False
+    await asyncio.sleep(.2)
+    end, rest = cpu()
+    return {'cpu': round(100 * (1 - (rest - idle) / max(1, end - total)), 1),
+            'memory': [mem['MemTotal'] - mem['MemAvailable'], mem['MemTotal']],
+            'disk': [disk.used, disk.total], 'daemon': active}
+
+
+async def background_core(op, data):
+    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes','ctl.inbox'):
+        raise ValueError('invalid_background')
+    response = await invoke(None, op, data)
+    result = json.loads(response.body)
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return result['ok']
+
+
+async def invoke(request, op, data, review=None, save=None):
+    payload = json.dumps({'op': op, 'data': data}, ensure_ascii=False).encode()
+    if len(payload) > MAX:
+        return fail('too_large', 413)
+    proc = await asyncio.create_subprocess_exec(binary, 'panel-api', root, vault, cwd=state,
+        env=ENV, start_new_session=True, limit=6_000_000, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    stream = None
+    chunks = []
+    try:
+        async with asyncio.timeout(90):
+            proc.stdin.write(payload)
+            await proc.stdin.drain()
+            proc.stdin.close()
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    raise ValueError()
+                result = json.loads(line)
+                if request is not None and not owner.authorized(request):
+                    raise PermissionError()
+                if 'delta' in result and op == 'chat':
+                    if save:
+                        chunks.append(result['delta'])
+                    if stream is None:
+                        stream = web.StreamResponse(headers={'Content-Type': 'application/x-ndjson'})
+                        await stream.prepare(request)
+                    await stream.write(line)
+                    continue
+                status = await proc.wait()
+                if status != 0 and 'error' not in result:
+                    raise ValueError()
+                if review and 'proposal' in result.get('ok', {}):
+                    proposal = result['ok'].pop('proposal')
+                    result['ok'].update(await review(proposal,result['ok']['tokens']))
+                elif save and 'ok' in result and chunks and not status:
+                    # Persist only complete, metered text. Proposals and partial deltas are not history.
+                    reply = ''.join(chunks)
+                    if reply.strip():
+                        try:
+                            result['ok']['session'] = save(reply, result['ok']['tokens'])
+                        except (sqlite3.Error, ValueError, OSError):
+                            result['ok']['unsaved'] = True
+                if stream is None:
+                    return web.json_response(result, status=400 if 'error' in result else 200)
+                await stream.write((json.dumps(result)+'\n').encode())
+                return stream
+    except (TimeoutError, OSError, ValueError, PermissionError):
+        if stream is None:
+            return fail('core_unavailable', 502)
+        await stream.write(b'{"error":"stream_interrupted"}\n')
+        return stream
+    finally:
+        if proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+
+
+async def api(request):
+    if (request.headers.get('Origin') != origin or request.headers.get('X-Panel') != '1'
+            or request.content_type != 'application/json' or request.headers.get('Content-Encoding')):
+        return fail()
+    try:
+        body = await request.json()
+        if type(body) is not dict or set(body) - {'op', 'data'}:
+            return fail('invalid_request', 400)
+        op, data = body.get('op'), body.get('data', {})
+        if type(op) is not str or type(data) is not dict:
+            return fail('invalid_request', 400)
+    except (ValueError, RecursionError):
+        return fail('invalid_request', 400)
+    if op in ('login', 'setup', 'logout', 'password', 'otp.begin', 'otp.enable', 'otp.disable'):
+        session_id = owner.token
+        response = await owner.account(request, op, data)
+        if session_id != owner.token:
+            jobs.plans.preview = None
+            agent.forget()
+            if team.active():
+                team.stop()
+            else:
+                team.forget()
+        return response
+    if not owner.authorized(request):
+        return fail('login_required', 401)
+    if op not in READ_ONLY and op not in ('session.seen','session.list','session.open'):
+        owner.seen = time.monotonic()
+    if op == 'speech.install':
+        # No client-supplied URLs, executable names or installation paths.
+        if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
+            return fail('installation_unavailable', 409)
+        if not all((root / name).is_file() for name in ['panel-public', 'bin/jarvis-listen', 'bin/jarvis-speak']):
+            return fail('local_only')
+        async with downloads:
+            try:
+                await asyncio.to_thread(speech.install, root)
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+                return fail('installation_failed', 409)
+            return web.json_response({'ok': True})
+    if op == 'speech.status':
+        return web.json_response({'ok': {'installing': downloads.locked(),
+            'available': not os.path.lexists(root / 'models') and not os.path.lexists(root / 'local-only')
+                and (root / 'panel-public').is_file() and (root / 'bin/jarvis-listen').is_file()
+                and (root / 'bin/jarvis-speak').is_file()}})
+    if op == 'metrics':
+        return web.json_response({'ok': await metrics(root)})
+    if op in ('watch.pause','watch.delete'):
+        try:
+            return web.json_response({'ok':jobs.watches.handle(op,data,jobs.autonomy.saved['mode'])})
+        except ValueError:
+            return fail('stale_review',409)
+    if op in READ_ONLY:
+        try:
+            return web.json_response({'ok':await jobs.handle(op,data,None)})
+        except ValueError:
+            return fail('stale_review',409)
+    # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.
+    if op in ('session.list','session.open','session.seen'):
+        try:
+            return web.json_response({'ok':conversations.handle(op,data)})
+        except sqlite3.Error:
+            return fail('session_storage',503)
+        except ValueError as exc:
+            return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
+    if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
+                                    'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
+                                    'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog',
+                                    'autonomy.get','autonomy.save'):
+        return fail('busy',429)
+    if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
+        return fail('busy', 429)
+    if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
+                                                  'agent.start', 'agent.chat', 'agent.approve', 'agent.share',
+                                                  'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search','jobs.cloud')):
+        return fail('busy', 429)
+    if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
+        return fail('invalid_request',400)
+    async with gate:
+        async def core(operation, arguments):
+            if not owner.authorized(request):
+                raise ValueError('login_required')
+            response = await invoke(request,operation,arguments)
+            if not owner.authorized(request):
+                raise ValueError('login_required')
+            result = json.loads(response.body)
+            if 'error' in result:
+                raise ValueError(result['error'])
+            return result['ok']
+
+        session_id = owner.token
+        try:
+            if op in ('chat','agent.chat','jobs.cloud') and 'direct_send' in data:
+                # A second tab may have restored confirmation since the draft was submitted.
+                require(data.pop('direct_send') is True and (await core('provider',{})).get('direct_send') is True,
+                        'stale_review')
+                if op=='chat':
+                    require(not {'assistant','selected','autonomous'}.intersection(data),'invalid_grant')
+                else:
+                    require(data.get('selected')==cloud_chat.PUBLIC_TOOLS,'invalid_grant')
+            if op in ('autonomy.get','autonomy.save'):
+                config = await core('provider',{})
+                if op=='autonomy.get':
+                    require(not data,'invalid_request')
+                    return web.json_response({'ok':jobs.autonomy.describe(config)})
+                result = jobs.autonomy.save(data,config,jobs)
+                if result['mode']=='review' and agent.state:
+                    agent.state.pop('read_public',None)
+                return web.json_response({'ok':result})
+            if op.startswith(('jobs.','watch.')):
+                if op=='jobs.cloud':
+                    result = await cloud_chat.enqueue(jobs,conversations,core,data)
+                elif op=='jobs.start':
+                    result = await assistant.launch(jobs,conversations,extensions,core,session_id,data)
+                else:
+                    result = await jobs.handle(op,data,core,session_id)
+                if not owner.authorized(request):
+                    return fail('login_required',401)
+                return web.json_response({'ok':result})
+            if op.startswith('session.'):
+                return web.json_response({'ok': conversations.handle(op, data)})
+            if op.startswith(('team.', 'agent.')):
+                runner = agent if op.startswith('agent.') else team
+                if op=='agent.chat':
+                    result = await cloud_chat.start(agent,conversations,core,session_id,data,
+                                                    review=jobs.autonomy.saved['mode']=='review')
+                else:
+                    result = await runner.handle(core, session_id, op, data)
+                if not owner.authorized(request):
+                    return fail('login_required', 401)
+                return web.json_response({'ok': result})
+            if op.startswith('ext.'):
+                async with asyncio.timeout(70):
+                    result = await extensions.handle(core,session_id,op,data)
+                if not owner.authorized(request):
+                    return fail('login_required',401)
+                return web.json_response({'ok':result})
+            save = None
+            if op=='chat' and ('assistant' in data or 'autonomous' in data):
+                require(data.pop('assistant',None) is True and 'session' in data,'invalid_request')
+                autonomous = 'autonomous' in data
+                require(not autonomous or data.pop('autonomous') is True,'invalid_request')
+                selection = data.pop('session')
+                request_data = data.copy()
+                save = conversations.begin(data,selection)
+                context = await assistant.catalog(jobs,core,request_data,selection)
+                data['tools'] = context['schemas']
+
+                async def delegate(proposal, tokens):
+                    return await assistant.propose(jobs,conversations,extensions,core,session_id,
+                                                   context,proposal,tokens,autonomous=autonomous)
+
+                return await invoke(request,op,data,delegate,save)
+            if op == 'chat' and 'session' in data:
+                selection = data.pop('session')
+                save = conversations.begin(data, selection)
+            if op=='chat' and 'selected' in data:
+                catalog = extensions.catalog(data.pop('selected'))
+                data['tools'] = [spec for spec,_ in catalog.values()]
+
+                async def review(proposal, tokens):
+                    item = catalog[proposal['name']][1]
+                    return dict(proposal=await extensions.propose(core,session_id,item,proposal['arguments']))
+
+                return await invoke(request,op,data,review,save)
+            return await invoke(request,op,data,save=save)
+        except sqlite3.Error:
+            return fail('session_storage', 503)
+        except Exception as error:
+            # Never include peer diagnostics, requests or passwords in a response or log.
+            allowed = {'watch_paused','watch_limit','invalid_source','search_failed','invalid_profile','profile_busy','profile_full','profile_duplicate','invalid_route',
+                       'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
+                       'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
+                       'invalid_grant','agent_exists','invalid_request','agent_expired',
+                       'public_required','provider_changed','budget_exhausted','invalid_provider',
+                       'provider_failed','invalid_prompt','restore_pending','core_unavailable',
+                       'offline_required','tool_budget','local_only','stale_review','invalid_extension',
+                       'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',
+                       'invalid_skill_metadata','skill_too_large','oauth_login_required','registry_full',
+                       'bad_package','invalid_skill_host','invalid_skill_encoding','bad_source','project_unknown','project_failed',
+                       'project_offline','invalid_project','node_denied','node_busy','node_offline','node_timeout'}
+            code = str(error) if isinstance(error,ValueError) else ''
+            return fail(code if code in allowed else 'extension_failed',409)
+
+
+@web.middleware
+async def host(request, handler):
+    if request.headers.get('Host') != url.netloc:
+        return fail()
+    return await handler(request)
+
+
+async def headers(request, response):
+    response.headers.update(HEADERS)
+
+
+async def session(request):
+    return web.json_response(owner.info(request))
+
+
+def static(name):
+    async def serve(request):
+        return web.FileResponse(HERE / name)
+    return serve
+
+
+def run():
+    app = web.Application(client_max_size=MAX, middlewares=[host])
+    app.on_response_prepare.append(headers)
+    app.on_cleanup.append(team.close)
+    app.on_cleanup.append(agent.close)
+    app.on_startup.append(jobs.start)
+    app.on_cleanup.append(jobs.close)
+    app.on_cleanup.append(conversations.close)
+    app.router.add_post('/api', api)
+    app.router.add_get('/session', session)
+    app.router.add_get('/', static('index.html'))
+    app.router.add_get('/oauth/callback', static('oauth.html'))
+    for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
+                 'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
+                 'autonomy.js', 'autonomy.css', 'watch.js', 'watch.css', 'notices.js', 'notices.css',
+                 'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
+                 'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css', 'cloud_chat.js']:
+        app.router.add_get('/' + name, static(name))
+    web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
+                port=8787 if args.container or secure else url.port,
+                access_log=None, print=None, shutdown_timeout=5)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    logging.disable(logging.CRITICAL)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('action', choices=['init', 'serve'])
+    parser.add_argument('--state', type=Path, required=True)
+    parser.add_argument('--binary', type=Path, required=True)
+    parser.add_argument('--origin', default='http://127.0.0.1:8787')
+    parser.add_argument('--container', action='store_true')
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    state = args.state.absolute()
+    origin = args.origin
+    url = urlsplit(origin)
+    secure = url.scheme == 'https'
+    if (not url.hostname or url.username is not None or origin != f'{url.scheme}://{url.netloc}'
+            or not secure and not (url.scheme == 'http' and url.hostname == '127.0.0.1' and url.port)):
+        raise SystemExit('Use an exact HTTPS origin or http://127.0.0.1:PORT without a trailing slash.')
+    if args.action == 'init':
+        state.mkdir(mode=0o700, exist_ok=True)
+    private(state)
+    root, vault = state / 'core', state / 'secrets'
+    lock = (state / 'panel.lock').open('a')
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    if args.action == 'init':
+        if any((state / name).exists() for name in ['core', 'secrets', 'owner.json', 'invite']):
+            raise SystemExit('State already exists; initialization requires a new directory.')
+        subprocess.run([binary, 'secret', 'init', '--store', vault], check=True, env=ENV)
+        subprocess.run([binary, 'setup', root, '--panel-public'], check=True, env=ENV)
+        if args.container:
+            for name in ('bin', 'lib', 'share'):
+                shutil.copytree(Path('/opt/speech') / name, root / name)
+        with (state / 'invite').open('x') as out:
+            out.write(secrets.token_urlsafe(24) + '\n')
+        print('Read the one-time registration code privately from', state / 'invite')
+    else:
+        private(root)
+        private(vault)
+        extensions = Extensions(state,origin)
+        team = Team(extensions)
+        agent = Agent(extensions)
+        conversations = Sessions(state)
+        owner = Owner(state, secure)
+        downloads = asyncio.Lock()
+        gate = asyncio.Lock()
+        jobs = Jobs(conversations.db, extensions, background_core,
+                    lambda: owner.profile and not (gate.locked() or agent.active() or team.active()))
+        run()

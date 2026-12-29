@@ -3,6 +3,8 @@ pub mod context;
 mod foreground;
 pub use foreground::VoiceLease;
 
+pub const SCHEMA_VERSION: i64 = 35;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{fmt, path::Path};
 
@@ -347,7 +349,7 @@ fn mock_resume_snapshot(
     revision: i64,
     binding: &[u8; 32],
 ) -> Result<Option<serde_json::Value>, StorageError> {
-    let raw: Option<String> = db.query_row("SELECT json_object('value',c.value,'binding',hex(c.binding),'live_token_hash',hex(c.live_token),'authorized',c.authorized,'consumed',c.consumed,'saved_budget_used',c.budget_used,'saved_budget_limit',c.budget_limit,'saved_budget_event',c.budget_event,'task_version',t.version,'steps',r.steps,'max_steps',r.max_steps,'failures',r.failures,'max_failures',r.max_failures,'pending',r.pending,'terminal',r.terminal,'closed',r.closed,'budget_used',b.used,'budget_limit',b.call_limit,'budget_event',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'),'pending_tools',(SELECT count(*) FROM tool_executions WHERE pending=1),'pending_inference',(SELECT count(*) FROM inference_budget WHERE pending=1),'inference_tokens',(SELECT coalesce(sum(tokens),0) FROM inference_budget WHERE id>0),'inference_limit',(SELECT tokens FROM inference_budget_limit WHERE id=1),'inference_audit',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='inference'),'inference_generation',(SELECT coalesce(max(id),0) FROM inference_budget WHERE id>0),'event_generation',(SELECT coalesce(max(id),0) FROM events),'execution_generation',(SELECT coalesce(max(rowid),0) FROM tool_executions)) FROM mock_observation_checkpoint c JOIN tasks t ON t.id=c.task_id JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0", params![task,revision,binding.as_slice()], |r| r.get(0)).optional()?;
+    let raw: Option<String> = db.query_row("SELECT json_object('value',c.value,'binding',hex(c.binding),'live_token_hash',hex(c.live_token),'authorized',c.authorized,'consumed',c.consumed,'saved_budget_used',c.budget_used,'saved_budget_limit',c.budget_limit,'saved_budget_event',c.budget_event,'task_version',t.version,'steps',r.steps,'max_steps',r.max_steps,'failures',r.failures,'max_failures',r.max_failures,'pending',r.pending,'terminal',r.terminal,'closed',r.closed,'budget_used',b.used,'budget_limit',b.call_limit,'budget_event',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='tool'),'pending_tools',(SELECT count(*) FROM tool_executions WHERE pending=1),'pending_inference',(SELECT count(*) FROM inference_budget WHERE pending=1),'inference_tokens',(SELECT coalesce(sum(tokens),0) FROM inference_budget WHERE id>=0),'inference_limit',(SELECT tokens FROM inference_budget_limit WHERE id=1),'inference_audit',(SELECT coalesce(max(id),0) FROM budget_audit WHERE kind='inference'),'inference_generation',(SELECT coalesce(max(id),0) FROM inference_budget WHERE id>0),'event_generation',(SELECT coalesce(max(id),0) FROM events),'execution_generation',(SELECT coalesce(max(rowid),0) FROM tool_executions)) FROM mock_observation_checkpoint c JOIN tasks t ON t.id=c.task_id JOIN agent_runtime r ON r.task_id=c.task_id AND r.revision=c.revision JOIN tool_budget b ON b.id=1 WHERE c.task_id=?1 AND c.revision=?2 AND c.binding=?3 AND c.consumed=0", params![task,revision,binding.as_slice()], |r| r.get(0)).optional()?;
     let mut snapshot = raw
         .map(|s| {
             serde_json::from_str::<serde_json::Value>(&s).map_err(|_| StorageError::OperationFailed)
@@ -398,12 +400,28 @@ fn mock_locks_safe(db: &Connection) -> Result<bool, StorageError> {
     Ok(true)
 }
 
+// Claim and pre-dispatch retry must agree on which other runtimes cannot run.
+const PARKED_RUNTIME: &str = "r.pending=0 AND r.terminal=0 AND EXISTS (
+    SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key
+    AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request
+    WHERE q.task_id=r.task_id AND q.revision=r.revision AND (
+        q.state IN ('waiting_approval','paused','cancelled') OR (
+            q.state='queued' AND q.claim_token IS NULL AND p.status='approved'
+            AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id=p.approval_id
+                AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request
+                AND a.expires=p.expires AND a.consumed=0)
+            AND (p.expires<=unixepoch() OR EXISTS (SELECT 1 FROM inference_budget b
+                WHERE b.id>q.claim_budget_id AND b.pending=0))
+        )
+    )
+)";
+
 fn budget_within_limit(db: &Connection) -> Result<bool, StorageError> {
     Ok(db.query_row("SELECT NOT EXISTS(SELECT 1 FROM inference_budget WHERE pending=1) OR coalesce((SELECT sum(tokens) <= (SELECT tokens FROM inference_budget_limit WHERE id=1) FROM inference_budget), 0)", [], |r| r.get(0))?)
 }
 
 fn agent_has_unresolved_execution(db: &Connection, task: &str) -> Result<bool, StorageError> {
-    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id WHERE e.pending=1 AND (a.task_id=?1 OR a.task_id IS NULL)) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending=1 AND id>0 AND (task_id=?1 OR task_id IS NULL))", [task], |r| r.get(0))?)
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM tool_executions e LEFT JOIN tool_approvals a ON a.id=e.approval_id WHERE e.pending=1 AND (a.task_id=?1 OR a.task_id IS NULL)) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending=1 AND id>=0 AND (task_id=?1 OR task_id IS NULL))", [task], |r| r.get(0))?)
 }
 
 fn independent_pending(db: &Connection, task: &str, resource: &str) -> Result<bool, StorageError> {
@@ -721,7 +739,7 @@ impl SqliteStore {
     }
 
     pub fn claim_task_identity(&mut self, task: &str) -> Result<Option<WorkerClaim>, StorageError> {
-        self.claim_task_inner(task, false)
+        self.claim_task_inner(task, false, &[])
     }
 
     /// A worker that must infer should not strand a claim while budget is blocked.
@@ -729,7 +747,17 @@ impl SqliteStore {
         &mut self,
         task: &str,
     ) -> Result<Option<WorkerClaim>, StorageError> {
-        self.claim_task_inner(task, true)
+        self.claim_task_inner(task, true, &[])
+    }
+
+    /// Ignore only expired plans observed in this pass. Foreground work
+    /// belonging to another worker and the voice lease still take priority.
+    pub fn claim_planned_task(
+        &mut self,
+        task: &str,
+        expired: &[(String, i64, String)],
+    ) -> Result<Option<WorkerClaim>, StorageError> {
+        self.claim_task_inner(task, true, expired)
     }
 
     fn try_claim(
@@ -775,7 +803,8 @@ impl SqliteStore {
                 return Ok(false);
             }
         }
-        let changed = tx.execute("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT (?2 AND r.terminal=1 AND r.pending=0) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)", params![task, consolidation])?;
+        let sql = format!("INSERT OR IGNORE INTO task_resource_locks (resource, task_id) SELECT resource, task_id FROM task_queue WHERE task_id = ?1 AND state = 'queued' AND revision = (SELECT version FROM tasks WHERE id = ?1) AND ((wait_key IS NULL AND wait_request IS NULL) OR (wait_key IS NOT NULL AND wait_request IS NOT NULL AND EXISTS (SELECT 1 FROM tool_approvals a WHERE a.id = CASE WHEN EXISTS (SELECT 1 FROM tool_proposals p WHERE p.id=task_queue.wait_key) THEN (SELECT p.approval_id FROM tool_proposals p WHERE p.id=task_queue.wait_key) ELSE task_queue.wait_key END AND a.task_id = task_queue.task_id AND a.revision = task_queue.revision AND a.request = task_queue.wait_request AND a.consumed = 0 AND a.expires > CAST(strftime('%s','now') AS INTEGER)))) AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER)) AND (SELECT count(*) FROM task_resource_locks) < (SELECT max_running FROM task_capacity WHERE id=1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE (r.task_id = ?1 AND NOT (r.revision=task_queue.revision AND r.pending=0 AND r.terminal=0 AND r.closed=0 AND task_queue.claim_budget_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.id>task_queue.claim_budget_id AND (b.pending!=1 OR b.task_id IS NULL OR b.task_id=task_queue.task_id)) AND EXISTS (SELECT 1 FROM tool_proposals p JOIN tool_approvals a ON a.id=p.approval_id AND a.task_id=p.task_id AND a.revision=p.revision AND a.request=p.request AND a.expires=p.expires WHERE p.id=task_queue.wait_key AND p.task_id=task_queue.task_id AND p.revision=task_queue.revision AND p.request=task_queue.wait_request AND p.status='approved' AND p.expires > CAST(strftime('%s','now') AS INTEGER) AND a.consumed=0))) OR (r.task_id != ?1 AND r.closed = 0 AND NOT (?2 AND r.terminal=1 AND r.pending=0) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id=a.id WHERE a.task_id=r.task_id AND e.pending=1) AND NOT EXISTS (SELECT 1 FROM inference_budget b WHERE b.pending=1 AND b.task_id=r.task_id AND b.revision=r.revision) AND NOT ({PARKED_RUNTIME}))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1)");
+        let changed = tx.execute(&sql, params![task, consolidation])?;
         Ok(changed == 1)
     }
 
@@ -783,6 +812,7 @@ impl SqliteStore {
         &mut self,
         task: &str,
         needs_inference: bool,
+        expired: &[(String, i64, String)],
     ) -> Result<Option<WorkerClaim>, StorageError> {
         let tx = self
             .db
@@ -797,14 +827,19 @@ impl SqliteStore {
                 return Ok(None);
             }
             // ponytail: scan queued foreground claims under the write lock; index eligibility if queues grow.
-            let candidates: Vec<String> = {
+            let candidates: Vec<(String, i64, String)> = {
                 let mut stmt = tx.prepare(
-                    "SELECT task_id FROM task_queue WHERE state='queued' AND foreground=1",
+                    "SELECT task_id, revision, resource FROM task_queue
+                     WHERE state='queued' AND foreground=1 AND revision IS NOT NULL",
                 )?;
-                let rows = stmt.query_map([], |r| r.get(0))?;
+                let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                 rows.collect::<Result<_, _>>()?
             };
-            for candidate in candidates {
+            for plan in candidates {
+                if expired.contains(&plan) {
+                    continue;
+                }
+                let candidate = plan.0;
                 tx.execute_batch("SAVEPOINT foreground_probe")?;
                 let eligible = Self::try_claim(&tx, &candidate, needs_inference, false);
                 tx.execute_batch("ROLLBACK TO foreground_probe; RELEASE foreground_probe")?;
@@ -815,8 +850,10 @@ impl SqliteStore {
         }
         let changed = Self::try_claim(&tx, task, needs_inference, false)?;
         if changed {
+            // Running claims used 0 for an empty ledger. Encode a real zero as -2
+            // so recovery cannot retry an older, ambiguous claim after settlement.
             tx.execute(
-                "UPDATE task_queue SET state = 'running', claim_generation = claim_generation + 1, claim_token = randomblob(32), claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) WHERE task_id = ?1",
+                "UPDATE task_queue SET state = 'running', claim_generation = claim_generation + 1, claim_token = randomblob(32), claim_budget_id = (SELECT CASE max(id) WHEN 0 THEN -2 ELSE coalesce(max(id), 0) END FROM inference_budget WHERE id >= 0) WHERE task_id = ?1",
                 [task],
             )?;
         }
@@ -877,7 +914,8 @@ impl SqliteStore {
         if revoked || !independent_tool_pending(&tx, task)? {
             return Ok(false);
         }
-        let changed = tx.execute("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT coalesce(max(id), 0) FROM inference_budget WHERE id > 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed=0 AND NOT (r.pending=0 AND r.terminal=0 AND EXISTS (SELECT 1 FROM task_queue q JOIN tool_proposals p ON p.id=q.wait_key AND p.task_id=q.task_id AND p.revision=q.revision AND p.request=q.wait_request WHERE q.task_id=r.task_id AND q.revision=r.revision AND q.state IN ('waiting_approval','paused','cancelled'))))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", [task])?;
+        let sql = format!("UPDATE task_queue SET state = 'queued' WHERE task_id = ?1 AND state = 'running' AND EXISTS (SELECT 1 FROM task_resource_locks WHERE task_id = ?1 AND resource = task_queue.resource) AND claim_budget_id IS NOT NULL AND claim_budget_id = (SELECT CASE max(id) WHEN 0 THEN -2 ELSE coalesce(max(id), 0) END FROM inference_budget WHERE id >= 0) AND revision = (SELECT version FROM tasks WHERE id = ?1) AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1) AND NOT EXISTS (SELECT 1 FROM agent_runtime r WHERE r.task_id = ?1 OR (r.closed=0 AND NOT ({PARKED_RUNTIME}))) AND NOT EXISTS (SELECT 1 FROM tool_approvals a JOIN tool_executions e ON e.approval_id = a.id WHERE a.task_id = ?1) AND (SELECT count(*) FROM events WHERE task_id = ?1 AND event = 'task_pre_dispatch_retry') < retry_limit AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))");
+        let changed = tx.execute(&sql, [task])?;
         if changed == 1 {
             tx.execute("INSERT INTO events (task_id, event, revision, occurred_at) SELECT id, 'task_pre_dispatch_retry', version, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM tasks WHERE id = ?1", [task])?;
             tx.execute("DELETE FROM task_resource_locks WHERE task_id = ?1", [task])?;
@@ -924,6 +962,22 @@ impl SqliteStore {
         Ok(())
     }
 
+    // Default directory ACLs can override umask. SQLite derives journal modes from
+    // the database, so create the file privately before the first transaction.
+    fn create_database(root: &Path) -> Result<Connection, StorageError> {
+        use rusqlite::OpenFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = root.join("jarvis.sqlite3");
+        std::fs::File::options()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|_| StorageError::OperationFailed)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        Ok(Connection::open_with_flags(path, flags)?)
+    }
+
     pub fn create(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|_| StorageError::OperationFailed)?;
@@ -934,7 +988,7 @@ impl SqliteStore {
             .create(path)
             .map_err(|_| StorageError::OperationFailed)?;
         let result = (|| {
-            let db = Connection::open(path.join("jarvis.sqlite3"))?;
+            let db = Self::create_database(path)?;
             Self::initialize(db, true)
         })();
         if result.is_err() {
@@ -943,7 +997,40 @@ impl SqliteStore {
         result
     }
 
+    fn check_database(db: &Connection, version: i64) -> Result<(), StorageError> {
+        validate_schema(db, version)?;
+        let integrity: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+        let foreign_key_error = db
+            .prepare("PRAGMA foreign_key_check")?
+            .query([])?
+            .next()?
+            .is_some();
+        if integrity != "ok" || foreign_key_error {
+            return Err(StorageError::OperationFailed);
+        }
+        Ok(())
+    }
+
     pub fn open(path: &Path) -> Result<Self, StorageError> {
+        let db = Self::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Self::initialize(db, false)
+    }
+
+    /// Validate the committed snapshot without taking a writer slot or upgrading it.
+    pub fn inspect(path: &Path) -> Result<Self, StorageError> {
+        let mut db = Self::connect(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(1))?;
+        let tx = db.transaction()?;
+        let version = tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedSchema);
+        }
+        Self::check_database(&tx, version)?;
+        tx.commit()?;
+        Ok(Self { db })
+    }
+
+    fn connect(path: &Path, flags: rusqlite::OpenFlags) -> Result<Connection, StorageError> {
         use std::os::unix::fs::PermissionsExt;
         let metadata =
             std::fs::symlink_metadata(path).map_err(|_| StorageError::OperationFailed)?;
@@ -955,11 +1042,10 @@ impl SqliteStore {
         if !db_metadata.is_file() {
             return Err(StorageError::OperationFailed);
         }
-        let db = Connection::open_with_flags(
+        Ok(Connection::open_with_flags(
             path.join("jarvis.sqlite3"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-        )?;
-        Self::initialize(db, false)
+            flags,
+        )?)
     }
 
     fn initialize(mut db: Connection, creating: bool) -> Result<Self, StorageError> {
@@ -967,20 +1053,11 @@ impl SqliteStore {
         db.execute_batch("PRAGMA foreign_keys = ON;")?;
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if !(0..=35).contains(&version) {
+        if !(0..=SCHEMA_VERSION).contains(&version) {
             return Err(StorageError::UnsupportedSchema);
         }
         if version > 0 {
-            validate_schema(&tx, version)?;
-            let integrity: String = tx.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
-            let foreign_key_error = tx
-                .prepare("PRAGMA foreign_key_check")?
-                .query([])?
-                .next()?
-                .is_some();
-            if integrity != "ok" || foreign_key_error {
-                return Err(StorageError::OperationFailed);
-            }
+            Self::check_database(&tx, version)?;
         }
         if version == 0 {
             if !creating {
@@ -1362,6 +1439,18 @@ impl SqliteStore {
                 [&proposal.task],
                 |r| r.get(0),
             )?;
+            // A settled call since parking already prevents re-claim. Keep the
+            // proposal deniable instead of issuing an unusable approval.
+            if parked
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM task_queue q JOIN inference_budget b
+                 ON b.id>q.claim_budget_id WHERE q.task_id=?1 AND b.pending=0)",
+                    [&proposal.task],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Err(StorageError::OperationFailed);
+            }
             if parked && (tx.execute("UPDATE tool_proposals SET approval_id=lower(hex(randomblob(32))) WHERE id=?1 AND status='approved' AND approval_id IS NULL", [&proposal.id])? != 1
                 || tx.execute("INSERT INTO tool_approvals (id, task_id, revision, request, expires) SELECT approval_id, task_id, revision, request, expires FROM tool_proposals WHERE id=?1 AND approval_id != id AND status='approved' AND expires > CAST(strftime('%s','now') AS INTEGER)", [&proposal.id])? != 1
                 || tx.execute("UPDATE task_queue SET state='queued' WHERE task_id=?1 AND revision=?2 AND state='waiting_approval' AND wait_key=?3 AND wait_request=?4 AND (deadline IS NULL OR deadline > CAST(strftime('%s','now') AS INTEGER))", params![proposal.task, proposal.revision, proposal.id, proposal.request])? != 1)
@@ -1643,13 +1732,21 @@ impl SqliteStore {
         Ok(())
     }
 
+    pub fn restore_pending(&self) -> Result<bool, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE id=-1 AND pending=1)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn pending_inference(&self) -> Result<Vec<serde_json::Value>, StorageError> {
         let mut stmt = self.db.prepare("SELECT id, tokens, task_id, revision FROM inference_budget WHERE pending=1 ORDER BY id")?;
         let rows = stmt.query_map([], |r| Ok(serde_json::json!({"id": r.get::<_, i64>(0)?, "tokens": r.get::<_, i64>(1)?, "task_id": r.get::<_, Option<String>>(2)?, "revision": r.get::<_, Option<i64>>(3)?})))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
-    /// Offline owner settlement for an ordinary reservation.
+    /// Offline owner settlement includes legacy reservation 0, never marker -1.
     pub fn reconcile_inference(
         &mut self,
         id: i64,
@@ -1657,7 +1754,7 @@ impl SqliteStore {
         charge: u64,
         evidence: &str,
     ) -> Result<(), StorageError> {
-        if id <= 0 {
+        if id < 0 {
             return Err(StorageError::OperationFailed);
         }
         self.reconcile_inference_row(id, expected, charge, 0, evidence)
@@ -1762,6 +1859,19 @@ impl SqliteStore {
         Ok(())
     }
 
+    // All callers honor restore markers. Panel tools also wait for inference settlement.
+    fn charge_call(db: &Connection, panel: bool) -> Result<bool, StorageError> {
+        Ok(db.execute(
+            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE pending = 1 AND (id = -1 OR ?1))",
+            [panel],
+        )? == 1)
+    }
+
+    /// Charge before dispatch; an interrupted external call may already have taken effect.
+    pub fn charge_panel_call(&mut self) -> Result<bool, StorageError> {
+        Self::charge_call(&self.db, true)
+    }
+
     /// Trusted owner establishes a workspace-wide call limit once.
     pub fn initialize_tool_budget(&mut self, limit: u64) -> Result<(), StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
@@ -1817,7 +1927,7 @@ impl SqliteStore {
             return Ok(Some(false));
         }
         let pending: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tool_executions WHERE pending = 1) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending = 1 AND id > 0)",
+            "SELECT EXISTS(SELECT 1 FROM tool_executions WHERE pending = 1) OR EXISTS(SELECT 1 FROM inference_budget WHERE pending = 1 AND id >= 0)",
             [],
             |row| row.get(0),
         )?;
@@ -1892,12 +2002,7 @@ impl SqliteStore {
         if changed != 1 {
             return Ok(Some(false));
         }
-        // A backup marker blocks admission until omitted work is reconciled.
-        let reserved = tx.execute(
-            "UPDATE tool_budget SET used = used + 1 WHERE id = 1 AND used < call_limit AND NOT EXISTS (SELECT 1 FROM inference_budget WHERE id = -1 AND pending = 1)",
-            [],
-        )?;
-        if reserved != 1 {
+        if !Self::charge_call(&tx, false)? {
             return Ok(Some(false));
         }
         tx.execute(
@@ -2055,7 +2160,8 @@ impl SqliteStore {
         task: Option<(&str, i64)>,
         claim: Option<&WorkerClaim>,
     ) -> Result<Option<i64>, StorageError> {
-        self.reserve_inference(limit, amount, task, claim, false)
+        self.reserve_inference(limit, &[amount], task, claim, false)
+            .map(|ids| ids.map(|ids| ids[0]))
     }
 
     pub fn reserve_side_tokens(
@@ -2064,19 +2170,36 @@ impl SqliteStore {
         amount: u64,
         session: (&str, i64),
     ) -> Result<Option<i64>, StorageError> {
-        self.reserve_inference(limit, amount, Some(session), None, true)
+        self.reserve_inference(limit, &[amount], Some(session), None, true)
+            .map(|ids| ids.map(|ids| ids[0]))
+    }
+
+    /// One admission, with a durable reservation per call in submission order.
+    pub fn reserve_panel_batch(
+        &mut self,
+        limit: u64,
+        amounts: &[u64],
+    ) -> Result<Option<Vec<i64>>, StorageError> {
+        if !(1..=4).contains(&amounts.len()) || amounts.contains(&0) {
+            return Err(StorageError::OperationFailed);
+        }
+        self.reserve_inference(limit, amounts, None, None, false)
     }
 
     fn reserve_inference(
         &mut self,
         limit: u64,
-        amount: u64,
+        amounts: &[u64],
         task: Option<(&str, i64)>,
         claim: Option<&WorkerClaim>,
         side: bool,
-    ) -> Result<Option<i64>, StorageError> {
+    ) -> Result<Option<Vec<i64>>, StorageError> {
         let limit = i64::try_from(limit).map_err(|_| StorageError::OperationFailed)?;
-        let amount = i64::try_from(amount).map_err(|_| StorageError::OperationFailed)?;
+        let amount = amounts
+            .iter()
+            .try_fold(0_u64, |sum, &n| sum.checked_add(n))
+            .and_then(|sum| i64::try_from(sum).ok())
+            .ok_or(StorageError::OperationFailed)?;
         let tx = self
             .db
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -2102,8 +2225,7 @@ impl SqliteStore {
         if !matches {
             return Err(StorageError::OperationFailed);
         }
-        // ponytail: one unresolved request per workspace; add a durable per-request
-        // accounting protocol before allowing concurrent provider calls.
+        // Never admit a second wave while any earlier usage is unknown.
         let pending: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM inference_budget WHERE pending = 1)",
             [],
@@ -2113,22 +2235,29 @@ impl SqliteStore {
             tx.commit()?;
             return Ok(None);
         }
-        let used: i64 = tx.query_row(
-            "SELECT coalesce(sum(tokens), 0) FROM inference_budget",
+        let (used, last): (i64, i64) = tx.query_row(
+            "SELECT coalesce(sum(tokens), 0), coalesce(max(id), 0) FROM inference_budget",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         if amount > limit || used > limit - amount {
             tx.commit()?;
             return Ok(None);
         }
-        tx.execute(
-            "INSERT INTO inference_budget (tokens, task_id, revision) VALUES (?1, ?2, ?3)",
-            params![amount, task.map(|t| t.0), task.map(|t| t.1)],
-        )?;
-        let id = tx.last_insert_rowid();
+        // SQLite's implicit rowid would follow a lone restore marker (-1) with 0.
+        let mut id = last.max(0);
+        let mut ids = Vec::with_capacity(amounts.len());
+        for &tokens in amounts {
+            let tokens = i64::try_from(tokens).map_err(|_| StorageError::OperationFailed)?;
+            id = id.checked_add(1).ok_or(StorageError::OperationFailed)?;
+            tx.execute(
+                "INSERT INTO inference_budget (id, tokens, task_id, revision) VALUES (?1, ?2, ?3, ?4)",
+                params![id, tokens, task.map(|t| t.0), task.map(|t| t.1)],
+            )?;
+            ids.push(id);
+        }
         tx.commit()?;
-        Ok(Some(id))
+        Ok(Some(ids))
     }
 
     pub fn inference_claim_authorized(
@@ -2144,7 +2273,7 @@ impl SqliteStore {
     pub fn settle_tokens(&mut self, id: i64, tokens: u64) -> Result<(), StorageError> {
         let tokens = i64::try_from(tokens).map_err(|_| StorageError::OperationFailed)?;
         if self.db.execute(
-            "UPDATE inference_budget SET tokens = ?1, pending = 0 WHERE id = ?2 AND id != -1 AND pending = 1",
+            "UPDATE inference_budget SET tokens = ?1, pending = 0 WHERE id = ?2 AND id >= 0 AND pending = 1",
             params![tokens, id],
         )? != 1
         {
@@ -2228,6 +2357,24 @@ impl SqliteStore {
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The unverified result and terminal failure commit together, before child cancellation.
+    pub fn workflow_failure_before_cancel(
+        &self,
+        parent: &str,
+        child: &str,
+    ) -> Result<bool, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_runtime r JOIN events e
+             ON e.task_id=r.task_id AND e.revision=r.revision
+             WHERE r.task_id=?2 AND r.revision=1 AND r.terminal=1 AND r.pending=0 AND r.failures=1
+             AND CASE WHEN json_valid(e.event) THEN json_extract(e.event,'$.type') END='workflow_result'
+             AND e.id < (SELECT min(id) FROM events WHERE task_id=?1 AND revision=2
+                         AND event='workflow_cancelled'))",
+            params![parent, child],
+            |r| r.get(0),
+        )?)
     }
 
     pub fn audit_metadata(&self, task_id: &str) -> Result<Vec<AuditEvent>, StorageError> {
@@ -2959,18 +3106,22 @@ impl SqliteStore {
         {
             return Err(StorageError::OperationFailed);
         }
-        let temporary = parent.join(format!(
-            ".jarvis-backup-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&temporary)
-            .map_err(|_| StorageError::OperationFailed)?;
+        // A killed backup can leave its directory behind when a container reuses PID 1.
+        let temporary = loop {
+            let candidate = parent.join(format!(
+                ".jarvis-backup-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return Err(StorageError::OperationFailed),
+            }
+        };
         let result = (|| {
             {
-                let mut destination = Connection::open(temporary.join("jarvis.sqlite3"))?;
+                let mut destination = Self::create_database(&temporary)?;
                 destination.busy_timeout(std::time::Duration::from_millis(100))?;
                 {
                     // A separate connection owns the write reservation: the backup source

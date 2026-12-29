@@ -1,10 +1,12 @@
 # Measure the desktop voice helpers offline
 
-Run this from the repository root on the target Linux host with Python 3 (standard library). Use your own existing recordings and a trusted installation of both native helpers and their models under the same `ROOT`. The benchmark runs [Silero VAD and Parakeet Ultra Q4_K_M](R13-listen.md) and Supertonic 3 sequentially. It does not start Core, an LLM, audio capture or playback. Python is only needed for the measurement tool.
+Run this from the repository root on the target Linux host with Python 3 (standard library). Use your own existing recordings and a trusted installation of both native helpers and their models under the same `ROOT`. By default the benchmark runs [Silero VAD and Parakeet Ultra Q4_K_M](R13-listen.md) and Supertonic 3 sequentially. It does not start Core, an LLM, audio capture or playback. Python is only needed for the measurement tool.
 
 ```sh
 python3 -I scripts/voice_bench.py "$ROOT" "$CORPUS/manifest.jsonl" F2
 ```
+
+To measure `ROOT/bin/jarvis-listen-cpu`, append `cpu` after `F2`. Use the same [listener ID](R13.md#switch-recognizers) as in `voice.json`. The benchmark never reads that configuration: it uses the default listener when the ID is omitted and passes no VAD overrides. Record the selected ID with each report.
 
 Choose one installed style `F1`–`F5` or `M1`–`M5` per run. Use the same host, power mode, background load, model revisions, helper build, style and corpus order for comparisons. Record those conditions and a private corpus version alongside the aggregate report. Keep inputs unchanged during the run: the tool reads one clip at a time and reopens the manifest for each thread count. Allow for two listener starts and one synthesizer start per clip per thread count.
 

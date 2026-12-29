@@ -645,6 +645,7 @@ pub(crate) fn run_memory_read(
     calibration: Option<&str>,
 ) -> Result<(), &'static str> {
     let mut snapshot = worker_owner(path, store)?;
+    snapshot.check_expiry()?;
     let owner = &snapshot.owner;
     if owner.calibration.as_ref().map(|c| c.digest.as_str()) != calibration
         || owner.resource != format!("mock/{host}")
@@ -677,6 +678,19 @@ pub(crate) struct WorkerSnapshot {
 impl WorkerSnapshot {
     pub(crate) fn task(&self) -> &str {
         &self.owner.task
+    }
+
+    pub(crate) fn queue_key(&self) -> (String, i64, String) {
+        let owner = &self.owner;
+        (owner.task.clone(), owner.revision, owner.resource.clone())
+    }
+
+    pub(crate) fn check_expiry(&self) -> Result<(), &'static str> {
+        UNIX_EPOCH
+            .checked_add(Duration::from_secs(self.owner.expires_unix))
+            .filter(|expiry| *expiry > SystemTime::now())
+            .map(|_| ())
+            .ok_or("agent_expired")
     }
 
     pub(crate) fn review(&self, revision: i64) -> Result<serde_json::Value, &'static str> {
@@ -764,10 +778,6 @@ pub(crate) fn worker_owner(
     {
         return Err("agent_input");
     }
-    UNIX_EPOCH
-        .checked_add(Duration::from_secs(owner.expires_unix))
-        .filter(|expiry| *expiry > SystemTime::now())
-        .ok_or("agent_expired")?;
     if std::fs::canonicalize(&owner.store).map_err(|_| "agent_storage")?
         != std::fs::canonicalize(store).map_err(|_| "agent_storage")?
     {
@@ -1909,7 +1919,7 @@ fn observe_inner(
                 compact: composer::compact(owner, prompt, final_step, history),
             }
         } else if final_step {
-            Reply::Claim
+            Reply::Report
         } else {
             Reply::Decision
         };
@@ -2036,6 +2046,8 @@ fn observe_inner(
     } else {
         read(&owner.approval, &proposed)?.ok_or("agent_verify")?
     };
+    // Both checkpoint formats restore only reads. A later action can replace that evidence.
+    let mut last_was_read = proposed.tool == "read";
     if !model {
         #[cfg(test)]
         OBSERVE_AFTER_FIRST_READ.with(|hook| {
@@ -2133,11 +2145,7 @@ fn observe_inner(
                 .map(|v| composer::Completed::new(&request, v))
                 .collect()
         };
-        let mut read_index = if proposed.tool == "read" {
-            completed.len()
-        } else {
-            0
-        };
+        let mut read_index = if last_was_read { completed.len() } else { 0 };
         let mut result = None;
         for index in completed.len() as u32..owner.max_steps {
             if let Some(reads) = reads
@@ -2201,6 +2209,7 @@ fn observe_inner(
                     if value.len() > 16 * 1024 {
                         return Err("agent_input");
                     }
+                    last_was_read = request.tool == "read";
                     completed.push(composer::Completed::new(&request, &value));
                 }
                 MockResult::Claim { value } => {
@@ -2221,7 +2230,7 @@ fn observe_inner(
     } else if let Some(config) = config {
         crate::chat::agent_inference(
             config,
-            Reply::Claim,
+            Reply::Report,
             &prompt,
             &owner.context,
             class,
@@ -2344,10 +2353,10 @@ fn observe_inner(
             evidence.as_ref(),
         )
     };
-    let ask = |prompt: &str| {
+    let ask = |reply, prompt: &str| {
         crate::chat::agent_inference(
             config?,
-            Reply::Claim,
+            reply,
             prompt,
             &owner.context,
             class,
@@ -2399,7 +2408,7 @@ fn observe_inner(
                 expected,
                 independent.as_deref().ok_or("agent_verify")?,
                 reason.as_deref(),
-                ask,
+                |prompt| ask(Reply::Claim, prompt),
             );
             checks.push(v1.at(Phase::V1));
             if v1 != Verdict::Rework {
@@ -2420,7 +2429,7 @@ fn observe_inner(
                 store.append_event_at_revision(&owner.task, owner.revision, &event.to_string())
             })
             .map_err(|_| "agent_storage")?;
-        match verification::correct(&owner.context, &value, ask) {
+        match verification::correct(&owner.context, &value, |prompt| ask(Reply::Report, prompt)) {
             Ok(report) => {
                 observation.value = report.observed;
                 reason = Some(report.reason);
@@ -2529,7 +2538,8 @@ fn observe_inner(
     if !verified {
         return Err("agent_verify");
     }
-    if owner.data_class == DataClass::Public
+    if last_was_read
+        && owner.data_class == DataClass::Public
         && jarvis::storage::flat_mock(&owner.resource)
         && owner.store.join("memory.sqlite3").exists()
         && crate::memory::verified(

@@ -4,7 +4,7 @@ mod ipc;
 mod registry;
 mod ssh;
 
-pub(crate) use registry::observation;
+pub(crate) use registry::{observation, panel_read};
 
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};

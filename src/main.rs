@@ -2,9 +2,11 @@ mod agent;
 mod center;
 mod chat;
 mod daemon;
+mod deployment;
 mod diagnostics;
 mod memory;
 mod nodes;
+mod panel;
 mod privacy;
 mod proactive;
 #[allow(dead_code)]
@@ -83,6 +85,14 @@ fn run() -> Result<(), Error> {
     let mut args = env::args_os().skip(1).peekable();
     if args.peek().is_some_and(|arg| arg == "--formula-worker") {
         memory::formula::worker();
+    }
+    if args.peek().is_some_and(|arg| arg == "panel-api") {
+        std::process::exit(panel::run(args.skip(1).collect()));
+    }
+    if let Some("setup" | "doctor" | "backup" | "restore" | "migrate" | "--version") =
+        args.peek().and_then(|arg| arg.to_str())
+    {
+        return deployment::run(args.collect()).map_err(Error::Chat);
     }
     if args.peek().is_some_and(|arg| arg == "center") {
         return center::run(args.skip(1).collect()).map_err(Error::Chat);
@@ -647,7 +657,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{{\"error\":\"{}\"}}", error.code());
+            let _ = writeln!(io::stderr().lock(), "{{\"error\":\"{}\"}}", error.code());
             ExitCode::FAILURE
         }
     }

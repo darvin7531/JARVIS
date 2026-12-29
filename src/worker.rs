@@ -50,7 +50,7 @@ pub(crate) fn plan(
         .owners
         .iter()
         .filter_map(|entry| entry.prepare(root).ok())
-        .filter(|snapshot| snapshot.task() == task);
+        .filter(|snapshot| snapshot.task() == task && snapshot.check_expiry().is_ok());
     let plan = plans.next().ok_or("center_no_plan")?;
     if plans.next().is_some() {
         return Err("center_ambiguous");
@@ -103,8 +103,17 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
     let config = config(path)?;
     let mut store = SqliteStore::open(&config.store).map_err(|_| "agent_storage")?;
     let mut first_error = None;
+    let mut invalid_plan = false;
+    let mut prepared = Vec::new();
+    let mut expired = Vec::new();
     for (index, entry) in config.owners.into_iter().enumerate() {
-        let snapshot = match entry.prepare(&config.store) {
+        let snapshot = match entry.prepare(&config.store).and_then(|snapshot| {
+            if let Err(error) = snapshot.check_expiry() {
+                expired.push(snapshot.queue_key());
+                return Err(error);
+            }
+            Ok(snapshot)
+        }) {
             Ok(snapshot) => snapshot,
             Err(error) => {
                 use std::io::Write;
@@ -112,13 +121,21 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
                     std::io::stderr().lock(),
                     "worker entry {index} rejected: {error}"
                 );
+                invalid_plan |= error != "agent_expired";
                 first_error.get_or_insert(error);
                 continue;
             }
         };
-        let task = snapshot.task();
+        prepared.push((entry, snapshot));
+    }
+    // Only the shared workspace plan can establish that a priority entry expired.
+    let shared = config.store.join("worker.json").canonicalize().ok();
+    let shared_plan = shared.is_some_and(|p| std::fs::canonicalize(path).ok() == Some(p));
+    expired.retain(|key| !prepared.iter().any(|(_, plan)| plan.queue_key() == *key));
+    let skip = if shared_plan { expired.as_slice() } else { &[] };
+    for (entry, snapshot) in prepared {
         if let Some(claim) = store
-            .claim_inference_task(task)
+            .claim_planned_task(snapshot.task(), skip)
             .map_err(|_| "agent_storage")?
         {
             if let Some(report) = &report {
@@ -142,10 +159,34 @@ pub fn run(path: &OsStr, supervised: bool) -> Result<(), &'static str> {
             };
         }
     }
-    if first_error.is_none() && config.proactive {
-        return crate::proactive::tick(&config.store, &mut store)
+    if config.proactive {
+        if let Some(error) = first_error {
+            // An expired plan for a closed revision must not silence idle rules.
+            if invalid_plan || expired.is_empty() {
+                return Err(error);
+            }
+            for (task, revision, _) in &expired {
+                let current = store.queue_inspect(task).map_err(|_| error)?;
+                let Some((state, Some(r))) = current else {
+                    return Err(error);
+                };
+                if state != "closed" || r != *revision {
+                    return Err(error);
+                }
+            }
+            if store
+                .queue_status()
+                .map_err(|_| error)?
+                .iter()
+                .any(|(state, _)| matches!(state.as_str(), "queued" | "running"))
+            {
+                return Err(error);
+            }
+        }
+        let tick = crate::proactive::tick(&config.store, &mut store)
             .map(|_| ())
             .map_err(|e| e.code());
+        return first_error.map_or(tick, Err);
     }
     match first_error {
         Some(error) => Err(error),

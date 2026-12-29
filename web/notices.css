@@ -1,0 +1,6 @@
+.watch-notice{display:grid;min-width:0;gap:8px;overflow-wrap:anywhere;padding:16px 0;border-bottom:1px solid var(--line)}
+.watch-notice>.row{gap:10px;justify-content:flex-start}
+.watch-notice strong{color:var(--accent);font-weight:550}
+.watch-notice .bubble{margin:0;padding:0;white-space:pre-wrap}
+.watch-notice a{color:var(--text);text-decoration:underline;text-underline-offset:3px}
+.watch-notice a:hover{color:var(--accent)}

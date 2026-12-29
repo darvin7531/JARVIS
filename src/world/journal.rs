@@ -148,16 +148,33 @@ impl World {
         &mut self,
         db: &Connection,
         config: &Inventory,
+        edges: &[Vec<usize>],
         states: &[State],
         causes: &[Option<usize>],
         now: u64,
     ) -> Result<()> {
-        for (i, slot) in self.slots.iter_mut().enumerate() {
-            let entity = &config.entities[i];
+        for (i, entity) in config.entities.iter().enumerate() {
+            let slot = &self.slots[i];
             let Some(sample) = slot.last else { continue };
+            let mut observed_ms = sample.observed_ms;
             let transition = match (slot.incident.is_some(), states[i], causes[i]) {
                 (true, State::Up, _) => "recovered",
-                (true, State::Down, Some(j)) if j != i => "merged",
+                (true, State::Down, Some(j)) if j != i => {
+                    // A partial batch can complete the chain at an intermediate dependency.
+                    let mut seen = [false; MAX_ENTITIES];
+                    let mut stack = vec![i];
+                    while let Some(node) = stack.pop() {
+                        for &dep in &edges[node] {
+                            if !seen[dep] && causes[dep] == Some(j) {
+                                seen[dep] = true;
+                                let failure = self.slots[dep].last.ok_or(IO)?;
+                                observed_ms = observed_ms.max(failure.observed_ms);
+                                stack.push(dep);
+                            }
+                        }
+                    }
+                    "merged"
+                }
                 (false, State::Down, Some(j)) if j == i => {
                     let elapsed = sample
                         .observed_ms
@@ -176,11 +193,12 @@ impl World {
             let id: String = db
                 .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
                 .map_err(|_| IO)?;
+            let slot = &mut self.slots[i];
             let correlation_id = if transition == "opened" {
                 slot.incident = Some(id.clone());
                 id.clone()
             } else {
-                slot.closed_ms = Some(sample.observed_ms);
+                slot.closed_ms = Some(observed_ms);
                 slot.incident.take().ok_or(IO)?
             };
             let members: Vec<_> = config
@@ -196,7 +214,7 @@ impl World {
                 schema_version: 1,
                 source: entity.source.name().into(),
                 entity: entity.id.clone(),
-                observed_ms: sample.observed_ms,
+                observed_ms,
                 received_ms: now,
                 severity: if transition == "opened" {
                     "error"
@@ -271,7 +289,7 @@ pub(super) fn update(
     }
     let (states, causes) = world.projection(config, edges, at);
     if changed {
-        world.correlate(&tx, config, &states, &causes, at)?;
+        world.correlate(&tx, config, edges, &states, &causes, at)?;
         let snapshot = serde_json::to_string(&world).map_err(|_| IO)?;
         if snapshot.len() > 1_048_576 {
             return Err(BUSY);

@@ -49,6 +49,7 @@ pub(super) fn reflect(db: &Connection, host: &str, batch: &[(i64, i64)]) -> Resu
         .query_row(
             "SELECT digest,state FROM bundles WHERE host=? AND name='verify-host'
              AND (state='active' OR json_extract(content,'$.learning.episodes')=?)
+             AND (state!='draft' OR json_extract(content,'$.learning.correction') IS NULL)
              ORDER BY (state='active') DESC,id DESC LIMIT 1",
             params![host, pair.to_string()],
             |r| Ok((r.get(0)?, r.get(1)?)),

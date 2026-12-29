@@ -1,0 +1,299 @@
+"""Hosted only: Chromium → owner gateway → Core → isolated TLS peer (r30_cloud.sh)."""
+import http.server
+import r33_cloud
+import r34_watch
+import r34_browser
+import r35_route
+import r36_send
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import ssl
+import subprocess as sp
+import sys
+import threading
+import time
+import urllib.request
+
+from playwright.sync_api import expect, sync_playwright
+
+
+ORIGIN = 'http://127.0.0.1:18170'
+DEST = dict(kind='openai', base_url='https://cloud.example/v1', model='atlas-t2')
+SELECTED = [dict(builtin='memory', host='web'), dict(builtin='tasks')]
+HELLO, GREETING = 'Привет', 'Здравствуйте! Чем помочь?'
+GOAL = 'Найди заметку Atlas'
+EXCERPT = 'Открытие Atlas — 12 мая.'
+ANSWER = 'Atlas открывается 12 мая [1].'
+UNSHARED = 'непереданный-маркер'
+
+
+class Peer(http.server.BaseHTTPRequestHandler):
+    seen = []
+    key = secrets.token_urlsafe(24)
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        r34_watch.serve(self)
+
+    def do_POST(self):
+        if self.path=='/search':
+            return r34_watch.serve(self)
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        self.seen.append(body)
+        assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
+        assert self.headers['Authorization'] == 'Bearer ' + self.key
+        assert self.key not in str(body) and UNSHARED not in str(body)
+        if len(self.seen)==23:
+            assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
+            assert body['model']==DEST['model']
+            return self.respond(dict(content=GREETING),'stop')
+        if len(self.seen)==24:
+            assert body['messages']==[dict(role='user',content=GOAL)] and body['model']==DEST['model']
+            assert [t['function']['name'] for t in body['tools']]==['memory','tasks']
+            call=dict(index=0,id='lookup',type='function',
+                      function=dict(name='memory',arguments=json.dumps({'query':'Atlas'})))
+            return self.respond(dict(tool_calls=[call]),'tool_calls')
+        if len(self.seen)>13:
+            assert body['stream'] is True and len(body['messages'])==1
+            return self.respond(*r33_cloud.respond(body,EXCERPT,extra={r35_route.SHORT:r35_route.ANSWER,
+                                                                     r35_route.HARD:r33_cloud.TITLE}))
+        assert body['model'] == DEST['model'] and body['stream'] is True
+        if len(self.seen)>4:
+            assert HELLO not in str(body) and GREETING not in str(body)
+            return self.respond(*r33_cloud.respond(body,EXCERPT))
+        assert [t['function']['name'] for t in body['tools']] == ['memory', 'tasks']
+        messages = body['messages']
+        if len(self.seen) <= 2:
+            assert '12 мая' not in str(body)
+        if len(self.seen) == 1:
+            assert messages == [dict(role='user', content=HELLO)]
+            delta, finish = dict(content=GREETING), 'stop'
+        else:
+            assert HELLO not in str(body) and GREETING not in str(body)
+            if len(self.seen) in (2,4):
+                assert messages == [dict(role='user', content=GOAL)]
+                call = dict(index=0, id='lookup', type='function',
+                            function=dict(name='memory', arguments=json.dumps({'query':'Atlas'})))
+                delta, finish = dict(tool_calls=[call]), 'tool_calls'
+            else:
+                assert len(self.seen) == 3
+                prompt, action, result = messages
+                assert prompt['role'] == 'user' and GOAL in prompt['content']
+                assert action['role'] == 'assistant'
+                call, = action['tool_calls']
+                assert call['function']['name'] == 'memory'
+                assert json.loads(call['function']['arguments']) == {'query':'Atlas'}
+                assert result == dict(role='tool', tool_call_id=call['id'], content=EXCERPT)
+                delta, finish = dict(content=ANSWER), 'stop'
+        self.respond(delta,finish)
+
+    def respond(self,delta,finish):
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        for event in [{'choices':[dict(index=0, delta=delta, finish_reason=None)]},
+                      {'choices':[dict(index=0, delta={}, finish_reason=finish)]},
+                      {'choices':[], 'usage':dict(prompt_tokens=14, completion_tokens=9, total_tokens=23)}]:
+            self.wfile.write(('data: '+json.dumps(event)+'\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+
+
+def exercise(page, state):
+    requests, errors = [], []
+    page.on('pageerror', lambda error: errors.append(error))
+
+    def record(request):
+        if request.url == ORIGIN+'/api' and request.method == 'POST':
+            body = request.post_data_json
+            if body['op'] in ('chat', 'agent.chat', 'agent.approve', 'agent.share'):
+                requests.append(body)
+
+    def post(op, **data):
+        return page.request.post(ORIGIN+'/api', data=dict(op=op, data=data),
+                                 headers={'Origin':ORIGIN, 'X-Panel':'1'})
+
+    def ok(op, **data):
+        response = post(op, **data)
+        assert response.ok, (op, response.status, response.json().get('error'))
+        return response.json()['ok']
+
+    def usage(calls, tools):
+        used = ok('ctl.summary')['usage']
+        assert len(Peer.seen) == calls and used['inference']['used'] == calls * 23
+        assert used['tool']['used'] == tools
+
+    def chat():
+        page.goto(ORIGIN)
+        page.wait_for_selector('#session-new:enabled',state='attached')
+        page.wait_for_selector('#content:not([aria-busy])')
+        expect(page.locator('#chat-assistant')).to_have_count(0)
+
+    def draft(text):
+        page.fill('#draft', text)
+        page.press('#draft', 'Enter')
+        page.wait_for_selector('#cloud-confirm[open]')
+        for name in ('memory', 'tasks'):
+            expect(page.locator('#cloud-schemas')).to_contain_text(name)
+
+    def capture(suffix):
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=f'target/r30-cloud{suffix}.png', full_page=True)
+
+    assert post('jobs.cloud').status==401
+    assert post('agent.chat').status == 401
+    password=secrets.token_urlsafe(24)
+    ok('setup', invite=(state/'invite').read_text().strip(), password=password)
+    ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
+       models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
+       max_output=1024, allow_public=True)
+    ok('ctl.budget', kind='tool', expected=0, limit=20, offline=True)
+    ok('ctl.register', host='web')
+    ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
+    first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
+             'session':dict(id=None, revision=0, context=False), 'selected':SELECTED}
+    for patch in [{'class':'private'}, dict(grants=[dict(index=0, arguments={'query':'Atlas'})]),
+                  dict(destination=dict(DEST, model='atlas-t1')), dict(steps=1), dict(max_output=32), dict(autonomous=1)]:
+        refused = post('agent.chat', **(first | patch))
+        assert refused.status in (400,403,409) and refused.json()['error'] in (
+            'invalid_request','public_required','invalid_grant','provider_changed')
+    assert not ok('session.list')
+    usage(0, 0)
+
+    first['autonomous']=True
+    page.on('request', record)
+    chat()
+    draft(HELLO)
+    page.keyboard.press('Escape')
+    expect(page.locator('#draft')).to_have_value(HELLO)
+    assert not requests and not Peer.seen
+    page.click('#send')
+    page.click('#chat-public')
+    replies = page.locator('.thread .reply .bubble')
+    expect(replies).to_have_text([GREETING], timeout=20000)
+    expect(page.locator('#send')).to_be_enabled()
+    assert requests == [dict(op='agent.chat', data=first)]
+    usage(1, 0)
+    saved, = ok('session.list')
+    assert saved['count'] == 1
+    bound = dict(id=saved['id'], revision=saved['revision'], context=False)
+    second = dict(first, text=GOAL, session=bound)
+    for patch in [dict(session=dict(bound, context=True)), dict(history=[dict(text=HELLO, reply=GREETING)])]:
+        assert post('agent.chat', **(second | patch)).status in (400,403,409)
+    draft(GOAL)
+    assert len(requests) == len(Peer.seen) == 1
+    expect(page.locator('#toast')).to_be_hidden(timeout=8000)
+    capture('')
+    page.click('#chat-public')
+    page.wait_for_selector('#agent-result')
+    assert len(requests) == 2 and requests[-1] == dict(op='agent.chat', data=second)
+    assert not page.locator('#agent-approve').count()
+    usage(2, 1)
+    chat()
+    page.wait_for_selector('#agent-result')
+    expect(page.locator('#draft')).to_be_hidden()
+    assert UNSHARED in page.input_value('#agent-result')
+    assert requests[-1]['op']=='agent.chat'
+    waiting = ok('agent.status')
+    stale = post('agent.approve',id=waiting['id'],ticket=waiting['ticket'])
+    assert not stale.ok and stale.json() == {'error':'stale_review'}
+    usage(2, 1)
+    expect(page.locator('#agent-public')).not_to_be_checked()
+    page.check('#agent-public')
+    page.fill('#agent-result', EXCERPT)
+    expect(page.locator('#agent-public')).not_to_be_checked()
+    page.set_viewport_size({'width':390, 'height':844})
+    capture('-mobile')
+    assert len(Peer.seen) == 2 and ok('session.open', id=saved['id'])['count'] == 1
+    page.check('#agent-public')
+    page.click('#agent-share')
+    expect(replies.last).to_contain_text(ANSWER, timeout=20000)
+    assert [r['op'] for r in requests] == ['agent.chat','agent.chat','agent.share']
+    share = requests[-1]['data']
+    assert share['class'] == 'public' and share['text'] == EXCERPT
+    stale = post('agent.share', **share)
+    assert not stale.ok and stale.json() == {'error':'stale_review'}
+    page.set_viewport_size({'width':1360, 'height':920})
+    chat()
+    expect(replies).to_have_count(2)
+    expect(replies.last).to_contain_text(ANSWER)
+    opened = ok('session.open', id=saved['id'])
+    greeting, answer = opened['turns']
+    assert greeting['text'] == HELLO and greeting['reply'] == GREETING
+    assert answer['text'] == GOAL and answer['reply'] == ANSWER and UNSHARED not in str(opened)
+    assert [turn['tokens'] for turn in opened['turns']] == [23, 46]
+    assert len(requests) == 3 and not errors
+    usage(3, 1)
+    info=ok('autonomy.get')
+    assert info['current'] and info['current']['kind']=='openai'
+    policy=dict(revision=info['revision'],current=None,limit=2,specialists=False,reads=[],replan=False)
+    assert not post('autonomy.save',**policy,mode='independent').ok
+    ok('autonomy.save',**dict(policy,current=info['current']),mode='review')
+    draft(GOAL)
+    page.click('#chat-public')
+    page.wait_for_selector('#agent-approve')
+    usage(4, 1)
+    assert not page.locator('#agent-result').count()
+    print('R32: manual review stops before local read')
+    page.click('#agent-reject')
+    expect(page.locator('#send')).to_be_enabled()
+    def login():
+        ok('login',password=password)
+
+    def restart(auth=True):
+        global app
+        app.terminate()
+        app.wait(timeout=10)
+        app=sp.Popen(run+['serve'])
+        wait_ready()
+        if auth:
+            login()
+    r33_cloud.exercise(page,ok,post,draft,usage,first,restart)
+    r34_watch.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
+    r34_browser.exercise(page,ok,r34_watch.URL)
+    usage(13,11)
+    print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
+    r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
+    r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
+    assert not errors
+
+
+def wait_ready():
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen(ORIGIN, timeout=1):
+                break
+        except OSError:
+            time.sleep(.1)
+    else:
+        raise AssertionError('missing gateway')
+
+
+work = Path(sys.argv[1])
+assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.geteuid() != 0
+assert socket.if_nameindex() == [(1, 'lo')] and (work/'hosts').samefile('/etc/hosts')
+assert (work/'ca.pem').samefile('/etc/ssl/certs/ca-certificates.crt')
+assert socket.gethostbyname('cloud.example.') == '203.0.114.30'
+state = work/'panel'
+run = ['/usr/bin/python3','-I','web/server.py','--state',state,'--binary','target/debug/jarvis','--origin',ORIGIN]
+sp.run(run+['init'], check=True, stdout=sp.DEVNULL)
+with http.server.HTTPServer(('203.0.114.30',443), Peer) as peer, sync_playwright() as pw:
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(work/'peer.pem', work/'peer.key')
+    peer.socket = tls.wrap_socket(peer.socket, server_side=True)
+    threading.Thread(target=peer.serve_forever, daemon=True).start()
+    app = sp.Popen(run+['serve'])
+    try:
+        wait_ready()
+        browser = pw.chromium.launch(channel='chrome', headless=True)
+        exercise(browser.new_page(viewport={'width':1360, 'height':920}, locale='ru-RU'), state)
+        browser.close()
+        print('R30: isolated TLS cloud chat, consent, redaction, single charge and saved reply OK')
+    finally:
+        app.terminate()
+        app.wait(timeout=10)
+        peer.shutdown()

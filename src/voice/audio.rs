@@ -1,3 +1,4 @@
+use super::stt::Transcript;
 use super::*;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -46,23 +47,29 @@ fn launch(mut cmd: Command) -> Result<Process> {
     Ok(process)
 }
 
-fn engine(turn: &Turn<'_>, name: &str) -> Result<Process> {
-    let bin = turn.root.join("bin");
-    let dir = bin.symlink_metadata().map_err(|_| DENIED)?;
-    let path = bin.join(name);
+pub(super) fn trusted(path: &Path) -> Result<std::fs::Metadata> {
     let meta = path.symlink_metadata().map_err(|_| DENIED)?;
-    let uid = unsafe { libc::geteuid() };
-    if !dir.is_dir()
-        || !meta.is_file()
-        || dir.uid() != uid
-        || meta.uid() != uid
-        || dir.mode() & 0o022 != 0
-        || meta.mode() & 0o022 != 0
-        || meta.mode() & 0o100 == 0
-    {
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
         return Err(DENIED);
     }
-    let mut cmd = Command::new(path);
+    Ok(meta)
+}
+
+pub(super) fn executable(root: &Path, name: &str) -> Result<std::path::PathBuf> {
+    let bin = root.join("bin");
+    if !trusted(&bin)?.is_dir() {
+        return Err(DENIED);
+    }
+    let path = bin.join(name);
+    let meta = trusted(&path)?;
+    if !meta.is_file() || meta.mode() & 0o100 == 0 {
+        return Err(DENIED);
+    }
+    Ok(path)
+}
+
+fn engine(turn: &Turn<'_>, name: &str) -> Result<Process> {
+    let mut cmd = Command::new(executable(turn.root, name)?);
     cmd.env_clear()
         .env("PATH", "/usr/bin:/bin")
         .env("LANG", "C.UTF-8")
@@ -181,14 +188,6 @@ fn indicator(turn: &Turn<'_>, message: &str, id: Option<u32>) -> Result<u32> {
         .ok_or(DENIED)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Transcript {
-    pub text: String,
-    pub samples: u64,
-    pub stt_ms: u64,
-}
-
 fn progress(turn: &Turn<'_>, op: impl FnOnce() -> io::Result<usize>) -> Result<Option<usize>> {
     turn.check()?;
     match op() {
@@ -260,7 +259,7 @@ fn capture(turn: &Turn<'_>, listener: &mut Process, source: &mut dyn Read) -> Re
 }
 
 pub(super) fn listen(turn: &Turn<'_>) -> Result<Transcript> {
-    let mut listener = engine(turn, "jarvis-listen")?;
+    let mut listener = engine(turn, &turn.settings.stt.0)?;
     if turn.live {
         let id = indicator(
             turn,
@@ -280,7 +279,17 @@ pub(super) fn listen(turn: &Turn<'_>) -> Result<Transcript> {
     } else {
         capture(turn, &mut listener, &mut pipe(true)?)?;
     }
-    turn.state("recognizing");
+    turn.state("recognizing")?;
+    transcript(turn, listener)
+}
+
+pub(super) fn transcribe(turn: &Turn<'_>, mut pcm: &[u8]) -> Result<Transcript> {
+    let mut listener = engine(turn, &turn.settings.stt.0)?;
+    capture(turn, &mut listener, &mut pcm)?;
+    transcript(turn, listener)
+}
+
+fn transcript(turn: &Turn<'_>, mut listener: Process) -> Result<Transcript> {
     let mut bytes = Vec::new();
     let mut buffer = [0; CHUNK];
     let mut output = listener.0.stdout.take().ok_or(IO)?;
@@ -330,6 +339,36 @@ fn write(turn: &Turn<'_>, out: &mut dyn Write, mut bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+fn frame(turn: &Turn<'_>, speaker: &mut Process, text: &str) -> Result<Vec<u8>> {
+    let lang = phrases::language(text);
+    let mut line = json!({"lang":lang,"text":text}).to_string();
+    line.push('\n');
+    let input = speaker.0.stdin.as_mut().ok_or(IO)?;
+    let output = speaker.0.stdout.as_mut().ok_or(IO)?;
+    write(turn, input, line.as_bytes())?;
+    let mut size = [0; 4];
+    read(turn, output, &mut size)?;
+    let len = u32::from_le_bytes(size);
+    if len == 0 || len % 2 != 0 || len > 30 * 44100 * 2 {
+        return Err(ENGINE);
+    }
+    let mut buffer = vec![0; len as usize];
+    read(turn, output, &mut buffer)?;
+    Ok(buffer)
+}
+
+pub(super) fn synthesize(turn: &Turn<'_>, text: &str) -> Result<Vec<u8>> {
+    let mut speaker = engine(turn, "jarvis-speak")?;
+    let pcm = frame(turn, &mut speaker, text)?;
+    drop(speaker.0.stdin.take());
+    wait(turn, &mut speaker, Instant::now() + Duration::from_secs(5))?;
+    let mut output = speaker.0.stdout.take().ok_or(IO)?;
+    if !matches!(output.read(&mut [0]), Ok(0)) {
+        return Err(ENGINE);
+    }
+    Ok(pcm)
+}
+
 pub(super) fn play(turn: &Turn<'_>, receive: mpsc::Receiver<String>) -> Result<Playback> {
     let first = receive.recv().map_err(|_| {
         if turn.cancelled.load(Ordering::Acquire) {
@@ -340,8 +379,6 @@ pub(super) fn play(turn: &Turn<'_>, receive: mpsc::Receiver<String>) -> Result<P
     })?;
     turn.check()?;
     let mut speaker = engine(turn, "jarvis-speak")?;
-    let mut input = speaker.0.stdin.take().ok_or(IO)?;
-    let mut output = speaker.0.stdout.take().ok_or(IO)?;
     let mut device = if turn.live {
         Some(pipewire(false)?)
     } else {
@@ -356,28 +393,17 @@ pub(super) fn play(turn: &Turn<'_>, receive: mpsc::Receiver<String>) -> Result<P
         samples: 0,
     };
     for text in std::iter::once(first).chain(receive) {
-        let lang = phrases::language(&text);
-        let mut line = json!({"lang":lang,"text":text}).to_string();
-        line.push('\n');
-        write(turn, &mut input, line.as_bytes())?;
-        let mut size = [0; 4];
-        read(turn, &mut output, &mut size)?;
-        let len = u32::from_le_bytes(size);
-        if len == 0 || len % 2 != 0 || len > 30 * 44100 * 2 {
-            return Err(ENGINE);
-        }
-        let mut buffer = vec![0; len as usize];
-        read(turn, &mut output, &mut buffer)?;
+        let buffer = frame(turn, &mut speaker, &text)?;
         for chunk in buffer.chunks(2048) {
             write(turn, sink.as_mut(), chunk)?;
             if stats.samples == 0 {
                 stats.first_ms = turn.start.elapsed().as_millis() as u64;
-                turn.state("speaking");
+                turn.state("speaking")?;
             }
             stats.samples += chunk.len() as u64 / 2;
         }
     }
-    drop(input);
+    drop(speaker.0.stdin.take());
     drop(sink);
     wait(turn, &mut speaker, Instant::now() + Duration::from_secs(5))?;
     if let Some(mut player) = device {

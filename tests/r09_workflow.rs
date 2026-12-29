@@ -302,6 +302,55 @@ fn cancelled_parent_keeps_finished_evidence_and_cancels_waiting_children() {
     let saved = store.queue_inspect("wf:demo:b").unwrap().unwrap();
     assert_eq!(saved, ("cancelled".into(), Some(1)));
     assert_eq!(case.counts(), (2, 2, 2, 0));
+
+    // A verified result still requires a closed child, even with both broker outcomes.
+    case.db()
+        .execute(
+            "UPDATE task_queue SET state='cancelled' WHERE task_id='wf:demo:a'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(case.call("run", false)["nodes"], json!({}));
+}
+
+#[test]
+fn cancellation_keeps_only_failures_recorded_before_the_parent_stopped() {
+    let case = Case::new("cancel-absent", 4, json!([[read("a")], [read("b")]]));
+    case.db().execute("DELETE FROM mock_state", []).unwrap();
+    case.prepare();
+    let step = case.call("step", true);
+    assert_eq!(step["status"], "paused");
+    assert_eq!(step["nodes"]["a"]["status"], "absent");
+    let mut forged = step["nodes"]["a"].clone();
+    forged["task"] = json!("wf:demo:b");
+    SqliteStore::open(&case.root)
+        .unwrap()
+        .append_event("wf:demo:b", &forged.to_string())
+        .unwrap();
+    let cancelled = case.call("cancel", true);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["nodes"], step["nodes"]);
+    assert_eq!(case.call("run", false), cancelled);
+    // The operator's recent-event window is not the workflow history.
+    let mut store = SqliteStore::open(&case.root).unwrap();
+    for _ in 0..41 {
+        store.append_event("wf:demo:a", "note").unwrap();
+    }
+    drop(store);
+    assert_eq!(case.call("run", false), cancelled);
+
+    // Simulate a result committed between parent cancellation and child fencing.
+    let changed = case
+        .db()
+        .execute(
+            "UPDATE events SET id=(SELECT max(id)+1 FROM events)
+             WHERE task_id='wf:demo:a' AND event LIKE '%workflow_result%'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
+    assert_eq!(case.call("run", false)["nodes"], json!({}));
+    assert_eq!(case.counts(), (1, 1, 1, 0));
 }
 
 #[test]

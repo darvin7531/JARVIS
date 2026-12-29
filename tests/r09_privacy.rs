@@ -142,6 +142,15 @@ fn delegated(mode: &'static str) {
         "send"
     };
     fs::write(&input, body.to_string()).unwrap();
+    if mode == "stage" {
+        let owner = root.join("formula-owner.json");
+        let mut spec = fs::read(&owner).unwrap();
+        spec.resize(64 * 1024 + 1, b' ');
+        fs::write(&owner, &spec).unwrap();
+        assert!(!run("preview").status.success());
+        spec.pop();
+        fs::write(&owner, spec).unwrap();
+    }
     let preview: Value = serde_json::from_slice(&run("preview").stdout).unwrap();
     let mut permit = json!({"task":"ticket","revision":1,"session":"owner","child":"analysis",
         "request":preview["request"],"transport":{"fixture":peer.local_addr().unwrap().port()},

@@ -66,8 +66,8 @@ for i in range(2):
 assert sys.stdin.buffer.read() == b''
 ''')
 
-    def run(ok):
-        result = subprocess.run([sys.executable, '-I', script, root, corpus, 'F2'],
+    def run(ok, *stt):
+        result = subprocess.run([sys.executable, '-I', script, root, corpus, 'F2', *stt],
                                 capture_output=True, timeout=30)
         assert b'private' not in result.stderr + result.stdout
         if not ok:
@@ -103,6 +103,12 @@ assert sys.stdin.buffer.read() == b''
             peak = run_data[phase]['peak_kib']
             assert peak['rss'] > 0 and peak['pss'] > 0 and peak['swap'] >= 0
 
+    default = root / 'bin/jarvis-listen'
+    alternate = default.rename(root / 'bin/jarvis-listen-local-2')
+    run(True, 'local-2')
+    alternate.rename(default)
+    run(False, 'local-2')
+    run(False, '../listen')
     saved = corpus.read_bytes()
     corpus.write_text('{"private":"invalid"}')
     run(False)

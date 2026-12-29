@@ -1,0 +1,26 @@
+services:
+  core:
+    image: ${JARVIS_IMAGE:?Set JARVIS_IMAGE to the local release tag}
+    pull_policy: never
+    platform: linux/amd64
+    command: [daemon, --config, /data/private/core/worker.json, --socket, /run/jarvis/core.sock]
+    user: "10001:10001"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    ulimits:
+      core: 0
+    volumes:
+      - state:/data
+    tmpfs:
+      - /run/jarvis:rw,noexec,nosuid,nodev,size=1m,mode=0700,uid=10001,gid=10001
+    restart: unless-stopped
+    healthcheck:
+      test: [CMD, jarvis, client, --socket, /run/jarvis/core.sock, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  state:
