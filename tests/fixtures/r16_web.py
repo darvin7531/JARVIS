@@ -1,4 +1,5 @@
 """Exercise the real gateway and Core against a disposable loopback SSE provider."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -55,7 +56,7 @@ def exercise(state, peer):
         password = secrets.token_urlsafe(21)
         page.fill('#password', password)
         page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         assert not (state / 'invite').exists()
         page.screenshot(path='target/r16-models.png')
         page.click('#ollama-preset')
@@ -77,10 +78,10 @@ def exercise(state, peer):
         assert not Peer.seen
         replacement['models'] = previous['models']
         assert post({'op':'save_provider','data':replacement}).status == 200
-        page.click('[data-page=chat]')
-        page.get_by_text('Очистить чат',exact=True).click()
+        page.click('#session-new')
+        settings(page);page.get_by_text('Очистить чат',exact=True).click()
         page.fill('#draft', 'Проверка')
-        page.select_option('#tier', 't2')
+        settings(page);page.select_option('#tier', 't2');page.click('#settings-close')
         page.click('#send')
         page.get_by_text('Слышу вас.', exact=True).wait_for()
         assert len(Peer.seen) == 1 and Peer.seen[0]['model'] == 'lab-t2'
@@ -112,14 +113,14 @@ print(json.dumps(dict(text='Диктовка',samples=len(pcm)//2,stt_ms=1)))
                 page.get_by_text('Диктовать',exact=True).wait_for()
                 assert page.input_value('#draft') == 'Текст Диктовка', page.locator('#toast').inner_text()
         assert len(Peer.seen)==1
-        page.click('[data-page=memory]')
+        settings(page,'memory')
         page.get_by_label('Хост или псевдоним').fill('webtest')
         page.get_by_text('Новый хост',exact=True).click()
         page.locator('textarea').first.fill('Запись из браузера')
         page.get_by_text('Добавить',exact=True).first.click()
         page.get_by_text('Запись из браузера',exact=True).first.wait_for()
         for name in ['tasks','memory','skills','devices','automation','system','voice','security','home']:
-            page.click(f'[data-page={name}]')
+            settings(page,name)
             page.wait_for_selector('#content:not([aria-busy])')
             assert not page.locator('#content .failure').count(), name
         page.screenshot(path='target/r16-home.png')

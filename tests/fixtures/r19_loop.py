@@ -1,4 +1,5 @@
 """Authenticated Chromium, real Core and a disposable TLS MCP peer from r17_panel."""
+from panel_nav import settings
 import http.server
 import json
 import secrets
@@ -108,7 +109,7 @@ def exercise_agent(page,post,ok,calls):
         def clear(group):
             assert ok('agent.clear',id=group['id']) and ok('agent.status') is None
         def form(title):
-            page.click('[data-page=chat]')
+            page.click('#session-new')
             page.fill('#draft','/agent '+title);page.click('#send')
             assert page.input_value('#agent-goal')==title
             page.get_by_label('peer / echo',exact=False).check()
@@ -142,7 +143,7 @@ def exercise_agent(page,post,ok,calls):
         assert post('agent.share',**share,**{'class':'public'}).status>=400
         assert len(Model.seen)==5 and len(calls)==initial+3
         page.set_viewport_size({'width':1400,'height':930})
-        page.click('[data-page=extensions]');page.wait_for_selector('#ext-url')
+        settings(page,'extensions');page.wait_for_selector('#ext-url')
         clear(wait('done'))
         for name,steps,error in [('repeat-case',4,'repeated_call'),('citation-case',4,'missing_evidence'),
                                  ('limit-case',1,'step_limit')]:

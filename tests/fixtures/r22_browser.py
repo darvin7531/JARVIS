@@ -1,4 +1,5 @@
 """One background investigation through Chromium, the owner gateway and Core."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -72,13 +73,13 @@ def exercise(state, peer):
         page.goto(ORIGIN)
         page.fill('#invite',(state/'invite').read_text().strip())
         page.fill('#password',secrets.token_urlsafe(24));page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         ok('ctl.register',host='web')
         ok('ctl.note.add',host='web',text=EXCERPT+' only-in-review',public=True)
         ok('ctl.budget',kind='tool',expected=0,limit=4,offline=True)
         ok('save_provider',kind='local',base_url=f'http://127.0.0.1:{peer.server_port}/v1',
            models=dict.fromkeys(('t1','t2','t3'),'lab'),limit=100000,max_output=512,allow_public=True)
-        page.click('[data-page=agent]');page.fill('#agent-goal',GOAL)
+        settings(page,'agent');page.fill('#agent-goal',GOAL)
         assert not page.is_checked('#agent-background')
         page.get_by_label('Найти публичную заметку').check()
         page.check('#agent-consent');page.check('#agent-background')
@@ -90,7 +91,7 @@ def exercise(state, peer):
         job, = ok('jobs.list')
         assert job['status']=='review' and job['unread'] and ok('agent.status') is None
         assert len(Model.seen)==1 and ok('ctl.summary')['usage']['tool']['used']==0
-        badge = page.locator('[data-page=jobs] .jobs-badge')
+        badge = page.locator('#settings .jobs-badge')
         expect(badge).to_have_text('1',timeout=12000)
         expect(badge).to_be_visible()
         page.screenshot(path='target/r22-review.png',full_page=True)
@@ -111,15 +112,15 @@ def exercise(state, peer):
         expect(page.locator('#agent-answer')).to_have_text(ANSWER,timeout=12000)
         assert len(Model.seen)==2 and ok('jobs.open',id=job['id'])['events'][0]['shared']==EXCERPT
         page.set_viewport_size({'width':1360,'height':920})
-        page.click('[data-page=agent]');page.wait_for_selector('#agent-goal')
+        settings(page,'agent');page.wait_for_selector('#agent-goal')
         expect(badge).to_have_text('1',timeout=12000)
         expect(badge).to_be_visible()
-        page.click('[data-page=jobs]');page.click('#job-ack')
+        settings(page,'jobs');page.click('#job-ack')
         expect(page.locator('#job-ack')).to_be_hidden()
         expect(badge).to_be_hidden(timeout=12000)
         assert not ok('jobs.badge') and not ok('jobs.open',id=job['id'])['unread']
 
-        page.click('[data-page=agent]');page.fill('#agent-goal','Проверить дату повторно')
+        settings(page,'agent');page.fill('#agent-goal','Проверить дату повторно')
         page.check('#agent-background');page.get_by_label('Найти публичную заметку').check()
         page.get_by_label(GOAL,exact=False).check()
         at = (int(time.time())//60+60)*60

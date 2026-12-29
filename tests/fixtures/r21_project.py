@@ -170,6 +170,7 @@ def peer():
 
 
 def browser():
+    from panel_nav import settings
     from playwright.sync_api import sync_playwright, expect
     origin = 'http://127.0.0.1:8787'
     with sync_playwright() as pw:
@@ -191,17 +192,17 @@ def browser():
         invite = subprocess.check_output(['docker','exec',sys.argv[1],'cat','/data/private/invite'],text=True)
         login=secrets.token_urlsafe(24)
         page.fill('#invite',invite.strip());page.fill('#password',login);page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         initial = ok('ext.project')
         assert initial['available'] and not initial['allow'] and ok('ext.list')['project']==[]
         assert post('panel.node',id='lab-node',capability='heartbeat').status==400
         assert post('ext.propose',project=initial['revision'],tool='file_read',arguments={'path':'manual.txt'}).status>=400
         for extra in [dict(allow=['*']),dict(allow=['ssh_read']),dict(repo='user/..'),dict(node='host;ls'),
                       dict(allow=['file_read'],path='/data'),dict(revision='other')]:
-            settings=dict(revision=initial['revision'],allow=[],repo='',node='')
-            assert post('ext.policy',**(settings|extra)).status>=400
+            policy_data=dict(revision=initial['revision'],allow=[],repo='',node='')
+            assert post('ext.policy',**(policy_data|extra)).status>=400
         ok('ctl.budget',kind='tool',expected=0,limit=16,offline=True)
-        page.click('[data-page=project]')
+        settings(page,'project')
         for tool in ['file_read','file_create','file_search','git_status','terminal_run']:
             page.check('#allow-'+tool)
         page.click('#project-save')
@@ -218,7 +219,7 @@ def browser():
         policy=ok('ext.policy',revision=item['project'],allow=policy['allow'],repo='',node='')
         assert post('ext.execute',ticket=proposal['ticket']).status>=400
         assert ok('ctl.summary')['usage']['tool']['used']==0
-        page.click('[data-page=project]')
+        settings(page,'project')
         page.select_option('#project-tool','file_create')
         page.fill('#arg-path',args['path']);page.fill('#arg-text',args['text'])
         page.click('#project-review');page.wait_for_selector('#approve-call')
@@ -237,7 +238,7 @@ def browser():
         for tool in ['file_create','terminal_run']:
             assert post('agent.start',**task,selected=[dict(item,tool=tool)],
                         grants=[dict(index=0,arguments=args)]).json()['error']=='invalid_grant'
-        page.click('[data-page=agent]');page.fill('#agent-goal','Как называется проект в manual.txt?')
+        settings(page,'agent');page.fill('#agent-goal','Как называется проект в manual.txt?')
         page.get_by_label('Проект / file_read',exact=False).check()
         expect(page.locator('#agent-consent')).to_be_enabled()
         page.check('#agent-consent');page.click('#agent-run');page.click('#agent-approve')
@@ -256,7 +257,7 @@ def browser():
         assert ok('agent.status')['events'][0]['auto']
         assert ok('ctl.summary')['usage']['tool']['used']==4
         assert ok('session.list',query='private-field')==[]
-        page.click('[data-page=project]');page.select_option('#project-tool','terminal_run')
+        settings(page,'project');page.select_option('#project-tool','terminal_run')
         page.fill('#arg-source','print(42)');page.click('#project-review');page.click('#approve-call')
         page.get_by_text('Результат · только в браузере').wait_for()
         assert '42' in page.inner_text('#project-result')

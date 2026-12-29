@@ -1,4 +1,5 @@
 """Assign a lookup to one plan role; share only the reviewed excerpt with its checker."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -110,7 +111,7 @@ def exercise(state, peer):
         page.goto(ORIGIN)
         page.fill('#invite',(state/'invite').read_text().strip())
         page.fill('#password',secrets.token_urlsafe(24));page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         base = f'http://127.0.0.1:{peer.server_port}/v1'
         ok('ctl.budget',kind='tool',expected=0,limit=4,offline=True)
         ok('ctl.register',host='web')
@@ -121,7 +122,7 @@ def exercise(state, peer):
            limit=100000,max_output=512,allow_public=True)
         ok('jobs.profile.save',role=EDITOR,instructions='Пиши кратко.',tier='t3',max_output=256,capacity=2,steps=4,host='')
         ok('jobs.profile.save',role=LOOKUP,instructions=RULE,tier='t1',max_output=256,capacity=2,steps=3,host='web')
-        page.click('[data-page=plans]');page.fill('#plan-goal',GOAL)
+        settings(page,'plans');page.fill('#plan-goal',GOAL)
         for role in (EDITOR,LOOKUP):
             page.get_by_role('checkbox',name=role,exact=True).check()
         memory = page.get_by_role('checkbox',name='Память · web',exact=True)

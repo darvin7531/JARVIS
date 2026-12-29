@@ -1,4 +1,5 @@
 """Hosted owner gateway, disposable TLS search/pages and a tool-free comparison peer."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -112,7 +113,7 @@ def exercise(state, peer, start):
         page.goto(ORIGIN)
         page.fill('#invite',(state/'invite').read_text().strip())
         password=secrets.token_urlsafe(24)
-        page.fill('#password',password);page.click('#enter');page.wait_for_selector('#kind')
+        page.fill('#password',password);page.click('#enter');settings(page,'models');page.wait_for_selector('#kind')
         base=f'http://127.0.0.1:{peer.server_port}/v1'
         ok('save_provider',kind='local',base_url=base,models=dict.fromkeys(('t1','t2','t3'),'lead'),
            limit=100000,max_output=512,allow_public=True)
@@ -162,11 +163,11 @@ def exercise(state, peer, start):
         startup=[]
         def check_startup(route):
             if not startup and route.request.post_data_json['op']=='provider':
-                startup.append(page.is_disabled('[data-page=chat]'))
+                startup.append(page.is_disabled('#session-new'))
             route.continue_()
         page.route(ORIGIN+'/api',check_startup)
         page.reload()
-        page.click('[data-page=chat]')
+        page.wait_for_selector('#session-new:enabled',state='attached')
         page.unroute(ORIGIN+'/api',check_startup)
         assert startup==[True]
         page.fill('#draft','/research Сравни даты')

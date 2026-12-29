@@ -1,4 +1,5 @@
 """Disposable browser + real server. Never dispatch a networked provider or a real extension."""
+from panel_nav import settings
 import http.server
 import ssl
 import json
@@ -93,7 +94,7 @@ def exercise(state, peer, mcp):
         page.fill('#invite',(state/'invite').read_text().strip())
         page.fill('#password',secrets.token_urlsafe(24))
         page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         assert ok('ext.list')['servers']==[]
         page.select_option('#kind','local')
         page.fill('#endpoint',f'http://127.0.0.1:{peer.server_port}/v1')
@@ -112,7 +113,7 @@ def exercise(state, peer, mcp):
         assert blocked.json()=={'error':'local_only'}
         (state/'core/local-only').rename(marker)
         assert post('ext.prepare',name='bad',transport='http',url='https://127.0.0.1/mcp').status>=400
-        page.click('[data-page=chat]')
+        page.click('#session-new')
         page.fill('#draft','Установи скилл https://github.com/example/test/blob/main/SKILL.md')
         page.click('#send')
         assert page.input_value('#skill-url')=='https://github.com/example/test/blob/main/SKILL.md'
@@ -132,10 +133,10 @@ def exercise(state, peer, mcp):
         assert ok('ext.skills',host='web')[0]['name']=='operations'
         ok('ctl.note.add',host='web',text='browser-note: SECRET',public=True)
         ok('ctl.budget',kind='tool',expected=0,limit=2,offline=True)
-        page.click('[data-page=chat]')
-        page.click('#agent-tools')
+        page.click('#session-new')
+        settings(page);page.click('#agent-tools')
         page.check('#use-memory')
-        page.click('#apply-tools')
+        page.click('#apply-tools');page.click('#settings-close')
         page.fill('#draft','Найди browser-note')
         page.click('#send')
         page.wait_for_selector('#approve-call')
@@ -146,7 +147,7 @@ def exercise(state, peer, mcp):
         assert len(Model.seen)==1 and ok('ctl.summary')['usage']['tool']['used']==1
         assert ok('session.list',query='')==[]  # neither a proposal nor its result is a chat turn
         assert not errors,errors
-        page.click('[data-page=extensions]')
+        settings(page,'extensions')
         page.wait_for_selector('#ext-url')
         assert page.locator('nav button.selected').get_attribute('data-page')=='extensions'
         page.mouse.move(1100,50)
@@ -155,16 +156,16 @@ def exercise(state, peer, mcp):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r17-mobile.png')
         page.set_viewport_size({'width':1400,'height':930})
-        page.click('[data-page=chat]')
+        page.click('#session-new')
         page.fill('#draft',f'Подключи MCP https://peer.example:{mcp.server_port}/mcp')
         page.click('#send');page.click('#ext-prepare')
         page.check('#tool-0');page.click('#ext-install')
         page.get_by_text('Инструменты подключены',exact=True).wait_for()
         page.get_by_text('Активен',exact=True).first.wait_for()
         assert len(Model.seen)==1 and not MCP.calls
-        page.click('[data-page=chat]');page.click('#agent-tools')
+        page.click('#session-new');settings(page);page.click('#agent-tools')
         page.get_by_label('peer / echo',exact=False).check()
-        page.click('#apply-tools');page.fill('#draft','Повтори слово вызов');page.click('#send')
+        page.click('#apply-tools');page.click('#settings-close');page.fill('#draft','Повтори слово вызов');page.click('#send')
         page.wait_for_selector('#approve-call')
         assert len(Model.seen)==2 and not MCP.calls
         assert Model.seen[-1]['tools'][0]['function']['name']=='m0_peer_echo'

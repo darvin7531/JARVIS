@@ -1,4 +1,5 @@
 """Exercise durable chat through the real owner gateway, provider and a panel restart."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -71,7 +72,7 @@ def exercise(state, peer, start, stop):
         wait_panel()
         login=secrets.token_urlsafe(24)
         page.fill('#invite',(state/'invite').read_text().strip())
-        page.fill('#password',login);page.click('#enter');page.wait_for_selector('#kind')
+        page.fill('#password',login);page.click('#enter');settings(page,'models');page.wait_for_selector('#kind')
         assert chats()==[]
         url=f'http://127.0.0.1:{peer.server_port}/v1'
         page.select_option('#kind','local');page.fill('#endpoint',url)
@@ -84,12 +85,12 @@ def exercise(state, peer, start, stop):
         assert first['count']==1 and first['revision']==1
         assert Peer.seen[-1]['messages']==[dict(role='user',content='Варианты')]
         stop();start();wait_panel()
-        page.fill('#password',login);page.click('#enter');page.click('[data-page=chat]')
+        page.fill('#password',login);page.click('#enter')
         expect(page.locator('.reply .bubble')).to_have_text('1. Сервер 2. Ноутбук')
         assert not page.is_checked('#session-context') and len(Peer.seen)==1
-        page.check('#session-context');page.select_option('#tier','t1')
+        settings(page);page.check('#session-context');page.select_option('#tier','t1')
         assert not page.is_checked('#session-context')
-        page.select_option('#tier','t2');page.check('#session-context')
+        page.select_option('#tier','t2');page.check('#session-context');page.click('#settings-close')
         page.fill('#draft','А второй?');page.click('#send')
         try:
             assert Peer.waiting.wait(8)
@@ -101,22 +102,41 @@ def exercise(state, peer, start, stop):
         expect(page.locator('#send')).to_be_enabled()
         assert Peer.seen[-1]['messages']==[dict(role='user',content='Варианты'),
             dict(role='assistant',content='1. Сервер 2. Ноутбук'),dict(role='user',content='А второй?')]
-        page.click('#session-rename');page.fill('#session-title','Мои устройства');page.click('#session-save')
+        settings(page);page.click('#session-rename');page.fill('#session-title','Мои устройства');page.click('#session-save')
         expect(page.get_by_text('Мои устройства',exact=True).first).to_be_visible()
         active,=chats('УСТРОЙСТВА')
         assert active['revision']==3 and active['count']==2
         assert ok('session.open',id=first['id'])['turns'][1]['reply']=='Ноутбук'
+        expect(page.locator('#conversations [aria-current=page]')).to_have_text('Мои устройства')
+        assert page.locator('aside [data-page],#chat-assistant').count()==0
+        assert page.locator('.compose button:visible').count()==2
+        assert page.locator('#settings').bounding_box()['y']>page.viewport_size['height']-100
         page.screenshot(path='target/r20-resume.png',full_page=True)
         page.click('#session-new');expect(page.locator('.mine')).to_have_count(0)
-        page.check('#session-temporary');send('Без записи')
+        settings(page);page.check('#session-temporary');page.click('#settings-close');send('Без записи')
         expect(page.locator('.reply .bubble')).to_have_text('temporary-reply')
         assert chats('temporary')==[] and len(chats())==1
         assert 'tools' not in Peer.seen[-1] and not page.locator('#chat-assistant').is_visible()
         page.click('#session-new');expect(page.locator('.mine')).to_have_count(0)
         send('Другой разговор')
         assert len(chats())==2 and len(Peer.seen[-1]['messages'])==1
+        page.screenshot(path='target/r31-chat.png')
+        page.fill('#draft','Не потерять черновик')
+        settings(page)
+        assert page.locator('#preferences [data-page]').count()==18
+        page.screenshot(path='target/r31-settings.png')
+        page.keyboard.press('Escape')
+        assert page.input_value('#draft')=='Не потерять черновик'
+        page.fill('#draft','')
         page.set_viewport_size({'width':390,'height':844})
-        page.click('#session-history');page.fill('#session-search','ВТОРОЙ')
+        page.screenshot(path='target/r31-mobile.png')
+        page.click('header .menu')
+        expect(page.locator('#conversations .session-item')).to_have_count(2)
+        assert page.locator('aside button:visible').all_inner_texts()==['Новый чат','Другой разговор','Мои устройства','Настройки']
+        settings_button=page.locator('#settings').bounding_box()
+        assert 750<settings_button['y']<844-settings_button['height']
+        page.screenshot(path='target/r31-drawer.png')
+        page.fill('#session-search','ВТОРОЙ')
         expect(page.locator('.session-item')).to_have_count(1)
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r20-search.png',full_page=True)
@@ -125,7 +145,7 @@ def exercise(state, peer, start, stop):
         ok('ctl.register',host='web')
         ok('ctl.note.add',host='web',text='Маркер из памяти: Atlas',public=True)
         before=len(Peer.seen)
-        page.click('#session-memory');page.fill('#session-query','Atlas');page.click('#session-find')
+        settings(page);page.click('#session-memory');page.fill('#session-query','Atlas');page.click('#session-find')
         page.locator('.session-note').first.click()
         assert 'Маркер из памяти' in page.input_value('#draft')
         assert len(Peer.seen)==before and chats('Atlas')==[]
@@ -164,8 +184,9 @@ def exercise(state, peer, start, stop):
         assert 'error' in json.loads(failed.text().splitlines()[-1])
         assert chats('provisional-only')==[] and chats('Обрыв')==[]
         assert ok('session.open',id=first['id'])['revision']==bound['revision']
-        page.click('[data-page=chat]');expect(page.locator('.mine')).to_have_count(6)
-        page.click('#session-delete');expect(page.locator('.mine')).to_have_count(0)
+        page.locator('#conversations .session-item',has_text='Мои устройства').click();expect(page.locator('.mine')).to_have_count(6)
+        settings(page);page.click('#session-delete');expect(page.locator('.mine')).to_have_count(0)
+        expect(page.locator('#conversations .session-item')).to_have_count(1)
         assert chats('Варианты')==[] and len(chats())==1
         assert chats('Ноутбук')==[] and chats('Мои устройства')==[]
         assert post('session.open',id=first['id']).status>=400

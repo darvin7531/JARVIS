@@ -1,4 +1,5 @@
 """Exercise the owner-approved search and comparison through the hosted panel."""
+from panel_nav import settings
 from playwright.sync_api import expect
 
 
@@ -21,7 +22,7 @@ def exercise(page, ok, endpoint, base):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'target/r28-{name}.png', full_page=True)
 
-    page.click('[data-page=research]')
+    settings(page,'research')
     question = page.locator('#research-goal')
     manual = page.locator('#research-urls')
     consent = page.locator('#research-consent')

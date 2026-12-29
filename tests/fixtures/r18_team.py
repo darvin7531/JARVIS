@@ -1,4 +1,5 @@
 """Exercise the team UI with the authenticated R17 browser, TLS MCP and active guide."""
+from panel_nav import settings
 import http.server
 import json
 import threading
@@ -71,11 +72,11 @@ def exercise_team(page,post,ok,calls):
         assert post('team.plan',**request,**public).json()=={'error':'invalid_plan'}
         assert len(Models.seen)==1 and ok('team.status') is None
         page.set_default_timeout(15000)
-        page.click('[data-page=chat]')
+        page.click('#session-new')
         page.fill('#draft','Используй сабагентов для проверки')
         page.click('#send')
         assert page.input_value('#team-goal')=='Используй сабагентов для проверки'
-        page.click('[data-page=chat]')
+        page.click('#session-new')
         page.fill('#draft','/team plan-team')
         page.click('#send')
         assert page.input_value('#team-goal')=='plan-team'
@@ -108,7 +109,7 @@ def exercise_team(page,post,ok,calls):
         reviewer.locator('#team-send-consent-1').check()
         reviewer.locator('#team-send-1').click()
         page.get_by_text('Рецензия готова',exact=True).first.wait_for()
-        page.click('[data-page=extensions]')
+        settings(page,'extensions')
         page.wait_for_selector('#ext-url')
         def finish():
             deadline=time.monotonic()+12
@@ -131,7 +132,7 @@ def exercise_team(page,post,ok,calls):
         assert post('team.start',**dict(start,provider=dict(provider,base_url=base+'/old'))).status>=400
         assert post('team.start',**dict(start,agents=[dict(member,skill=dict(ref,text='altered'))])).status>=400
         assert len(Models.seen)==6
-        page.click('[data-page=team]')
+        settings(page,'team')
         page.fill('#team-goal','tool-team')
         card=page.locator('.team-agent').first
         card.get_by_label('Роль',exact=True).fill('Редактор')
@@ -153,7 +154,7 @@ def exercise_team(page,post,ok,calls):
         page.click('#team-execute-0')
         page.get_by_text('MCP вернул: агент',exact=True).wait_for()
         assert ok('team.status')['agents'][0]['result']=='MCP вернул: агент'
-        page.click('[data-page=extensions]')
+        settings(page,'extensions')
         page.wait_for_selector('#ext-url')
         assert len(calls)==2 and post('team.execute',**use).status>=400
         assert len(Models.seen)==7

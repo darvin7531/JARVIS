@@ -99,17 +99,16 @@ def exercise(page, state):
 
     def chat():
         page.goto(ORIGIN)
-        page.wait_for_selector('[data-page=home].selected')
+        page.wait_for_selector('#session-new:enabled',state='attached')
         page.wait_for_selector('#content:not([aria-busy])')
-        page.click('[data-page=chat]')
-        expect(page.locator('#chat-assistant')).not_to_be_checked()
+        expect(page.locator('#chat-assistant')).to_have_count(0)
 
     def draft(text):
-        expect(page.locator('#chat-public')).not_to_be_checked()
-        page.check('#chat-assistant')
+        page.fill('#draft', text)
+        page.press('#draft', 'Enter')
+        page.wait_for_selector('#cloud-confirm[open]')
         for name in ('memory', 'tasks'):
             expect(page.locator('#cloud-schemas')).to_contain_text(name)
-        page.fill('#draft', text)
 
     def capture(suffix):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -126,21 +125,22 @@ def exercise(page, state):
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
              'session':dict(id=None, revision=0, context=False), 'selected':SELECTED}
     for patch in [{'class':'private'}, dict(grants=[dict(index=0, arguments={'query':'Atlas'})]),
-                  dict(destination=dict(DEST, model='atlas-t1')), dict(steps=1), dict(max_output=32)]:
+                  dict(destination=dict(DEST, model='atlas-t1')), dict(steps=1), dict(max_output=32), dict(autonomous=1)]:
         refused = post('agent.chat', **(first | patch))
         assert refused.status in (400,403,409) and refused.json()['error'] in (
             'invalid_request','public_required','invalid_grant','provider_changed')
     assert not ok('session.list')
     usage(0, 0)
 
+    first['autonomous']=True
     page.on('request', record)
     chat()
     draft(HELLO)
-    page.press('#draft', 'Enter')
+    page.keyboard.press('Escape')
     expect(page.locator('#draft')).to_have_value(HELLO)
     assert not requests and not Peer.seen
-    page.check('#chat-public')
     page.click('#send')
+    page.click('#chat-public')
     replies = page.locator('.thread .reply .bubble')
     expect(replies).to_have_text([GREETING], timeout=20000)
     expect(page.locator('#send')).to_be_enabled()
@@ -156,20 +156,18 @@ def exercise(page, state):
     assert len(requests) == len(Peer.seen) == 1
     expect(page.locator('#toast')).to_be_hidden(timeout=8000)
     capture('')
-    page.check('#chat-public')
-    page.click('#send')
-    page.wait_for_selector('#agent-approve')
-    assert len(requests) == 2 and requests[-1] == dict(op='agent.chat', data=second)
-    usage(2, 0)
-    chat()
-    page.wait_for_selector('#agent-approve')
-    expect(page.locator('#draft')).to_be_hidden()
-    usage(2, 0)
-    page.click('#agent-approve')
+    page.click('#chat-public')
     page.wait_for_selector('#agent-result')
+    assert len(requests) == 2 and requests[-1] == dict(op='agent.chat', data=second)
+    assert not page.locator('#agent-approve').count()
+    usage(2, 1)
+    chat()
+    page.wait_for_selector('#agent-result')
+    expect(page.locator('#draft')).to_be_hidden()
     assert UNSHARED in page.input_value('#agent-result')
-    assert requests[-1]['op'] == 'agent.approve'
-    stale = post('agent.approve', **requests[-1]['data'])
+    assert requests[-1]['op']=='agent.chat'
+    waiting = ok('agent.status')
+    stale = post('agent.approve',id=waiting['id'],ticket=waiting['ticket'])
     assert not stale.ok and stale.json() == {'error':'stale_review'}
     usage(2, 1)
     expect(page.locator('#agent-public')).not_to_be_checked()
@@ -182,7 +180,7 @@ def exercise(page, state):
     page.check('#agent-public')
     page.click('#agent-share')
     expect(replies.last).to_contain_text(ANSWER, timeout=20000)
-    assert [r['op'] for r in requests] == ['agent.chat','agent.chat','agent.approve','agent.share']
+    assert [r['op'] for r in requests] == ['agent.chat','agent.chat','agent.share']
     share = requests[-1]['data']
     assert share['class'] == 'public' and share['text'] == EXCERPT
     stale = post('agent.share', **share)
@@ -196,7 +194,7 @@ def exercise(page, state):
     assert greeting['text'] == HELLO and greeting['reply'] == GREETING
     assert answer['text'] == GOAL and answer['reply'] == ANSWER and UNSHARED not in str(opened)
     assert [turn['tokens'] for turn in opened['turns']] == [23, 46]
-    assert len(requests) == 4 and not errors
+    assert len(requests) == 3 and not errors
     usage(3, 1)
 
 

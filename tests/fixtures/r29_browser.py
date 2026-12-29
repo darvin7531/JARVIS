@@ -18,8 +18,7 @@ def exercise(page, ok, endpoint, base):
     def reopen():
         page.set_viewport_size(desktop)
         page.reload()
-        page.wait_for_selector('[data-page=home].selected')
-        page.click('[data-page=chat]')
+        page.wait_for_selector('#session-new:enabled',state='attached')
 
     def capture(name):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')

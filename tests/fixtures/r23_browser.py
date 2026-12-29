@@ -1,4 +1,5 @@
 """Review a local chain and a redacted handoff through Chromium and the real queue."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -66,11 +67,11 @@ def exercise(state, peer):
         page.goto(ORIGIN)
         page.fill('#invite',(state/'invite').read_text().strip())
         page.fill('#password',secrets.token_urlsafe(24));page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         base = f'http://127.0.0.1:{peer.server_port}/v1'
         ok('save_provider',kind='local',base_url=base,models={'t1':'brief','t2':'copy','t3':'long'},
            limit=100000,max_output=512,allow_public=True)
-        page.click('[data-page=specialists]')
+        settings(page,'specialists')
 
         def create(name, instructions, tier):
             page.fill('#profile-role',name)
@@ -154,7 +155,7 @@ def exercise(state, peer):
         final, = [j for j in ok('jobs.list') if j['goal']==FOLLOWUP]
         assert ok('jobs.open',id=final['id'])['brief']['source']['text']==EXCERPT
         page.set_viewport_size({'width':1360,'height':920})
-        page.click('[data-page=specialists]');page.click('#profile-new')
+        settings(page,'specialists');page.click('#profile-new')
         page.fill('#profile-role','Я'*41)
         page.fill('#profile-instructions',ANALYSIS)
         page.click('#profile-save')

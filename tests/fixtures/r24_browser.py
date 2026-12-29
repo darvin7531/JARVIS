@@ -1,4 +1,5 @@
 """Approve a local fork and join, follow its review, stop a second plan, then resume a third."""
+from panel_nav import settings
 import http.server
 import json
 import os
@@ -104,7 +105,7 @@ def exercise(state, peer):
         page.goto(ORIGIN)
         page.fill('#invite',(state/'invite').read_text().strip())
         page.fill('#password',secrets.token_urlsafe(24));page.click('#enter')
-        page.wait_for_selector('#kind')
+        settings(page,'models');page.wait_for_selector('#kind')
         base = f'http://127.0.0.1:{peer.server_port}/v1'
         ok('save_provider',kind='local',base_url=base,models={'t1':'brief','t2':'lead','t3':'copy'},
            limit=100000,max_output=512,allow_public=True)
@@ -113,7 +114,7 @@ def exercise(state, peer):
                capacity=4,steps=4,host='web' if role==ROLES[0] else '')
 
         def setup(goal):
-            page.click('[data-page=plans]')
+            settings(page,'plans')
             page.fill('#plan-goal',goal)
             expect(page.locator('#plan-output')).to_have_value('512')
             for i,role in enumerate(ROLES):
