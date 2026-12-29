@@ -7,6 +7,7 @@ import r35_route
 import r36_send
 import r37_initiative
 import r37_interests
+import r42_focus
 import r37_browser
 import r37_research
 import json
@@ -278,6 +279,7 @@ def exercise(page, state):
     chat()
     r37_browser.exercise(page,ok,r34_watch.URL)
     r37_interests.exercise(page,ok,post,ORIGIN)
+    r42_focus.exercise(page,ok,post,state,restart,login,ORIGIN)
     assert not errors
 
 
