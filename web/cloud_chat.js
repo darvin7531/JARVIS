@@ -1,6 +1,6 @@
 import {agentError,renderAgent} from './agent.js';
 
-// Only suggest T1 for short, single-purpose text work. The owner sees the actual recipient.
+// Only suggest T1 for short, single-purpose text work.
 function simpleText(text){
   const task=text.trim().toLowerCase();
   if(task.length>1200||/```|https?:\/\/|[;?]|\n\s*\n/.test(task))return false;
@@ -11,7 +11,7 @@ function simpleText(text){
 // Only text and the two built-in schemas can use the saved sending preference.
 export async function confirmCloud(ui,view,text,choice,automatic,manual){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
-  const policy=automatic||config.direct_send?await api('autonomy.get'):null;
+  const policy=(automatic||config.direct_send)?await api('autonomy.get'):null;
   if(!view.isConnected)return null;
   const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
   function route(){
@@ -20,11 +20,10 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
     const tier=choice==='auto'?(fast?'t1':'t2'):choice;
     return {items,background,tier,revision:policy?.revision};
   }
+  const tooLong=new TextEncoder().encode(text).length>4096?'Сократите поручение до 4096 байт или выберите обычный режим.':'';
   if(config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
     const decision=route();
-    if(decision.background&&new TextEncoder().encode(text).length>4096){
-      ui.toast('Сократите поручение до 4096 байт или выберите обычный режим.');return null;
-    }
+    if(decision.background&&tooLong)return ui.toast(tooLong);
     return {...decision,direct:true};
   }
   const cancel=button('Отмена',()=>finish(null),'ghost');
@@ -47,7 +46,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
     if(choice==='auto'&&tier==='t1')notice.append(muted('Автовыбор: T1 на всё поручение.'));
     submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
     if(background){
-      if(new TextEncoder().encode(text).length>4096)return notice.append(div('failure','Сократите поручение до 4096 байт или выберите обычный режим.'));
+      if(tooLong)return notice.append(div('failure',tooLong));
       notice.append(el('strong',{},`Работа в фоне · от ${policy.specialists?5:3} запросов к API`),
         muted(`Модель получит задание и промежуточные ответы для проверки${policy.specialists?' и рецензии':''}, без профилей. До ${policy.limit} чтений. Запросы могут оплачиваться и после выхода.`));
     }else if(policy?.mode==='independent'){

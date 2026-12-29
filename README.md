@@ -4,9 +4,9 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
-### Server with a browser (R16–R35)
+### Server with a browser (R16–R36)
 
-[Install the verified web package and try a first task](docs/R30.md). A single cloud model handles interactive chat and [background work](docs/R32.md#одна-облачная-модель) on a small host. Optionally [route short background text tasks to T1](docs/R32.md#отдельная-модель-для-простых-поручений). [Ollama](docs/R30-ollama.md) is optional. [Set the boundaries for autonomous plans and specialist review](docs/R32.md). [Track a topic](docs/R34.md) to receive new matches in chat while signed out.
+[Install the verified web package and try a first task](docs/R30.md). A single cloud model handles interactive chat and [background work](docs/R32.md#одна-облачная-модель) on a small host. You can [skip the cloud send prompt](docs/R30.md#отправка-без-подтверждения) and [route short background text tasks to T1](docs/R32.md#отдельная-модель-для-простых-поручений). [Ollama](docs/R30-ollama.md) is optional. [Set the boundaries for autonomous plans and specialist review](docs/R32.md). [Track a topic](docs/R34.md) to receive new matches in chat while signed out.
 
 [Give JARVIS a task in chat](docs/R29.md). After login, use the sidebar for conversations and **Настройки** for configuration. A local tool-capable model can retrieve a public note and answer in the same chat without a separate approval. Plans outside the configured scope still require review.
 
