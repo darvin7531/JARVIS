@@ -289,7 +289,7 @@ async function chat(view,requested){
   const send=button('Отправить',submit,'primary');send.id='send';send.append(icon('M4 12h16 M14 6l6 6-6 6'));
   const check=el('input',{id:'chat-public',type:'checkbox',autocomplete:'off'}),cloud=config.kind!=='local';
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
-  const note=cloud?el('label',{className:'check'},check,`Текст и выбранные схемы публичны. Передать на ${new URL(config.base_url).hostname}`):null;
+  const note=cloud?el('label',{className:'check'},check,`Разрешаю отправить публичный текст и описания выбранных инструментов на ${new URL(config.base_url).hostname}`):null;
   const auto=el('input',{type:'checkbox',id:'chat-assistant',checked:!cloud,autocomplete:'off'});
   const mode=el('label',{className:'check'},auto,cloud?'JARVIS · поручить модели выбор инструментов':
     'JARVIS · предложить план и подобрать инструменты в сохранённом чате');
@@ -308,8 +308,8 @@ async function chat(view,requested){
   }
   let working=false,offer;
   function interactiveTurn(state,turn,draw){
-    working=send.disabled=true;
-    followCloud(ui,thread,state,saved,turn,draw,()=>{working=send.disabled=false});
+    composer.hidden=working=send.disabled=true;
+    followCloud(ui,thread,state,saved,turn,draw,()=>{composer.hidden=working=send.disabled=false});
   }
   function follow(ids){
     working=send.disabled=true;
@@ -383,8 +383,9 @@ async function chat(view,requested){
       if((interactive||e.message==='session_stale')&&!draft.value)draft.value=turn.text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
-  view.append(div('chat',saved.bar,thread,
-    div('panel compose stack',saved.context,mode,catalog?.root,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
+  const composer=div('panel compose stack',saved.context,mode,catalog?.root,tools.sheet,draft,note,
+    row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send));
+  view.append(div('chat',saved.bar,thread,composer));
   if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
   else if(cloud){
     const state=await api('agent.status');

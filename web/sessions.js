@@ -128,7 +128,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
   }
   function update(){
     title.textContent=current.title||'';
-    storage.textContent=temporary.checked?'Модель получает каждое сообщение отдельно':'Сохраняется на сервере';
+    storage.textContent=temporary.checked?'Модель получает каждое сообщение отдельно':'Сохраняется на сервере JARVIS';
     if(!draft)storage.textContent=current.id?'Сохранён на сервере':'Сохранённых чатов пока нет.';
     choice.hidden=!draft||!!current.id;
     edit.hidden=!current.id;
