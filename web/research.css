@@ -1,0 +1,24 @@
+fieldset.research {
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  align-items:start;
+  gap:18px;
+  max-width:none;
+}
+.research .stack { gap:12px }
+.research .panel { padding:clamp(16px,2vw,24px) }
+.research .check > *, .research .row > label { min-width:0 }
+.research .row > label { flex-basis:140px }
+.research .stack .check .stack, #research-review > .stack { gap:3px }
+#research-results .check { padding-block:4px }
+#research-results .check:has(:checked) { color:var(--accent) }
+#research-report blockquote {
+  margin:4px 0;
+  padding-inline-start:14px;
+  border-inline-start:2px solid var(--line);
+}
+#research-report .agent-text { font-size:16px }
+#research-report .rule { gap:2px }
+@media (max-width:1000px) {
+  fieldset.research { grid-template-columns:minmax(0,1fr) }
+}

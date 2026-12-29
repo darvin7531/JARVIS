@@ -1,4 +1,5 @@
 import {agentError,agentPanels,jobTime,labels} from './agent.js';
+import {researchReport} from './research.js';
 
 export function monitorJobs(nav,{api,el}){
   const badge=el('span',{className:'jobs-badge',hidden:true,ariaLive:'polite'});
@@ -51,7 +52,8 @@ export async function renderJobs(view,ui,id){
     await refresh();
     sidebar.disabled=detail.disabled=false;
   }
-  function assigned({specialist:s}){
+  function assigned({specialist:s,research}){
+    if(research)return 'Исследование';
     if(!s)return 'Агент';
     if(s.plan)return `${s.role} · план: ${s.position} из ${s.total}`;
     return s.total>1?`${s.role} · цепочка: ${s.position} из ${s.total}`:s.role;
@@ -145,7 +147,8 @@ export async function renderJobs(view,ui,id){
     ack.hidden=!job.unread;
     const plan=job.specialist?.plan;
     const controls=row(ack,active(job)?(plan?null:action('cancel','Остановить',request,'danger')):action('delete','Удалить',request,'danger'));
-    const [header,...rest]=agentPanels(ui,job,action,request,controls);
+    const [header,...rest]=agentPanels(ui,job.research?{...job,answer:''}:job,action,request,controls);
+    if(job.research)rest.push(researchReport(ui,job));
     const settings=stack(muted(`Время запуска: ${jobTime(job.at)} · Обновлено: ${jobTime(job.updated)}`));
     if(job.specialist){
       header.prepend(el('strong',{className:'accent'},assigned(job)));
@@ -206,11 +209,12 @@ export async function renderJobs(view,ui,id){
       const snapshot=JSON.stringify(items);
       if(snapshot!==previous){
         const profiles=new Map([['','Все исполнители'],['agent','Агент']]);
+        if(items.some(job=>job.research))profiles.set('research','Исследование');
         for(const {specialist:s} of items)if(s&&!profiles.has(s.id))profiles.set(s.id,s.role);
         const filter=profile.value;
         profile.replaceChildren(...Array.from(profiles,([value,name])=>el('option',{value},name)));
         if(profiles.has(filter))profile.value=filter;
-        const visible=items.filter(job=>(!profile.value||(job.specialist?.id??'agent')===profile.value)
+        const visible=items.filter(job=>(!profile.value||(job.research?'research':job.specialist?.id??'agent')===profile.value)
           &&(!status.value||job.status===status.value));
         const selected=visible.find(job=>job.id===id)||visible.find(job=>job.unread)||visible[0];
         id=selected?.id;

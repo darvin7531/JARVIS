@@ -1,3 +1,4 @@
+import {renderResearch} from './research.js';
 import {renderExperience} from './experience.js';
 import {renderPlans} from './plans.js';
 import {renderSpecialists} from './specialists.js';
@@ -15,6 +16,7 @@ const pages = {
   home:['Обзор','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
   chat:['Чат','M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2 M8 10h8 M8 14h5'],
   agent:['Агент','M12 3v4 M9 3h6 M4 8h16v12H4z M8 12v2 M16 12v2 M9 17h6 M2 13h2 M20 13h2'],
+  research:['Исследование','M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0 M6 10h8 M10 6v8'],
   jobs:['Очередь','M4 5h10 M4 11h7 M4 17h5 M21 15a5 5 0 1 1-10 0 5 5 0 0 1 10 0 M16 12v3l2 1'],
   plans:['Планы','M3 3h7v6H3z M14 3h7v6h-7z M8 15h8v6H8z M6 9v3h12V9 M12 12v3'],
   specialists:['Специалисты','M3 4h18v16H3z M7 9a2 2 0 1 0 4 0 2 2 0 1 0-4 0 M5 16a4 3 0 0 1 8 0 M15 9h3 M15 13h3'],
@@ -65,6 +67,11 @@ function orbit(){
 let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
 const messages={
+  invalid_source:'Проверьте HTTPS-адреса. Для исследования нужны от 2 до 5 разных страниц без параметров и якорей.',
+  search_failed:'Поиск не ответил в формате JSON. Проверьте адрес /search и разрешённые форматы SearXNG.',
+  page_failed:'Не удалось прочитать страницу. Проверьте доступность и формат.',
+  insufficient_sources:'Прочитано меньше двух страниц. Проверьте адреса и доступность источников.',
+  invalid_evidence:'Не удалось подтвердить выводы цитатами. Проверьте фрагменты источников.',
   invalid_project:'Проверьте параметры действия, репозиторий и идентификатор узла.',
   terminal_failed:'Команда не завершилась успешно. Проверьте код выхода и вывод в ходе работы.',
   project_failed:'Проверьте путь, параметры и состояние проекта. Перед повтором проверьте результат.',
@@ -93,7 +100,7 @@ const messages={
   no_tools:'Сервер не предоставил инструменты.',remote_failed:'Проверьте HTTPS-адрес, доступ и протокол MCP.',
   extension_failed:'Проверьте источник, формат и доступность исполнителя.',invalid_extension:'Проверьте имя, адрес и параметры расширения.',
   invalid_skill_metadata:'Ожидается заголовок с name и description. Для текста без заголовка задайте имя.',
-  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',local_only:'Сервер запрещает отправку в облако.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
+  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
 const explain=e=>messages[e.message]||'Операция не выполнена: '+e.message;
 async function api(op,data={},delta){
   const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'1'},body:JSON.stringify({op,data})});
@@ -156,7 +163,7 @@ async function go(key,link){
   const view=div('stack');view.id='content';view.setAttribute('aria-busy','true');$('content').replaceWith(view);
   window.scrollTo(0,0);
   try{
-    const render={agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
+    const render={research:renderResearch,agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
     if(key==='models'||render){
       const current=await api('provider');
       if(!view.isConnected)return;
@@ -274,8 +281,11 @@ async function chat(view,requested){
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
     if(pending||!draft.value.trim())return;
-    const command=draft.value.trim().match(/^\/(team|команда|agent|агент)(?:\s+|$)/i);
-    if(command)return go(/agent|агент/i.test(command[1])?'agent':'team',draft.value.trim().slice(command[0].length));
+    const command=draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
+    if(command){
+      const page=/research|исследование/i.test(command[1])?'research':/agent|агент/i.test(command[1])?'agent':'team';
+      return go(page,draft.value.trim().slice(command[0].length));
+    }
     const link=intent(draft.value);if(link)return go('extensions',link);
     if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');

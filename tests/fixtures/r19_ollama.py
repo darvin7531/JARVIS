@@ -222,6 +222,7 @@ async def exercise(state):
             await compare(core,settings,progress)
         finding, = progress['findings']
         assert finding['kind']=='conflict' and all(s['excerpt'] in progress['answer'] for s in sources)
+        assert all(day in finding['text'].casefold() for day in ('monday','friday')),finding['text']
         final_usage = (await core('ctl.summary', {}))['usage']
         assert final_usage['inference']['used']==paid['inference']['used']+progress['tokens']
         assert final_usage['tool']==paid['tool']

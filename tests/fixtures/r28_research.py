@@ -151,6 +151,16 @@ def exercise(state, peer, start):
         usage=ok('ctl.summary')['usage']
         assert usage['tool']['used']==9 and usage['inference']['used']==92
         print('R28: public-only TLS, exact search, failed page, citation repair, rejected forgery, restart, stop and billing OK')
+        from r28_browser import exercise as browser_flow
+        page.reload()
+        page.click('[data-page=chat]')
+        page.fill('#draft','/research Сравни даты')
+        page.press('#draft','Enter')
+        page.wait_for_selector('#research-goal')
+        assert page.input_value('#research-goal')=='Сравни даты' and len(Pages.seen)==9
+        browser_flow(page,ok,ENDPOINT,base)
+        assert Pages.seen[9:]==['/search','/atlas','/atlas'] and len(Model.seen)==5
+        print('R28: browser consent, selection, cited report and mobile layout OK')
         assert not errors,errors
         browser.close()
 

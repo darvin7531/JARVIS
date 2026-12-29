@@ -4,13 +4,15 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
-### Server with a browser (R16–R27)
+### Server with a browser (R16–R28)
 
 [Build, start and register the owner](docs/R16.md) for a cloud-first web chat on a small Linux server. Use the same Core for [tasks and memory](docs/R16-controls.md), [voice](docs/R16-voice.md) and [token accounting](docs/R16-providers.md). The web release runs a network-isolated worker and a separate, authenticated panel. The standard CLI and offline deployment below remain local. See [R17: connect MCP, import skills and use tools from chat](docs/R17.md) for the separate stdio sandbox and the approval flow. Use [R18 teams](docs/R18.md) to split a public request between specialists, review individual replies and synthesize an answer. Start [an investigation with `/agent`](docs/R19.md) to follow tool results across turns and inspect the evidence behind the answer. [Search and resume saved chats](docs/R20.md) after a restart. Local context is opt-in; cloud turns never include saved history.
 
 [Project tools](docs/R21.md) let you work on public text files, inspect and commit local changes, run isolated read-only code and manage background jobs. Enable only the operations you need. GitHub and SSH reads require explicit targets.
 
 [Queue a local investigation](docs/R22.md) to start later or after earlier work succeeds. Results and requests for approval stay in the owner panel across sign-outs and restarts. An interrupted action is never retried automatically. [Save specialists](docs/R23.md) for recurring roles, route a public assignment through their queues or hand off a reviewed excerpt from a finished job. For a larger goal, [review a model-proposed plan](docs/R24.md) before launching parallel branches, one correction round per specialist and a combined answer. [Turn an edited retrospective into a skill](docs/R25.md) and select the reviewed version when planning a similar task. [Assign tools to one plan step](docs/R26.md) and review the proposed call and the excerpt shared with the specialist and coordinator. [Use a checkpoint](docs/R27.md) to review progress, schedule the next step or recover a rejected draft without repeating completed actions.
+
+[Compare public web sources](docs/R28.md) from **Исследование** or `/research`. Select pages directly or discover them through a SearXNG endpoint. A local model compares the extracts; the panel checks citations against the retrieved text.
 
 ### Installation and recovery (R15)
 
