@@ -234,7 +234,7 @@ function models(view){
   };url.oninput=()=>{key.value='';allow.checked=false;update()};update();
   const ollama=button('Ollama из комплекта',()=>{
     kind.value='local';kind.onchange();url.value='http://127.0.0.1:11434/v1';
-    for(const id of ids)id.value='jarvis-tools';
+    for(const id of ids)id.value='jarvis-tools:latest';
     update();note.textContent='Для запущенной Ollama из комплекта JARVIS. Проверьте лимиты и сохраните настройки.';
   });
   ollama.id='ollama-preset';

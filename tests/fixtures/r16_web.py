@@ -60,7 +60,7 @@ def exercise(state, peer):
         page.screenshot(path='target/r16-models.png')
         page.click('#ollama-preset')
         assert page.input_value('#kind')=='local' and page.input_value('#endpoint')=='http://127.0.0.1:11434/v1'
-        assert all(page.input_value('#'+tier)=='jarvis-tools' for tier in ('t1','t2','t3'))
+        assert all(page.input_value('#'+tier)=='jarvis-tools:latest' for tier in ('t1','t2','t3'))
         assert not Peer.seen
         page.select_option('#kind', 'local')
         page.fill('#endpoint', f'http://127.0.0.1:{peer.server_port}/v1')

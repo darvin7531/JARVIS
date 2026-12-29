@@ -4,7 +4,9 @@ Linux, Rust 1.89.0. No credentials or LLM needed. Run `cargo run --locked`; pres
 
 Optional `--config path.json` accepts an empty JSON object (`{}`); there are currently no configuration options. Config files are limited to 64 KiB; unknown fields, malformed JSON, oversized and unreadable files are rejected without echoing input or paths. Do not put secrets in config.
 
-### Server with a browser (R16–R29)
+### Server with a browser (R16–R30)
+
+[Install the verified web package and try a first task](docs/R30.md). Use interactive cloud tools on a small host or start [optional Ollama](docs/R30-ollama.md) for local background work.
 
 [Give JARVIS a task in chat](docs/R29.md). With a local tool-capable model, review a proposed plan, approve actions and get the checked result in the same conversation.
 
