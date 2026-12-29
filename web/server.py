@@ -23,7 +23,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from owner import Owner, fail
 import speech
-from extensions import Extensions
+import assistant
+from extensions import Extensions, require
 from team import Team
 from agent import Agent
 from sessions import Sessions
@@ -117,7 +118,7 @@ async def invoke(request, op, data, review=None, save=None):
                 if status != 0 and 'error' not in result:
                     raise ValueError()
                 if review and 'proposal' in result.get('ok', {}):
-                    result['ok']['proposal'] = await review(result['ok']['proposal'])
+                    result['ok']['proposal'] = await review(result['ok']['proposal'],result['ok']['tokens'])
                 elif save and 'ok' in result and chunks and not status:
                     # Persist only complete, metered text. Proposals and partial deltas are not history.
                     reply = ''.join(chunks)
@@ -221,7 +222,10 @@ async def api(request):
         session_id = owner.token
         try:
             if op.startswith('jobs.'):
-                result = await jobs.handle(op,data,core,session_id)
+                if op=='jobs.start':
+                    result = await assistant.launch(jobs,conversations,extensions,core,session_id,data)
+                else:
+                    result = await jobs.handle(op,data,core,session_id)
                 if not owner.authorized(request):
                     return fail('login_required',401)
                 return web.json_response({'ok':result})
@@ -240,6 +244,18 @@ async def api(request):
                     return fail('login_required',401)
                 return web.json_response({'ok':result})
             save = None
+            if op=='chat' and 'assistant' in data:
+                require(data.pop('assistant') is True and 'session' in data,'invalid_request')
+                selection = data.pop('session')
+                request_data = data.copy()
+                save = conversations.begin(data,selection)
+                context = await assistant.catalog(jobs,core,request_data,selection)
+                data['tools'] = context['schemas']
+
+                async def delegate(proposal, tokens):
+                    return assistant.propose(extensions,session_id,context,proposal,tokens)
+
+                return await invoke(request,op,data,delegate,save)
             if op == 'chat' and 'session' in data:
                 selection = data.pop('session')
                 save = conversations.begin(data, selection)
@@ -247,7 +263,7 @@ async def api(request):
                 catalog = extensions.catalog(data.pop('selected'))
                 data['tools'] = [spec for spec,_ in catalog.values()]
 
-                async def review(proposal):
+                async def review(proposal, tokens):
                     item = catalog[proposal['name']][1]
                     return await extensions.propose(core,session_id,item,proposal['arguments'])
 
@@ -308,7 +324,7 @@ def run():
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
-                 'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css']:
+                 'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,

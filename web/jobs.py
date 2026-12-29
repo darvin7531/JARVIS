@@ -11,6 +11,7 @@ from agent import Agent, encoded
 from checkpoints import pause, recover, resume
 from extensions import require
 from team import code
+from sessions import deliver
 from plans import Plans, advance, prepare_turn
 from plan_tools import tool_stage, verify_terminal
 from experience import evidence, reflect, suggest
@@ -111,7 +112,7 @@ class Jobs:
         return self.enqueue([(secrets.token_urlsafe(18),task,(at or now)+i*interval,after,None)
                              for i in range(count)])
 
-    def enqueue(self, entries):
+    def enqueue(self, entries, chat=None):
         with self.db:
             existing = {row[0] for row in self.db.execute('SELECT id FROM agent_jobs')}
             require(len(existing)+len(entries)<=64, 'queue_full')
@@ -130,7 +131,12 @@ class Jobs:
                 if assignment:
                     self.specialists.attach(identity,*assignment)
                 existing.add(identity)
+            if chat:
+                # Commit the chat turn last: creation and queue insertion share one transaction.
+                meta = chat()
         self.wake.set()
+        if chat:
+            return meta
         rows = {row['id']:row for row in self.rows()}
         return [rows[entry[0]] for entry in entries]
 
@@ -146,6 +152,8 @@ class Jobs:
                  encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
+            if status in TERMINAL:
+                deliver(self.db,row['id'])
         self.wake.set()
 
     def claim(self, row, decision=None, progress=None):
@@ -300,6 +308,8 @@ class Jobs:
                 elif key!=self.current:
                     self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
                         unread=1,updated=? WHERE id=? AND status IN ('queued','review','share','checkpoint')""",(int(time.time()),key))
+            if ids:
+                deliver(self.db,ids[-1])
         if self.current in ids and self.runner:
             await self.stop_runner(self.get(self.current))
         self.wake.set()
@@ -436,6 +446,8 @@ class Jobs:
                 self.db.execute('UPDATE agent_jobs SET unread=0 WHERE id=?',(row['id'],))
         elif op=='jobs.delete':
             require(status in TERMINAL,'stale_review')
+            require(not self.db.execute('SELECT 1 FROM chat_work,json_each(jobs) WHERE value=?',(row['id'],)).fetchone(),
+                    'job_referenced')
             require(not any(row['id'] in item['after'] for item in self.rows()), 'job_referenced')
             with self.db:
                 self.db.execute('DELETE FROM agent_jobs WHERE id=?',(row['id'],))

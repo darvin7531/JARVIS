@@ -143,37 +143,50 @@ class Plans:
         local(config)
         coordinator = draft['coordinator']
         require(target(config,coordinator)==coordinator,'provider_changed')
+        entries = self.entries(draft,config,checkpoint=policy(data,len(draft['nodes'])+1))
+        self.preview = None
+        return entries
+
+    def entries(self, draft, config, *, checkpoint=None, source=None, advice=''):
+        coordinator = draft['coordinator']
         saved = {p['id']:p for p in self.specialists.profiles()}
         entries = []
         chain = secrets.token_urlsafe(18)
-        total = len(draft['nodes'])+1
-        checkpoint = policy(data,total)
+        total = len(draft['nodes'])+1+int(source is not None)
         now = int(time.time())
 
         def add(identity, role, instructions, task, parents, settings, stage, scope):
-            job = dict(settings,role=role,goal=draft['goal'],**scope)
+            job = {**settings,**scope,'role':role,'goal':draft['goal']}
             job['class'] = 'public'
             meta = dict(id=identity,role=role,chain=chain,position=len(entries)+1,total=total,plan=True)
             brief = dict(instructions=instructions,task=task,source=None,coordinator=coordinator,stage=stage)
+            if identity=='assistant' and advice:
+                brief['guide'] = advice
             if checkpoint:
                 meta['checkpoints'] = True
                 brief['checkpoint'] = dict(before=checkpoint['before']==meta['position'],
                                            replan=checkpoint['replan'] and stage!='join',history=[])
             entries.append((secrets.token_urlsafe(18),job,now,parents,(meta,brief)))
 
+        if source:
+            add('research','Источники','Сопоставить выбранные страницы.','Проверить цитаты',[],
+                source,'read',dict(selected=[],grants=[],steps=0))
         for node, ref, settings, scope in zip(draft['nodes'],draft['profiles'],draft['targets'],
                                                draft['access'],strict=True):
-            profile = saved.get(ref['id'])
-            current(profile,ref)
-            require(profile['active']<profile['capacity'],'profile_full')
+            if ref['id']=='assistant':
+                profile = ref
+            else:
+                profile = saved.get(ref['id'])
+                current(profile,ref)
+                require(profile['active']<profile['capacity'],'profile_full')
             require(target(config,profile)==settings,'provider_changed')
             if scope['selected']:
                 self.extensions.catalog(scope['selected'])
             add(profile['id'],profile['role'],profile['instructions'],node['task'],
-                [entries[i-1][0] for i in node['after']],settings,'work',scope)
+                [entries[i-1][0] for i in node['after']] if not source else [r[0] for r in entries],
+                settings,'work',scope)
         add('coordinator','Координатор','Объединить проверенные ответы и отметить расхождения.',
             'Итоговый ответ',[entry[0] for entry in entries],coordinator,'join',dict(selected=[],grants=[],steps=0))
-        self.preview = None
         return entries
 
 
@@ -189,6 +202,8 @@ def prepare_turn(row, details, get):
                                   'answer':json.loads(parent['progress'])['answer']})
     if stage in ('work','revise'):
         context['instructions'] = brief['instructions']
+        if 'guide' in brief:
+            context['guide'] = brief['guide']
     for key in ('guidance','approach'):
         if key in progress:
             context[key] = progress[key]

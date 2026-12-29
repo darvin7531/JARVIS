@@ -1,4 +1,5 @@
 """Private owner conversations. The gateway lock serializes changes across tabs."""
+import json
 import os
 import re
 import secrets
@@ -88,6 +89,9 @@ class Sessions:
                 chat TEXT REFERENCES chats(id) ON DELETE CASCADE,
                 seq INTEGER NOT NULL, model TEXT NOT NULL, tokens INTEGER NOT NULL,
                 text TEXT NOT NULL, reply TEXT NOT NULL, PRIMARY KEY(chat,seq));
+            CREATE TABLE IF NOT EXISTS chat_work(
+                chat TEXT PRIMARY KEY, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
+                FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
         ''')
 
     async def close(self, app):
@@ -126,6 +130,9 @@ class Sessions:
             chat = self.get(data['id'])
             chat['turns'] = [dict(row) for row in self.db.execute(
                 'SELECT text,reply,model,tokens FROM turns WHERE chat=? ORDER BY seq', (chat['id'],))]
+            pending = self.db.execute('SELECT seq,jobs FROM chat_work WHERE chat=?',(chat['id'],)).fetchone()
+            if pending:
+                chat['turns'][pending['seq']-1]['jobs'] = json.loads(pending['jobs'])
             return chat
         require(op in ('session.rename', 'session.delete'), 'invalid_request')
         keys = {'id','revision','title'} if op == 'session.rename' else {'id','revision'}
@@ -133,6 +140,7 @@ class Sessions:
         chat = self.get(data['id'], revision(data['revision']))
         with self.db:
             if op == 'session.delete':
+                require(not self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(chat['id'],)).fetchone(),'busy')
                 self.db.execute('DELETE FROM chats WHERE id=?', (chat['id'],))
                 return True
             title = data['title']
@@ -160,6 +168,7 @@ class Sessions:
                         revision=0, count=0, bytes=0)
         else:
             chat = self.get(identity, rev)
+            require(not self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(identity,)).fetchone(),'busy')
         # Reserve room for the largest accepted streaming reply before inference.
         space = len(prompt.encode()) + 262144
         require(total + space <= MAX_TOTAL and chat['bytes'] + space <= MAX_THREAD
@@ -170,8 +179,8 @@ class Sessions:
             pairs, compacted = project([dict(row) for row in rows], prompt)
             data['history'] = pairs
 
-        def commit(reply, tokens):
-            length = len(prompt.encode()) + len(reply.encode())
+        def commit(reply, tokens, jobs=None):
+            length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
                     self.db.execute('INSERT INTO chats VALUES(?,?,0,0,0,0)', (chat['id'],chat['title']))
@@ -181,5 +190,35 @@ class Sessions:
                 require(changed.rowcount == 1, 'session_stale')
                 self.db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',
                     (chat['id'],chat['count']+1,dest['model'],tokens,prompt,reply))
+                if jobs:
+                    self.db.execute('INSERT INTO chat_work VALUES(?,?,?)',
+                                    (chat['id'],chat['count']+1,json.dumps(jobs)))
                 return dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
         return commit
+
+
+def deliver(db, job):
+    """Settle a linked turn in the same transaction as the final queue transition."""
+    work = db.execute('SELECT chat,seq,jobs FROM chat_work,json_each(jobs) WHERE value=?',(job,)).fetchone()
+    if not work:
+        return
+    rows = db.execute("""SELECT status,error,tokens,progress FROM agent_jobs JOIN json_each(?) ON value=agent_jobs.id
+                         ORDER BY key""",(work['jobs'],)).fetchall()
+    if any(r['status'] not in ('done','cancelled','failed','blocked') for r in rows):
+        return
+    if rows[-1]['status']=='done':
+        reply = json.loads(rows[-1]['progress'])['answer']
+        first = json.loads(rows[0]['progress'])
+        if 'findings' in first:
+            reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
+    else:
+        error = next((r['error'] for r in rows if r['status']=='failed'),None)
+        reply = ('Задание не завершено: '+error+'. Проверьте ход работы в очереди.' if error
+                 else 'Задание остановлено. Уже выполненные действия не отменены.')
+    if len(reply.encode())>262144:
+        reply = 'Ответ не помещается в чат. Полный текст сохранён в очереди.'
+    db.execute('UPDATE turns SET reply=?,tokens=tokens+? WHERE chat=? AND seq=?',
+               (reply,sum(r['tokens'] for r in rows),work['chat'],work['seq']))
+    db.execute('UPDATE chats SET bytes=bytes-262144+?,revision=revision+1,updated=? WHERE id=?',
+               (len(reply.encode()),time.time(),work['chat']))
+    db.execute('DELETE FROM chat_work WHERE chat=?',(work['chat'],))
