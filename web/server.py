@@ -24,6 +24,7 @@ sys.path.insert(0, str(HERE))
 from owner import Owner, fail
 import speech
 import assistant
+import cloud_chat
 from extensions import Extensions, require
 from team import Team
 from agent import Agent
@@ -212,7 +213,7 @@ async def api(request):
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
         return fail('busy', 429)
     if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
-                                                  'agent.start', 'agent.approve', 'agent.share',
+                                                  'agent.start', 'agent.chat', 'agent.approve', 'agent.share',
                                                   'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search')):
         return fail('busy', 429)
     if op.startswith('panel.') or op == 'ctl.skill.import' or (op == 'chat' and ('tools' in data or 'history' in data)):
@@ -222,6 +223,8 @@ async def api(request):
             if not owner.authorized(request):
                 raise ValueError('login_required')
             response = await invoke(request,operation,arguments)
+            if not owner.authorized(request):
+                raise ValueError('login_required')
             result = json.loads(response.body)
             if 'error' in result:
                 raise ValueError(result['error'])
@@ -241,7 +244,10 @@ async def api(request):
                 return web.json_response({'ok': conversations.handle(op, data)})
             if op.startswith(('team.', 'agent.')):
                 runner = agent if op.startswith('agent.') else team
-                result = await runner.handle(core, session_id, op, data)
+                if op=='agent.chat':
+                    result = await cloud_chat.start(agent,conversations,core,session_id,data)
+                else:
+                    result = await runner.handle(core, session_id, op, data)
                 if not owner.authorized(request):
                     return fail('login_required', 401)
                 return web.json_response({'ok': result})
@@ -332,7 +338,7 @@ def run():
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
-                 'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css']:
+                 'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css', 'cloud_chat.js']:
         app.router.add_get('/' + name, static(name))
     web.run_app(app, host='0.0.0.0' if args.container else '127.0.0.1',
                 port=8787 if args.container or secure else url.port,

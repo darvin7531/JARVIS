@@ -1,3 +1,4 @@
+import {cloudTools,followCloud} from './cloud_chat.js';
 import {proposal,monitor} from './assistant.js';
 import {renderResearch} from './research.js';
 import {renderExperience} from './experience.js';
@@ -68,6 +69,7 @@ function orbit(){
 let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
 const messages={
+  agent_exists:'Есть незавершённое задание. Откройте «Агент», чтобы продолжить или очистить его.',
   invalid_source:'Проверьте HTTPS-адреса. Для исследования нужны от 2 до 5 разных страниц без параметров и якорей.',
   search_failed:'Поиск не ответил в формате JSON. Проверьте адрес /search и разрешённые форматы SearXNG.',
   page_failed:'Не удалось прочитать страницу. Проверьте доступность и формат.',
@@ -230,9 +232,15 @@ function models(view){
     for(const id of ids)id.value=kind.value===c.kind?c.models[id.id]:'';
     update();
   };url.oninput=()=>{key.value='';allow.checked=false;update()};update();
+  const ollama=button('Ollama из комплекта',()=>{
+    kind.value='local';kind.onchange();url.value='http://127.0.0.1:11434/v1';
+    for(const id of ids)id.value='jarvis-tools';
+    update();note.textContent='Для запущенной Ollama из комплекта JARVIS. Проверьте лимиты и сохраните настройки.';
+  });
+  ollama.id='ollama-preset';
   const submit=el('button',{id:'save',className:'primary'},'Сохранить и открыть чат');
   const form=el('form',{className:'stack models'},
-    div('panel stack',h('Подключение'),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
+    div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
     panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Используйте идентификаторы провайдера. Можно назначить одну модель на все уровни.')),
     panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),consent,
     row(submit,button('Отменить изменения',()=>go('models'),'ghost'))));
@@ -279,16 +287,30 @@ async function chat(view,requested){
   const empty=div('empty',orbit(),h('Чем помочь?'),muted(config.kind==='local'?'Опишите задачу. Если нужны инструменты, я предложу план.':'Отправьте публичное сообщение или выберите инструменты.'));
   if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
   const send=button('Отправить',submit,'primary');send.id='send';send.append(icon('M4 12h16 M14 6l6 6-6 6'));
-  const check=el('input',{type:'checkbox'}),cloud=config.kind!=='local';
+  const check=el('input',{id:'chat-public',type:'checkbox',autocomplete:'off'}),cloud=config.kind!=='local';
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
   const note=cloud?el('label',{className:'check'},check,`Текст и выбранные схемы публичны. Передать на ${new URL(config.base_url).hostname}`):null;
-  const auto=el('input',{type:'checkbox',id:'chat-assistant',checked:true,autocomplete:'off'});
-  const mode=cloud?null:el('label',{className:'check'},auto,'JARVIS · предложить план и подобрать инструменты в сохранённом чате');
-  if(mode){
-    const temporary=saved.bar.querySelector('#session-temporary');
-    temporary.addEventListener('change',()=>mode.hidden=temporary.checked);
+  const auto=el('input',{type:'checkbox',id:'chat-assistant',checked:!cloud,autocomplete:'off'});
+  const mode=el('label',{className:'check'},auto,cloud?'JARVIS · поручить модели выбор инструментов':
+    'JARVIS · предложить план и подобрать инструменты в сохранённом чате');
+  const catalog=cloud?cloudTools(ui,auto,check):null;
+  const temporary=saved.bar.querySelector('#session-temporary');
+  temporary.addEventListener('change',()=>{
+    mode.hidden=temporary.checked;
+    if(cloud){auto.checked=false;auto.onchange()}
+  });
+  if(cloud){
+    tier.addEventListener('change',()=>check.checked=false);
+    auto.onchange=()=>{
+      tools.consume();tools.toggle.disabled=auto.checked;
+      catalog.load();
+    };
   }
   let working=false,offer;
+  function interactiveTurn(state,turn,draw){
+    working=send.disabled=true;
+    followCloud(ui,thread,state,saved,turn,draw,()=>{working=send.disabled=false});
+  }
   function follow(ids){
     working=send.disabled=true;
     const area=stack();thread.append(area);
@@ -315,6 +337,8 @@ async function chat(view,requested){
     const link=intent(draft.value);if(link)return go('extensions',link);
     if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
+    const interactive=cloud&&auto.checked&&!temporary.checked;
+    if(interactive&&!catalog.selection())return toast('Проверьте список инструментов.');
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
     const selection=saved.request(),manual=tools.consume();
     const automatic=!cloud&&auto.checked&&selection&&!manual.selected;
@@ -323,7 +347,13 @@ async function chat(view,requested){
     pending=send.disabled=tier.disabled=mic.disabled=true;saved.busy(true);
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
-      const answer=await api('chat',{...manual,...(automatic?{assistant:true}:{}),...(selection?{session:selection}:{}),tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}},delta=>{
+      const request={tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
+      if(interactive){
+        const state=await api('agent.chat',{...request,session:selection,selected:catalog.selection()});
+        interactiveTurn(state,turn,draw);
+        return;
+      }
+      const answer=await api('chat',{...request,...manual,...(automatic?{assistant:true}:{}),...(selection?{session:selection}:{})},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
       });turn.tokens=answer.tokens;
@@ -350,12 +380,23 @@ async function chat(view,requested){
       }
     }catch(e){
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
-      if(e.message==='session_stale'&&!draft.value)draft.value=turn.text;
-    }finally{pending=send.disabled=tier.disabled=mic.disabled=false;saved.busy(false);draw();draft.focus({preventScroll:true})}
+      if((interactive||e.message==='session_stale')&&!draft.value)draft.value=turn.text;
+    }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
   view.append(div('chat',saved.bar,thread,
-    div('panel compose stack',saved.context,mode,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
+    div('panel compose stack',saved.context,mode,catalog?.root,tools.sheet,draft,note,row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send))));
   if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
+  else if(cloud){
+    const state=await api('agent.status');
+    if(!view.isConnected)return;
+    if(state&&'chat' in state&&['running','review','share'].includes(state.status)){
+      if(state.chat===saved.key().id){
+        empty.remove();
+        const turn={text:state.goal,model:state.destination.model,reply:''};
+        interactiveTurn(state,turn,display(turn));
+      }else thread.append(row(button('Продолжить поручение в другом чате',()=>go('chat',{id:state.chat}))));
+    }
+  }
   if(saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
 }
 function metric(label,value,max,unit,path){

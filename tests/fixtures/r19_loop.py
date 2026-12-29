@@ -182,5 +182,11 @@ def exercise_agent(page,post,ok,calls):
         cloud=dict(dest,kind='openai',base_url='https://cloud.example.org/v1')
         refused=post('agent.start',**dict(task,destination=cloud))
         assert refused.status>=400 and refused.json()['error']=='invalid_grant'
+        chat={'class':'public','text':'public request','destination':cloud,'tier':task['tier'],
+              'selected':[dict(builtin='tasks')],'session':dict(id=None,revision=0,context=False)}
+        for patch in [{'class':'private'},dict(grants=[]),dict(history=[]),dict(observations=[]),
+                      dict(session=None),dict(session=dict(chat['session'],context=True)),dict(destination=dest),
+                      dict(selected=[dict(builtin='start')]),dict(selected=[dict(builtin='memory',host='other')])]:
+            assert post('agent.chat',**(chat|patch)).status>=400
         assert ok('agent.status') is None and len(Model.seen)==count and len(calls)==initial+10
         peer.shutdown()

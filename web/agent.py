@@ -3,6 +3,7 @@ import asyncio
 import json
 import re
 import secrets
+import sqlite3
 import time
 
 from extensions import require
@@ -50,6 +51,7 @@ class Agent:
         self.extensions = extensions
         self.state = self.session = self.worker = None
         self.executing = False
+        self.save_turn = None
 
     def active(self):
         return self.worker is not None and not self.worker.done()
@@ -62,6 +64,12 @@ class Agent:
     def finish(self, status, error=None):
         self.invalidate()
         self.state.update(status=status, stopping=False)
+        save, self.save_turn = self.save_turn, None
+        if save and status=='done':
+            try:
+                self.state['saved'] = save(self.state['answer'],self.state['tokens'])
+            except (sqlite3.Error, ValueError, OSError):
+                self.state['unsaved'] = True
         if error:
             self.state['error'] = error
         if self.state['events']:
@@ -87,6 +95,7 @@ class Agent:
             return
         if self.state:
             self.invalidate()
+        self.save_turn = None
         self.state = self.session = self.call = self.selected = None
         self.observations = self.grants = self.seen = self.worker = None
 
@@ -168,6 +177,8 @@ class Agent:
                     call['tools'] = [spec for spec, _ in catalog.values()]
                 if self.observations:
                     call['observations'] = self.observations
+                    if self.save_turn:
+                        call['text'] = INSTRUCTION+state['goal']
                 if catalog and len(self.observations) == state['steps']:
                     call['text'] += '\nNo more calls allowed. Report only what the observations support.'
                 if self.repair:
@@ -177,7 +188,7 @@ class Agent:
                 self.check_time()
                 if 'error' in reply:
                     raise ValueError(reply['error'])
-                if not catalog:
+                if not catalog or (self.save_turn and not state['events'] and 'proposal' not in reply):
                     require('proposal' not in reply and reply['text'].strip(), 'provider_failed')
                     state['answer'] = reply['text'].strip()
                     self.finish('done')
@@ -226,7 +237,9 @@ class Agent:
         self.worker = asyncio.create_task(self.run(core, approved))
         return self.state
 
-    async def prepare(self, core, session, data, *, specialist=None, brief=None):
+    async def prepare(self, core, session, data, *, specialist=None, brief=None, config=None):
+        if self.state and 'chat' in self.state and self.state['status'] in ('done','cancelled','failed'):
+            self.forget()
         require(not self.state, 'agent_exists')
         require(data.get('class') == 'public', 'public_required')
         require(set(data)=={'goal','tier','destination','max_output','steps','class','selected','grants'},
@@ -235,7 +248,8 @@ class Agent:
         plain = specialist is not None and not data['selected']
         require(type(steps) is int and (steps==0 if plain else 1 <= steps <= 8) and isinstance(goal,str)
                 and goal.strip() and len(goal.encode()) <= 16384, 'invalid_request')
-        config = await core('provider', {})
+        if config is None:
+            config = await core('provider', {})
         require(config['configured'] and config['allow_public'] and not config['blocked']
                 and (config['kind']=='local' or config['has_key']), 'invalid_provider')
         prompt = goal
@@ -293,6 +307,8 @@ class Agent:
         if op=='agent.share':
             require(state['status']=='share' and set(data)=={'id','ticket','text','class'}, 'stale_review')
             require(data['class']=='public', 'public_required')
+            if self.save_turn:
+                await self.check_provider(core)
             self.observation(data['text'])
             self.invalidate()
             return self.launch(core)

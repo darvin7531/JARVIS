@@ -24,7 +24,7 @@ function agentFields(el){
 
 export const jobTime=at=>at?new Date(at*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'Сразу';
 
-export async function renderAgent(view,ui,goal=''){
+export async function renderAgent(view,ui,goal='',inline=null){
   const {api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config}=ui;
   const root=el('fieldset',{className:'agent stack',ariaLabel:'Агент'});
   view.append(root);
@@ -43,7 +43,7 @@ export async function renderAgent(view,ui,goal=''){
         if(args.background)return go('jobs',next[0].id);
         if(op==='start')goal='';
         if(op==='clear')await setup();else show(next);
-        window.scrollTo(0,0);
+        if(!inline)window.scrollTo(0,0);
       }catch(e){
         if(!view.isConnected)return;
         toast(error(e.message));
@@ -197,21 +197,24 @@ export async function renderAgent(view,ui,goal=''){
   }
   function show(state){
     if(!view.isConnected)return;
+    if(inline&&state.id!==inline.state.id)return inline.finish(null);
     const {id,status,ticket}=state;
     const running=status==='running',waiting=status==='review'||status==='share';
     const controls=row();
     if(running||waiting){
       if(!state.stopping)controls.append(action('cancel','Остановить',()=>({id}),'danger'));
-    }else controls.append(action('clear','Очистить и начать заново',()=>({id})));
+    }else if(inline)return inline.finish(state);
+    else controls.append(action('clear','Очистить и начать заново',()=>({id})));
     const [header,...rest]=agentPanels(ui,state,action,()=>({id,ticket}),controls,goal);
     root.replaceChildren(header,...rest);
+    if(inline&&waiting)rest[0].scrollIntoView({block:'nearest'});
     if(!running)return;
     async function poll(){
       if(!header.isConnected)return;
       try{
         const next=await api('agent.status',{});
         if(!header.isConnected||root.disabled)return;
-        if(!next)return await setup();
+        if(!next)return inline?inline.finish(null):await setup();
         if(JSON.stringify(next)===JSON.stringify(state))timer=setTimeout(poll,600);
         else show(next);
       }catch(e){
@@ -220,7 +223,7 @@ export async function renderAgent(view,ui,goal=''){
     }
     timer=setTimeout(poll,600);
   }
-  const state=await api('agent.status',{});
+  const state=inline?inline.state:await api('agent.status',{});
   if(state)show(state);else await setup();
 }
 
@@ -276,6 +279,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
     div('row spread',steps?muted(`Шаги: ${events.length} из ${steps}`):null,muted(`Токены: ${tokens.toLocaleString('ru-RU')}`)),
     steps?div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})):null,
     muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
+  if(state.unsaved)header.append(div('warn','Ответ не сохранён. Скопируйте его до следующего запуска.'));
   if(state.error)header.append(div('failure',error(state.error)));
   if(state.notice)header.append(div('warn',error(state.notice)));
   if(goal)header.append(muted('Новая цель ждёт. Завершите текущее задание и нажмите «Очистить и начать заново».'));
