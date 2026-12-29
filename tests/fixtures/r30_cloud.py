@@ -1,5 +1,6 @@
 """Hosted only: Chromium → owner gateway → Core → isolated TLS peer (r30_cloud.sh)."""
 import http.server
+import r33_cloud
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
         assert body['model'] == DEST['model'] and body['stream'] is True
+        if len(self.seen)>4:
+            assert HELLO not in str(body) and GREETING not in str(body)
+            return self.respond(*r33_cloud.respond(body,EXCERPT))
         assert [t['function']['name'] for t in body['tools']] == ['memory', 'tasks']
         messages = body['messages']
         if len(self.seen) <= 2:
@@ -63,6 +67,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
                 assert json.loads(call['function']['arguments']) == {'query':'Atlas'}
                 assert result == dict(role='tool', tool_call_id=call['id'], content=EXCERPT)
                 delta, finish = dict(content=ANSWER), 'stop'
+        self.respond(delta,finish)
+
+    def respond(self,delta,finish):
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -115,7 +122,8 @@ def exercise(page, state):
         page.screenshot(path=f'target/r30-cloud{suffix}.png', full_page=True)
 
     assert post('agent.chat').status == 401
-    ok('setup', invite=(state/'invite').read_text().strip(), password=secrets.token_urlsafe(24))
+    password=secrets.token_urlsafe(24)
+    ok('setup', invite=(state/'invite').read_text().strip(), password=password)
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
@@ -197,16 +205,38 @@ def exercise(page, state):
     assert len(requests) == 3 and not errors
     usage(3, 1)
     info=ok('autonomy.get')
-    assert info['current'] is None
+    assert info['current'] and info['current']['kind']=='openai'
     policy=dict(revision=info['revision'],current=None,limit=2,specialists=False,reads=[],replan=False)
     assert not post('autonomy.save',**policy,mode='independent').ok
-    ok('autonomy.save',**policy,mode='review')
+    ok('autonomy.save',**dict(policy,current=info['current']),mode='review')
     draft(GOAL)
     page.click('#chat-public')
     page.wait_for_selector('#agent-approve')
     usage(4, 1)
     assert not page.locator('#agent-result').count()
-    print('R32: cloud cannot enable independent mode; manual review stops before local read')
+    print('R32: manual review stops before local read')
+    page.click('#agent-reject')
+    expect(page.locator('#send')).to_be_enabled()
+    def restart():
+        global app
+        app.terminate()
+        app.wait(timeout=10)
+        app=sp.Popen(run+['serve'])
+        wait_ready()
+        ok('login',password=password)
+    r33_cloud.exercise(page,ok,post,draft,usage,first,restart)
+    assert not errors
+
+
+def wait_ready():
+    for _ in range(100):
+        try:
+            with urllib.request.urlopen(ORIGIN, timeout=1):
+                break
+        except OSError:
+            time.sleep(.1)
+    else:
+        raise AssertionError('missing gateway')
 
 
 work = Path(sys.argv[1])
@@ -224,14 +254,7 @@ with http.server.HTTPServer(('203.0.114.30',443), Peer) as peer, sync_playwright
     threading.Thread(target=peer.serve_forever, daemon=True).start()
     app = sp.Popen(run+['serve'])
     try:
-        for _ in range(100):
-            try:
-                with urllib.request.urlopen(ORIGIN, timeout=1):
-                    break
-            except OSError:
-                time.sleep(.1)
-        else:
-            raise AssertionError('missing gateway')
+        wait_ready()
         browser = pw.chromium.launch(channel='chrome', headless=True)
         exercise(browser.new_page(viewport={'width':1360, 'height':920}, locale='ru-RU'), state)
         browser.close()
