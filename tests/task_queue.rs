@@ -605,10 +605,10 @@ fn owner_admission_controls_survive_restart_and_contend_atomically() {
         let handles: Vec<_> = ["one", "two"]
             .into_iter()
             .map(|id| {
-                let dir = dir.clone();
+                // Opening takes a writer lock. Race claims, not setup before the barrier.
+                let mut store = SqliteStore::open(&dir).unwrap();
                 let barrier = barrier.clone();
                 std::thread::spawn(move || {
-                    let mut store = SqliteStore::open(&dir).unwrap();
                     barrier.wait();
                     (id, store.claim_task(id))
                 })
