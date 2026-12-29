@@ -30,6 +30,7 @@ jobs:
           /usr/bin/python3 -I tests/fixtures/r17_oauth.py
           /usr/bin/python3 -I tests/fixtures/r17_skills.py
           /usr/bin/python3 -I tests/fixtures/r17_extensions.py
+          python3 tests/fixtures/r28_research.py
           python3 tests/fixtures/r22_queue.py
           python3 tests/fixtures/r22_browser.py
           python3 tests/fixtures/r23_browser.py
@@ -57,4 +58,5 @@ jobs:
             target/r25-*.png
             target/r26-*.png
             target/r27-*.png
+            target/r28-*.png
           retention-days: 1
