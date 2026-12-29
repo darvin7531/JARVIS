@@ -242,7 +242,7 @@ function models(view){
   const submit=el('button',{id:'save',className:'primary'},'Сохранить и открыть чат');
   const form=el('form',{className:'stack models'},
     div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
-    panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Для одной облачной модели заполните только T2. Пустые T1 и T3 возьмут её имя.')),
+    panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Если модель одна, заполните только T2. Для простых фоновых задач укажите другую модель в T1 и включите её в «Автономности».')),
     panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),consent,
     row(submit,button('Отменить изменения',()=>go('models'),'ghost'))));
   form.onsubmit=async e=>{
@@ -276,7 +276,9 @@ async function chat(view,requested){
   }
   const draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
   const tier=select('tier',Object.fromEntries(Object.entries(config.models).map(([id,name])=>[id,`${id.toUpperCase()} · ${name}`])));
-  tier.ariaLabel='Модель';tier.value='t2';
+  const autoTier=config.kind!=='local'&&config.models.t1!==config.models.t2;
+  if(autoTier)tier.prepend(el('option',{value:'auto'},'Авто · T2 или T1 по настройкам'));
+  tier.ariaLabel='Модель';tier.value=autoTier?'auto':'t2';
   const saved=await sessions(ui,draft,tier,requested);
   if(!view.isConnected)return;
   function display(turn){
@@ -337,10 +339,12 @@ async function chat(view,requested){
     }
     const link=intent(draft.value);if(link)return go('extensions',link);
     if(!cloud&&/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
-    const turn={text:draft.value,model:config.models[tier.value],reply:''};
+    const text=draft.value;
     const useAgent=!plain.checked&&!temporary.checked&&!tools.selection().length;
-    const consent=cloud?await confirmCloud(ui,view,turn.text,turn.model,useAgent,tools.selection()):null;
-    if(cloud&&(!consent||!view.isConnected||draft.value!==turn.text))return;
+    const consent=cloud?await confirmCloud(ui,view,text,tier.value,useAgent,tools.selection()):null;
+    if(cloud&&(!consent||!view.isConnected||draft.value!==text))return;
+    const selectedTier=cloud?consent.tier:tier.value;
+    const turn={text,model:config.models[selectedTier],reply:''};
     const selection=saved.request(),manual=tools.consume();
     const automatic=!cloud&&useAgent;
     const interactive=cloud&&useAgent;
@@ -349,7 +353,7 @@ async function chat(view,requested){
     pending=send.disabled=tier.disabled=mic.disabled=true;saved.busy(true);
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
-      const request={tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
+      const request={tier:selectedTier,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
       if(interactive){
         const {items:selected,background,revision}=consent;
         if(background){

@@ -1,15 +1,24 @@
 import {agentError,renderAgent} from './agent.js';
 
+// Only suggest T1 for short, single-purpose text work. The owner sees the actual recipient.
+function simpleText(text){
+  const task=text.trim().toLowerCase();
+  if(task.length>1200||/```|https?:\/\/|[;?]|\n\s*\n/.test(task))return false;
+  if(/архитектур|критическ|инцидент|безопасност|риск|анализ|проверь|сравни|напиши код|architectur|critical|incident|security|risk|analy[sz]|compare|verify/.test(task))return false;
+  return /^(?:пожалуйста,?\s+|please\s+)?(?:сократи|переведи|перефразируй|исправь (?:опечатки|ошибки в тексте)|составь краткую сводку|сделай краткое резюме|кратко перескажи|translate|shorten|summari[sz]e|rephrase|proofread)(?:\s|:)/.test(task);
+}
+
 // Bind disclosure to this draft, destination and the catalog shown in the dialog.
-export async function confirmCloud(ui,view,text,model,automatic,manual){
+export async function confirmCloud(ui,view,text,choice,automatic,manual){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
   const cancel=button('Отмена',()=>box.close(),'ghost');
   const submit=button('Отправить как публичное',()=>box.close('send'),'primary');
   const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
   const choices=stack(),preview=stack(),notice=stack();
-  let policy,background=false;
+  let policy,background=false,tier;
+  const recipient=muted('');recipient.id='cloud-recipient';
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
-    stack(h('Отправить в облако?'),muted(`${model} · ${config.base_url}`),
+    stack(h('Отправить в облако?'),recipient,
       el('pre',{className:'review'},text),
       muted('Отправляйте только публичный текст. История чата не передаётся.'),
       automatic?muted('Поиск по публичным заметкам и списку задач — по вашим настройкам. Перед передачей результата JARVIS спросит вас.'):null,
@@ -19,7 +28,11 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
     const rev=++version;
     submit.disabled=true;preview.replaceChildren();
     background=policy?.mode==='independent'&&!policy.stale&&items.length===2;
+    const fast=background&&policy.background_t1&&choice==='auto'&&simpleText(text);
+    tier=choice==='auto'?(fast?'t1':'t2'):choice;
+    recipient.textContent=`${config.models[tier]} · ${config.base_url}`;
     notice.replaceChildren();
+    if(fast)notice.append(muted('Автоматически выбрана T1 для простой задачи. Все этапы выполнит эта модель.'));
     submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
     if(background){
       if(new TextEncoder().encode(text).length>4096)return notice.append(div('failure','Сократите поручение до 4096 байт или выберите обычный режим.'));
@@ -43,7 +56,7 @@ export async function confirmCloud(ui,view,text,model,automatic,manual){
   }
   submit.id='chat-public';submit.disabled=true;
   view.append(box);
-  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?{items,background,revision:policy?.revision}:null)});
+  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?{items,background,tier,revision:policy?.revision}:null)});
   box.showModal();
   function option(item,label){
     const control=el('input',{type:'checkbox',autocomplete:'off'});

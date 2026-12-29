@@ -6,7 +6,7 @@ from project_tools import READS
 
 
 DEFAULT = dict(revision=0,mode='standard',specialists=False,replan=False,limit=3,
-               reads=[],binding=None,project=None)
+               reads=[],binding=None,project=None,background_t1=False)
 MEMORY = dict(builtin='memory',host='web')
 
 
@@ -42,7 +42,7 @@ class Autonomy:
         self.project = project
         db.execute('CREATE TABLE IF NOT EXISTS chat_policy (id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL)')
         row = db.execute('SELECT settings FROM chat_policy WHERE id=1').fetchone()
-        self.saved = json.loads(row[0]) if row else DEFAULT
+        self.saved = DEFAULT | json.loads(row[0]) if row else DEFAULT
 
     def stale(self,config):
         p = self.saved
@@ -57,7 +57,9 @@ class Autonomy:
         return dict(public,current=destination(config),available=available,stale=self.stale(config))
 
     def save(self,data,config,jobs):
-        require(set(data)=={'revision','mode','specialists','limit','reads','replan','current'}
+        data = {'background_t1':False,**data}
+        require(set(data)=={'revision','mode','specialists','limit','reads','replan','current','background_t1'}
+                and type(data['background_t1']) is bool
                 and type(data['revision']) is int and data['mode'] in ('standard','review','independent')
                 and type(data['specialists']) is bool and type(data['replan']) is bool
                 and type(data['limit']) is int and 1<=data['limit']<=8,'invalid_request')
@@ -65,6 +67,9 @@ class Autonomy:
         require(data['revision']==info['revision'] and data['current']==info['current'],'stale_review')
         reads = data['reads']
         independent = data['mode']=='independent'
+        if data['background_t1']:
+            require(independent and config['kind'] in ('openai','anthropic') and info['current']
+                    and config['models']['t1']!=config['models']['t2'],'invalid_grant')
         require(type(reads) is list and all(type(name) is str and name in info['available'] for name in reads)
                 and len(set(reads))==len(reads),'invalid_grant')
         require(info['current'] is not None if independent else

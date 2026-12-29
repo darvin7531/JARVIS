@@ -83,5 +83,6 @@ def exercise(page,ok,post,draft,usage,peer,restart,origin):
     expect(page.locator('.autonomy-form')).to_contain_text('Сохранено')
     page.click('#settings-close')
     cancel(SHORT,MAIN)
+    assert not ok('autonomy.get')['background_t1']
     usage(19,11)
     print('R35: auto T1, manual T2, complex T2, saved model, restart, opt-out and no routing charge OK')
