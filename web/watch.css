@@ -5,12 +5,19 @@
 .watch .watch-form{padding:8px 0 0;gap:12px}
 .watch-fields{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,175px);gap:12px}
 .watch-form [role=status]{flex:1;min-width:0}
-.watch-consent{background:var(--soft);border-radius:10px;padding:12px}
-.watch-consent input{margin-top:2px}
-.watch-consent input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
-.watch-consent span{min-width:0}
+.watch .watch-options,.watch-interest{gap:10px}
+.watch #watch-interests fieldset{padding:8px 0}
+.watch-mode{color:var(--text);font-weight:600}
+.watch-consent,.watch-grant{background:var(--soft);border-radius:10px;padding:12px}
+.watch .check input{margin-top:2px}
+.watch .check input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.watch .check span{min-width:0}
 .watch bdi{display:block;white-space:pre-wrap}
-.watch-consent bdi{color:var(--accent)}
+.watch-consent bdi,.watch-grant bdi{color:var(--accent)}
+.watch-plan{border-left:2px solid var(--accent);padding-left:12px}
+.watch-plan>bdi:first-child{font-size:16px}
+.watch-feedback{gap:8px}
+.watch-feedback button[aria-pressed=true]{color:var(--accent);background:var(--soft);opacity:1}
 .watch-item{gap:8px}
 .watch-item strong{font-size:17px}
 .watch-target{color:#c7d2d4}
@@ -19,8 +26,11 @@
 @media(max-width:650px){
   .watch-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .watch-fields label:first-child{grid-column:1/-1}
-  .watch-form select{padding-inline:6px;min-height:44px}
-  .watch input,.watch textarea{font-size:16px}
+  .watch select{padding-inline:6px;min-height:44px}
+  .watch input,.watch textarea,.watch select{font-size:16px}
+  .watch-feedback{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .watch-feedback button{padding-inline:6px;min-height:44px}
+  .watch-feedback button:last-child{grid-column:1/-1}
   .watch-form .row,.watch-actions{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   .watch-form [role=status]:empty{display:none}
   .watch-actions .danger{margin:0}

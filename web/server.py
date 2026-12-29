@@ -196,7 +196,7 @@ async def api(request):
         return web.json_response({'ok': await metrics(root)})
     if op in ('watch.pause','watch.delete'):
         try:
-            return web.json_response({'ok':jobs.watches.handle(op,data,jobs.autonomy.saved['mode'])})
+            return web.json_response({'ok':jobs.watches.handle(op,data)})
         except ValueError:
             return fail('stale_review',409)
     if op in READ_ONLY:

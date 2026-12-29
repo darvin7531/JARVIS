@@ -1,4 +1,4 @@
-"""Owner-authorized recurring public reads, scheduled by Jobs without model turns."""
+"""Owner-authorized recurring public reads, with optional scoped follow-up work."""
 import asyncio
 import json
 import re
@@ -6,7 +6,10 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
+import initiative
+import interests
 import research
+from watch_research import investigate
 from extensions import require
 from mcp_remote import document
 from sessions import notice
@@ -77,7 +80,9 @@ def changes(rule, old, items):
 
 
 class Watches:
-    def __init__(self,db,wake,core):
+    def __init__(self,db,wake,core,autonomy):
+        self.autonomy = autonomy
+        self.retry_at = 0
         self.db,self.wake,self.core = db,wake,core
         self.worker = None
         db.executescript("""
@@ -87,42 +92,74 @@ class Watches:
                 snapshot TEXT, error TEXT);
             UPDATE watches SET running=0,error='interrupted' WHERE running=1;
         """)
+        initiative.setup(db)
 
     def describe(self,row):
-        return dict(json.loads(row['rule']),id=row['id'],revision=row['revision'],checked=row['checked'],
+        result = dict(json.loads(row['rule']),id=row['id'],revision=row['revision'],checked=row['checked'],
                     next=row['due'],enabled=row['due'] is not None,running=bool(row['running']),error=row['error'])
+        if 'initiative' in result:
+            result.update(initiative.describe(self.db,row['id']))
+            result['running'] = result.pop('investigating') or result['running']
+        return result
 
     def pause_all(self):
+        initiative.stop(self.db)
         self.db.execute('UPDATE watches SET revision=revision+1,due=NULL,running=0 WHERE due IS NOT NULL')
 
-    def handle(self,op,data,mode):
+    def handle(self,op,data):
+        if op in ('watch.interests','watch.learn','watch.rename','watch.forget'):
+            result = interests.handle(self.db,op,data)
+            if op!='watch.interests':
+                if not result['enabled']:
+                    with self.db:
+                        self.db.execute("UPDATE attention SET suggested='[]'")
+                self.wake.set()
+            return result
+        policy = self.autonomy.saved
         if op=='watch.list':
             require(not data,'invalid_request')
             return [self.describe(row) for row in self.db.execute('SELECT * FROM watches ORDER BY rowid DESC')]
         if op not in ('watch.pause','watch.delete'):
-            require(mode!='review','watch_paused')
+            require(policy['mode']!='review','watch_paused')
         now = int(time.time())
         with self.db:
             if op=='watch.add':
-                rule = json.dumps(definition(data),ensure_ascii=False)
+                base = definition({k:v for k,v in data.items() if k!='initiative'})
+                if 'initiative' in data:
+                    base['initiative'] = initiative.validate(data['initiative'],base['url'],policy)
+                rule = json.dumps(base,ensure_ascii=False,sort_keys='initiative' in base)
                 require(self.db.execute('SELECT count(*) FROM watches').fetchone()[0]<24,'watch_limit')
                 require(not self.db.execute('SELECT 1 FROM watches WHERE rule=?',(rule,)).fetchone(),'stale_review')
                 key = secrets.token_urlsafe(18)
                 self.db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,?)',(key,rule,now))
+                if 'initiative' in base:
+                    self.db.execute('INSERT INTO initiatives(id,until) VALUES(?,?)',
+                                    (key,now+base['initiative']['days']*initiative.DAY))
                 result = self.describe(self.db.execute('SELECT * FROM watches WHERE id=?',(key,)).fetchone())
             else:
-                require(set(data)=={'id','revision'} and isinstance(data['id'],str)
+                fields = {'id','revision','value'} if op=='watch.feedback' else {'id','revision'}
+                require(set(data)==fields and isinstance(data['id'],str)
                         and type(data['revision']) is int,'invalid_request')
                 key = data['id']
                 row = self.db.execute('SELECT * FROM watches WHERE id=?',(key,)).fetchone()
                 require(row and row['revision']==data['revision'],'stale_review')
-                if op=='watch.delete':
+                plan = json.loads(row['rule']).get('initiative')
+                if plan and op not in ('watch.pause','watch.delete'):
+                    require(policy['mode']=='independent','watch_paused')
+                    require(initiative.describe(self.db,key)['until']>now,'stale_review')
+                if op=='watch.feedback':
+                    require(plan,'invalid_request')
+                    initiative.feedback(self.db,row,data['value'],now)
+                elif op=='watch.delete':
                     self.db.execute('DELETE FROM watches WHERE id=?',(key,))
                 else:
                     if op=='watch.pause':
+                        initiative.stop(self.db,key)
                         due = None
                     elif op=='watch.resume':
                         require(row['due'] is None,'stale_review')
+                        if plan:
+                            initiative.validate(plan,json.loads(row['rule'])['url'],policy)
                         due = now + json.loads(row['rule'])['minutes']*60
                     else:
                         require(op=='watch.check' and row['due'] is not None and not row['running'],'stale_review')
@@ -133,24 +170,59 @@ class Watches:
         self.wake.set()
         return result
 
+    def busy(self):
+        return self.worker and not self.worker.done()
+
     def tick(self,now,idle):
-        if self.worker and not self.worker.done():
+        if self.busy():
             return 60
-        row = self.db.execute('SELECT * FROM watches WHERE due IS NOT NULL ORDER BY due,rowid LIMIT 1').fetchone()
+        db = self.db
+        with db:
+            db.execute("""UPDATE watches SET revision=revision+1,due=NULL,running=0 WHERE due IS NOT NULL
+                          AND id IN (SELECT id FROM initiatives WHERE until<=?)""",(now,))
+            db.execute("""UPDATE initiatives SET pending='[]',deliver_at=NULL,investigation=NULL
+                          WHERE until<=? AND (deliver_at IS NOT NULL OR investigation IS NOT NULL)""",(now,))
+        delay = 60
+        if self.autonomy.saved['mode']=='independent' and now>=self.retry_at:
+            due = db.execute('SELECT min(deliver_at) FROM initiatives').fetchone()[0]
+            if due is not None and due>now:
+                delay = min(delay,due-now)
+            if (due is not None and due<=now) or initiative.suggestions(db,now):
+                if not idle:
+                    return 1
+                return self.start(self.deliver())
+        row = db.execute("""SELECT w.*,i.investigation,i.until FROM watches w LEFT JOIN initiatives i USING(id)
+                            WHERE due IS NOT NULL ORDER BY i.investigation IS NULL,due,w.rowid LIMIT 1""").fetchone()
         if not row:
-            return 60
-        if row['due']>now:
-            return row['due']-now
+            return delay
+        if not row['investigation'] and row['due'] > now:
+            return min(delay,row['due']-now)
         if not idle:
             return 1
         rule = json.loads(row['rule'])
-        # Consume this slot before any charge. A restart skips missed slots instead of replaying them.
-        with self.db:
-            self.db.execute('UPDATE watches SET due=?,running=1,revision=revision+1 WHERE id=?',
-                            (now+rule['minutes']*60,row['id']))
-        self.worker = asyncio.create_task(self.check(row,rule))
+        # Reserve each slot before external work. Never reissue a claimed investigation on restart.
+        with db:
+            due = row['due'] if row['investigation'] else now+rule['minutes']*60
+            db.execute('UPDATE watches SET due=?,running=1,revision=revision+1 WHERE id=?',(due,row['id']))
+            if row['investigation']:
+                db.execute('UPDATE initiatives SET claimed=1 WHERE id=?',(row['id'],))
+        return self.start(self.check(row,rule))
+
+    def start(self,work):
+        self.worker = asyncio.create_task(work)
         self.worker.add_done_callback(lambda _:self.wake.set())
         return 60
+
+    async def deliver(self):
+        try:
+            require(not (await self.core('ctl.inbox',{}))['paused'],'watch_paused')
+            if self.autonomy.saved['mode']=='independent':
+                now = int(time.time())
+                with self.db:
+                    initiative.deliver(self.db,now)
+                    initiative.offer(self.db,now)
+        except (ValueError,OSError):
+            self.retry_at = int(time.time())+60
 
     async def close(self):
         if self.worker:
@@ -159,15 +231,37 @@ class Watches:
 
     async def check(self,row,rule):
         key = (row['id'],row['revision']+1)
+        plan = rule.get('initiative')
         def current():
+            if plan and int(time.time())>=row['until']:
+                return False
             return self.db.execute('SELECT 1 FROM watches WHERE id=? AND revision=? AND running=1',key).fetchone()
         async def guarded(op,data):
             require(current(),'stale_review')
+            if plan and op in ('panel.charge','panel.batch'):
+                require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
             value = await self.core(op,data)
             require(current(),'stale_review')
             return value
         try:
             require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
+            if plan and plan['analysis'] and row['investigation']:
+                initiative.validate(plan,rule['url'],self.autonomy.saved)
+                require(not self.autonomy.stale(await guarded('provider',{})),'provider_changed')
+            if row['investigation']:
+                updates = json.loads(row['investigation'])
+                try:
+                    result = await investigate(guarded,plan,updates,lines,lambda:initiative.admit(self.db))
+                except ValueError as exc:
+                    if str(exc)!='analysis_limit':
+                        raise
+                    result = dict(level=None,updates=updates,error='analysis_limit')
+                require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
+                with self.db:
+                    initiative.record(self.db,row['id'],rule,result,int(time.time()))
+                    self.db.execute('UPDATE watches SET running=0,error=? WHERE id=? AND revision=?',
+                                    (result.get('error'),*key))
+                return
             if rule['query']:
                 hits = await research.search(guarded,{'endpoint':rule['url'],'query':rule['query'],'class':'public'})
                 items = [(hit['title'],hit['url']) for hit in hits]
@@ -177,18 +271,26 @@ class Watches:
                 require(url==rule['url'],'invalid_source')
                 items = [(line,url) for line in lines(body,mime) if line]
                 require(items,'remote_failed')
-            if not current():
-                return
+            require(current(),'stale_review')
             old = json.loads(row['snapshot']) if row['snapshot'] is not None else None
             snapshot,updates = changes(rule,old,items)
             now = int(time.time())
             with self.db:
-                if updates:
+                if plan:
+                    misses = self.db.execute('SELECT misses FROM initiatives WHERE id=?',(row['id'],)).fetchone()[0]
+                    misses = 0 if updates or old is None else min(14,misses+1)
+                    interval = min(1440,rule['minutes']*2**(misses//2))  # Back off every two quiet checks.
+                    self.db.execute('UPDATE watches SET due=? WHERE id=?',(now+interval*60,row['id']))
+                    self.db.execute('UPDATE initiatives SET misses=?,investigation=? WHERE id=?',
+                                    (misses,json.dumps(updates[:5]) if updates else None,row['id']))
+                elif updates:
                     notice(self.db,rule['topic'],updates,now)
                 self.db.execute('UPDATE watches SET snapshot=?,checked=?,running=0,error=NULL WHERE id=? AND revision=?',
                                 (json.dumps(snapshot,ensure_ascii=False),now,*key))
         except (ValueError,OSError,AssertionError,RecursionError,KeyError) as exc:
-            error = str(exc) if str(exc) in ('watch_paused','tool_budget','local_only','sessions_full','too_large') else 'remote_failed'
+            error = str(exc) if str(exc) in ('watch_paused','tool_budget','local_only','sessions_full','too_large','provider_changed','analysis_limit','verify_failed','analysis_failed') else 'remote_failed'
             with self.db:
+                if row['investigation'] and current():
+                    self.db.execute('UPDATE initiatives SET claimed=0,investigation=NULL WHERE id=?',(row['id'],))
                 self.db.execute('UPDATE watches SET running=0,error=?,checked=? WHERE id=? AND revision=?',
                                 (error,int(time.time()),*key))

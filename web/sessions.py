@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import time
 
+import interests
 from extensions import require
 
 
@@ -210,7 +211,10 @@ class Sessions:
                 if jobs:
                     self.db.execute('INSERT INTO chat_work VALUES(?,?,?)',
                                     (chat['id'],chat['count']+1,json.dumps(jobs)))
-                return dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
+                meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
+            if not data.get('attachments') and not data.get('files'):
+                interests.observe(self.db,chat['id'],chat['count']+1,prompt)
+            return meta
         return commit
 
 

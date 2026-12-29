@@ -266,6 +266,21 @@ async function chat(view,requested){
   const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config,sidebar};
   const thread=div('thread');
   function watch(text){
+    const stop=text.trim().match(/^(?:больше не следи за|не следи за|перестань следить за|не сообщай больше о|не сообщай мне больше о|больше не сообщай мне о|не отслеживай|останови наблюдение за)\s+(.+)$/i);
+    if(stop){
+      const topic=stop[1].replace(/[.!]$/,'').trim().toLowerCase();
+      api('watch.list').then(async rows=>{
+        const matches=rows.filter(r=>r.enabled&&r.topic.toLowerCase()===topic);
+        if(matches.length!==1){
+          toast('Выберите наблюдение, которое нужно остановить.');
+          sidebar.watch();return;
+        }
+        const {id,revision}=matches[0];
+        await api('watch.pause',{id,revision});
+        toast(`Наблюдение «${matches[0].topic}» приостановлено.`);
+      }).catch(e=>toast(explain(e)));
+      return true;
+    }
     const match=text.trim().match(/^(?:\/watch|\/наблюдение|следи за|отслеживай|наблюдай за|мониторь)(?:\s+|$)([\s\S]*)/i);
     if(match)sidebar.watch(match[1]);
     return !!match;

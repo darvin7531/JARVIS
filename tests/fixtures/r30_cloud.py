@@ -6,6 +6,9 @@ import r34_browser
 import r35_route
 import r36_send
 import r37_initiative
+import r37_interests
+import r37_browser
+import r37_research
 import json
 import os
 from pathlib import Path
@@ -39,6 +42,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path=='/notes':
+            return r37_research.serve(self)
         r34_watch.serve(self)
 
     def do_POST(self):
@@ -49,6 +54,11 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if len(self.seen)>24:
+            if body['messages'][0]['content'].startswith(('Atlas','Меня интересует')):
+                assert len(body['messages'])==1 and 'tools' not in body
+                return self.respond(dict(content='Принято.'),'stop')
+            return self.respond(*r37_research.respond(body))
         if len(self.seen)==23:
             assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
             assert body['model']==DEST['model']
@@ -152,7 +162,7 @@ def exercise(page, state):
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
-    ok('ctl.budget', kind='tool', expected=0, limit=20, offline=True)
+    ok('ctl.budget', kind='tool', expected=0, limit=60, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
@@ -261,6 +271,12 @@ def exercise(page, state):
     r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
     r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
     r37_initiative.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
+    chat()
+    r37_research.exercise(page,ok,post,usage)
+    r37_initiative.follow_up(page,ok,post,state,restart,login,ORIGIN,usage)
+    chat()
+    r37_browser.exercise(page,ok,r34_watch.URL)
+    r37_interests.exercise(page,ok,post,ORIGIN)
     assert not errors
 
 
