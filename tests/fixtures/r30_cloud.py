@@ -4,6 +4,7 @@ import r33_cloud
 import r34_watch
 import r34_browser
 import r35_route
+import r36_send
 import json
 import os
 from pathlib import Path
@@ -47,6 +48,16 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if len(self.seen)==23:
+            assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
+            assert body['model']==DEST['model']
+            return self.respond(dict(content=GREETING),'stop')
+        if len(self.seen)==24:
+            assert body['messages']==[dict(role='user',content=GOAL)] and body['model']==DEST['model']
+            assert [t['function']['name'] for t in body['tools']]==['memory','tasks']
+            call=dict(index=0,id='lookup',type='function',
+                      function=dict(name='memory',arguments=json.dumps({'query':'Atlas'})))
+            return self.respond(dict(tool_calls=[call]),'tool_calls')
         if len(self.seen)>13:
             assert body['stream'] is True and len(body['messages'])==1
             return self.respond(*r33_cloud.respond(body,EXCERPT,extra={r35_route.SHORT:r35_route.ANSWER,
@@ -247,6 +258,7 @@ def exercise(page, state):
     usage(13,11)
     print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
     r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
+    r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
     assert not errors
 
 
