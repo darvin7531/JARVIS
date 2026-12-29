@@ -20,9 +20,9 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
     stack(h('Отправить в облако?'),recipient,
       el('pre',{className:'review'},text),
-      muted('Отправляйте только публичный текст. История чата не передаётся.'),
-      automatic?muted('Поиск по публичным заметкам и списку задач — по вашим настройкам. Перед передачей результата JARVIS спросит вас.'):null,
-      notice,choices,preview,row(cancel,submit)));
+      muted('Только публичный текст. История чата не отправляется.'),
+      automatic?muted('JARVIS может читать публичные заметки и список задач. Перед отправкой результатов он спросит вас.'):null,
+      notice,choices,preview),row(cancel,submit));
   let version=0;
   async function review(){
     const rev=++version;
@@ -32,12 +32,12 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
     tier=choice==='auto'?(fast?'t1':'t2'):choice;
     recipient.textContent=`${config.models[tier]} · ${config.base_url}`;
     notice.replaceChildren();
-    if(fast)notice.append(muted('Автоматически выбрана T1 для простой задачи. Все этапы выполнит эта модель.'));
+    if(fast)notice.append(muted('Автовыбор: T1 на всё поручение.'));
     submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
     if(background){
       if(new TextEncoder().encode(text).length>4096)return notice.append(div('failure','Сократите поручение до 4096 байт или выберите обычный режим.'));
-      notice.append(el('strong',{},'Публичное поручение · работа в фоне'),
-        muted(`Модель получит задачу и свои промежуточные ответы для проверки${policy.specialists?' и рецензии':''}. Это несколько платных запросов даже после выхода. До ${policy.limit} чтений. История и профили не отправляются.`));
+      notice.append(el('strong',{},`Работа в фоне · от ${policy.specialists?5:3} запросов к API`),
+        muted(`Модель получит задание и промежуточные ответы для проверки${policy.specialists?' и рецензии':''}, без профилей. До ${policy.limit} чтений. Запросы могут оплачиваться и после выхода.`));
     }else if(policy?.mode==='independent'){
       notice.append(muted(policy.stale?'Проверьте настройки автономности. Сейчас доступен только обычный чат.':
         'Дополнительные инструменты доступны только в текущем сеансе.'));

@@ -49,7 +49,14 @@ header h1{font-size:clamp(19px,2.4vw,27px);min-width:0;letter-spacing:-.025em}
 .compose button:not(.primary):hover{background:#273639;color:var(--text)}
 .compose #send{width:44px;border-radius:50%}
 .compose .danger{max-width:48%}
-#cloud-confirm pre{max-height:25dvh}
+#cloud-confirm[open]{display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);gap:14px;overflow:hidden}
+#cloud-confirm>.stack{overflow:auto;overscroll-behavior:contain}
+#cloud-confirm .stack{gap:10px}
+#cloud-confirm .stack:empty{display:none}
+#cloud-confirm pre{max-height:25dvh;margin:0}
+#cloud-recipient{color:var(--accent);font-size:15px;overflow-wrap:anywhere}
+#cloud-confirm>.row{justify-content:end}
+@media(max-width:480px){#cloud-confirm>.row{gap:6px}#chat-public{flex:1;min-width:0;white-space:normal}}
 @media(max-width:800px){
   #sidebar{position:fixed;left:0;top:0}
   #shell.open #sidebar{display:flex}

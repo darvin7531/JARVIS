@@ -1,6 +1,6 @@
 # Web chat providers
 
-Choose a provider and enter the exact model ID. In the cloud settings form, empty T1 and T3 fields inherit T2 when you save. The API still receives all three IDs. By default the selected tier sends one user message. A saved configuration does not contact the endpoint. The first chat can incur charges.
+Choose a provider and enter the exact model ID. In the cloud settings form, empty T1 and T3 fields inherit T2 when you save. The API still receives all three IDs. With distinct cloud T1 and T2 IDs you can [opt in to T1 for simple background requests](R32.md#отдельная-модель-для-простых-поручений). The browser suggests a tier before confirmation. Manual selection overrides it. The API receives the confirmed tier, never `auto`. By default the selected tier sends one user message. A saved configuration does not contact the endpoint. The first chat can incur charges.
 
 | Kind | Base URL | Protocol and authentication |
 | --- | --- | --- |
