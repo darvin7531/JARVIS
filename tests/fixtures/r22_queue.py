@@ -16,6 +16,7 @@ import r23_specialists
 import r24_plans
 import r25_experience
 import r26_tools
+import r27_checkpoints
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -30,7 +31,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         msgs = data['messages']
         goal = msgs[0]['content'].split('Task: ')[-1]
-        planning = goal.startswith(('REFLECT:', 'PLAN:', 'WORK:', 'REVISE:', 'CHECK:', 'JOIN:'))
+        planning = goal.startswith(('REFLECT:', 'REPLAN:', 'PLAN:', 'WORK:', 'REVISE:', 'CHECK:', 'JOIN:'))
         specialist = '-only' in msgs[0]['content']
         if not planning and not specialist:
             assert [x['function']['name'] for x in data['tools']] == ['memory']
@@ -45,6 +46,8 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.release.wait(15)
         if goal.startswith('REFLECT:'):
             delta, reason = {'content':r25_experience.reflect(data)}, 'stop'
+        elif planning and '"goal":"checkpoint ' in goal:
+            delta, reason = {'content':r27_checkpoints.reply(data)}, 'stop'
         elif planning and '"goal":"tools ' in goal:
             delta, reason = r26_tools.reply(data,goal)
         elif planning:

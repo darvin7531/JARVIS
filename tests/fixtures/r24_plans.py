@@ -3,6 +3,7 @@ import json
 import threading
 
 import r25_experience
+import r27_checkpoints
 
 
 pair = threading.Barrier(2,timeout=8)
@@ -97,6 +98,7 @@ def exercise(ok, request, wait, ref, restart, config):
     assert sum(wait(r,'done')['tokens'] for r in (a,b,c,final))==9*23
     assert ok('ctl.summary')['usage']['inference']['used']==before+9*23
     assert request('jobs.launch',approve(plan),True)=='stale_review'
+    r27_checkpoints.exercise(ok,request,wait,ref,restart,base)
     a,b,c,final = ok('jobs.launch',**approve(draft('twice')))
     assert wait(a,'failed')['error']=='revision_failed'
     wait(b,'done');wait(c,'blocked');wait(final,'blocked')
