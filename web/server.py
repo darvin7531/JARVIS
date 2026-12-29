@@ -424,4 +424,5 @@ if __name__ == '__main__':
         gate = asyncio.Lock()
         jobs = Jobs(conversations.db, extensions, background_core,
                     lambda: owner.profile and not (gate.locked() or agent.active() or team.active()))
+        conversations.changed = jobs.wake.set
         run()

@@ -8,6 +8,7 @@ import r36_send
 import r37_initiative
 import r37_interests
 import r42_focus
+import r42_browser
 import r37_browser
 import r37_research
 import json
@@ -48,6 +49,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         r34_watch.serve(self)
 
     def do_POST(self):
+        if self.path=='/auto/search':
+            return r42_focus.serve(self)
         if self.path=='/search':
             return r34_watch.serve(self)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -56,9 +59,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
         if len(self.seen)>24:
-            if body['messages'][0]['content'].startswith(('Atlas','Меня интересует')):
+            text=body['messages'][0]['content']
+            if text in r42_focus.questions or text.startswith(('Atlas','Меня интересует')):
                 assert len(body['messages'])==1 and 'tools' not in body
                 return self.respond(dict(content='Принято.'),'stop')
+            if r42_focus.version:
+                return self.respond(*r42_focus.assess(body))
             return self.respond(*r37_research.respond(body))
         if len(self.seen)==23:
             assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
@@ -280,6 +286,8 @@ def exercise(page, state):
     r37_browser.exercise(page,ok,r34_watch.URL)
     r37_interests.exercise(page,ok,post,ORIGIN)
     r42_focus.exercise(page,ok,post,state,restart,login,ORIGIN)
+    chat()
+    r42_browser.exercise(page,ok,ORIGIN)
     assert not errors
 
 

@@ -6,7 +6,11 @@
 .watch-fields{display:grid;grid-template-columns:minmax(0,1fr) repeat(2,175px);gap:12px}
 .watch-form [role=status]{flex:1;min-width:0}
 .watch .watch-options,.watch-interest{gap:10px}
-.watch #watch-interests fieldset{padding:8px 0}
+.watch #watch-interests fieldset,.watch #watch-focus fieldset{padding:8px 0}
+.watch-destination{display:grid;grid-template-columns:minmax(0,1fr) 175px;gap:12px;align-items:end}
+.watch #watch-focus [role=status]:empty{display:none}
+.watch #watch-focus .watch-actions{justify-content:end}
+.watch #watch-focus [role=status]{flex:1;min-width:0}
 .watch-mode{color:var(--text);font-weight:600}
 .watch-consent,.watch-grant{background:var(--soft);border-radius:10px;padding:12px}
 .watch .check input{margin-top:2px}
@@ -24,6 +28,7 @@
 .watch-actions{gap:8px;margin-top:4px}
 .watch-actions .danger{margin-left:auto}
 @media(max-width:650px){
+  .watch-destination{grid-template-columns:minmax(0,1fr);gap:10px}
   .watch-fields{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
   .watch-fields label:first-child{grid-column:1/-1}
   .watch select{padding-inline:6px;min-height:44px}

@@ -93,6 +93,8 @@ async def investigate(core,plan,updates,lines,admit):
             error = 'analysis_failed'
             level,index,advice = await assess(core,plan['analysis'],context,admit)
             result[index] = dict(result[index],text=result[index]['text']+'\n'+advice)
+            if plan.get('select_one'):
+                result = [result[index]]
     except (ValueError,OSError,AssertionError,RecursionError,KeyError,TypeError) as exc:
         if str(exc) in ('provider_changed','stale_review','watch_paused','analysis_limit'):
             raise

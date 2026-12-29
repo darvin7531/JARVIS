@@ -68,6 +68,7 @@ def revision(value):
 
 class Sessions:
     def __init__(self, state):
+        self.changed = None
         path = state / 'sessions.sqlite3'
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
@@ -160,6 +161,8 @@ class Sessions:
             if op == 'session.delete':
                 require(not self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(chat['id'],)).fetchone(),'busy')
                 self.db.execute('DELETE FROM chats WHERE id=?', (chat['id'],))
+                if self.changed:
+                    self.changed()
                 return True
             title = data['title']
             require(isinstance(title, str) and 1 <= len(title.strip()) <= 96 and title.isprintable(),
@@ -214,6 +217,8 @@ class Sessions:
                 meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
             if not data.get('attachments') and not data.get('files'):
                 interests.observe(self.db,chat['id'],chat['count']+1,prompt)
+                if self.changed:
+                    self.changed()
             return meta
         return commit
 

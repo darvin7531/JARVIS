@@ -5,6 +5,7 @@ const cadence={15:'раз в 15 минут',60:'раз в час',360:'раз в
 const priorities={normal:'Обычный',high:'Высокий'};
 const hours=Array.from({length:24},(_,i)=>String(i).padStart(2,'0')+':00');
 const cloudCost='Один платный запрос на новые данные. До 8 запросов в сутки по UTC на все цели вместе.';
+const searchPathError='Адрес SearXNG должен заканчиваться на /search.';
 const goalMode='Для целей выберите «Самостоятельный» в разделе «Автономность» и сохраните настройки.';
 const errors={
   provider_changed:'Изменились настройки автономности или модели. Проверьте «Автономность» и создайте цель с облачной оценкой заново.',
@@ -30,6 +31,10 @@ function recipient({current,tier}){
 }
 function invalidAddress(input){
   return input.value&&(!input.validity.valid||!/^https:\/\/[^/@]+(?:\/|$)/i.test(input.value)||/[?#\\\s\p{C}]/u.test(input.value));
+}
+
+function cloudGrant({revision,current,background_t1}){
+  return {revision,current,tier:background_t1?'t1':'t2',public:true};
 }
 
 export function renderWatch(view,{el,div,button,api,explain}){
@@ -76,29 +81,96 @@ export function renderWatch(view,{el,div,button,api,explain}){
   notice.hidden=true;
   const list=el('fieldset',{className:'watch-list stack',hidden:true});
   const status=el('div',{role:'alert',className:'failure'});
+  const focusTitle=el('summary',{},'Автоматическое наблюдение');
+  const focusForm=el('fieldset',{className:'stack watch-options',disabled:true});
+  const focus=el('details',{id:'watch-focus'},focusTitle,focusForm);
   const learn=box('learn'),topics=div('stack'),profileStatus=el('div',{role:'alert',className:'failure'});
   const profile=el('fieldset',{className:'stack watch-options',disabled:true},
     check(learn,'Изучать интересы','watch-mode'),
-    div('muted','JARVIS запоминает темы новых сообщений в сохранённых чатах на 30 дней. Например, напишите «Меня интересует робототехника» или дважды упомяните проект.'),
-    div('muted','В самостоятельном режиме JARVIS предложит следить за новой темой. Профиль хранится на сервере. Проверку сайтов и передачу данных в облако вы разрешаете отдельно.'),
-    div('muted','При выключении профиль и недоставленные предложения удаляются.'),topics);
+    div('muted','JARVIS запоминает темы новых сообщений в сохранённых чатах на 30 дней. Старые чаты можно подключить в «Автоматическом наблюдении».'),
+    div('muted','При выключении удаляются профиль и автоматические наблюдения. Ручные правила остаются.'),topics);
   const profileTitle=el('summary',{},'Интересы из чатов');
-  const interests=el('details',{id:'watch-interests'},profileTitle,profile,profileStatus);
+  const interests=el('details',{id:'watch-interests'},profileTitle,profile);
   view.append(div('muted','Первую проверку JARVIS проведёт без уведомления. Об изменениях напишет в чат «Наблюдение».'),
-    interests,notice,editor,status,list,
-    div('muted rule','При изменении настроек автономности все наблюдения встанут на паузу.'));
+    focus,interests,profileStatus,notice,editor,status,list,
+    div('muted rule','При изменении настроек автономности ручные наблюдения встанут на паузу. Для автоматического поиска понадобится новое разрешение.'));
 
-  let policy,review=true,busy=false,timer,version=0,previous,command,proposal;
-  let editing=false;
-  async function interestsRequest(op='interests',data={}){
-    if(editing)return;
-    editing=profile.disabled=true;profileStatus.replaceChildren();
-    if(op==='interests')topics.replaceChildren();
+  let policy,review=true,busy=false,automatic=false,timer,version=0,previous,command,proposal;
+  function editFocus(saved,state){
+    const independent=state.mode==='independent'&&!state.stale;
+    const status=!saved.history?'выключено':!saved.endpoint?'только локально':
+      !independent?'поиск на паузе':saved.analysis?'поиск и облако':'поиск без облака';
+    focusTitle.textContent='Автоматическое наблюдение · '+status;
+    const history=box('history'),search=box('focus-search'),cloud=box('focus-analysis');
+    const endpoint=input('focus-url',{type:'url',spellcheck:false,dir:'ltr',placeholder:'https://search.example/search'});
+    const hour=select('focus-digest',hours),tz=saved.endpoint?saved.offset:offset;
+    history.checked=saved.history;search.checked=!!saved.endpoint;cloud.checked=!!saved.analysis;
+    endpoint.value=saved.endpoint;hour.value=saved.digest;
+    const consent=box('focus-consent'),grant=box('focus-analysis-consent'),target=el('bdi',{dir:'ltr'});
+    const model=independent&&['openai','anthropic'].includes(state.current?.kind)?cloudGrant(state):null;
+    const allowCloud=check(grant,el('span',{},'Разрешаю передавать в облако только тему и новые заголовки, без ссылок и истории чатов.',
+      model?el('bdi',{dir:'ltr'},recipient(model)):null,cloudCost),'watch-grant');
+    const issue=el('div',{role:'status',className:'warn'});
+    const allowSearch=check(consent,el('span',{},'Разрешаю отправлять в SearXNG только короткие названия автоматически выбранных тем, без сообщений и ссылок.',target,
+      'До 3 тем, раз в 6–24 часа по каждой, даже после выхода. Одна проверка — один вызов инструмента.'),'watch-grant');
+    const network=div('stack watch-options',
+      div('watch-destination',field('Публичный HTTPS-адрес SearXNG с путём /search',endpoint),field('Сводка · '+zone(tz),hour)),issue,
+      model?check(cloud,'Оценивать важность новостей в облаке · платно'):null,
+      allowSearch,allowCloud);
+    const searchOption=check(search,'Самостоятельно искать новости по важным темам','watch-mode');
+    const warning=div('muted');
+    const save=button('Сохранить',()=>interestsRequest('focus.save',proposal),'primary');
+    const note=el('span',{role:'status',className:'muted'});
+    focusForm.replaceChildren(
+      check(history,'Учитывать все сохранённые чаты, включая старые','watch-mode'),
+      div('muted','JARVIS сам определит, какие темы вам важны. Старые и новые сообщения обрабатываются на сервере. Для поиска новостей и облачной оценки нужны отдельные разрешения.'),
+      searchOption,network,warning,div('row spread watch-actions',note,save));
+    let proposal;
+    function updateFocus({target:control}={}){
+      if(control!==consent&&control!==grant)consent.checked=grant.checked=false;
+      if(!history.checked)search.checked=false;
+      if(!search.checked)cloud.checked=false;
+      searchOption.hidden=!history.checked||!independent&&!saved.endpoint;
+      network.hidden=!search.checked||!independent;
+      const address=search.checked?endpoint.value:'';
+      const analysis=cloud.checked?model:null;
+      const digest=Number(hour.value);
+      issue.textContent=invalidAddress(endpoint)?errors.invalid_source:address&&!address.endsWith('/search')?searchPathError:'';
+      target.textContent=issue.textContent?'':address;
+      const changed=history.checked!==saved.history||search.checked!==!!saved.endpoint||address!==saved.endpoint||
+        !!address&&(digest!==saved.digest||!!analysis!==!!saved.analysis);
+      allowSearch.hidden=!changed&&!!saved.endpoint;
+      allowCloud.hidden=allowSearch.hidden||!analysis;
+      note.textContent=changed?'Изменения не сохранены':saved.analysis?recipient(saved.analysis):'';
+      consent.disabled=grant.disabled=!changed||!address||!!issue.textContent||!independent;
+      save.disabled=!changed||search.checked&&(consent.disabled||!consent.checked||!!analysis&&!grant.checked);
+      proposal={revision:saved.revision,history:history.checked,endpoint:address,digest,offset:tz,
+        analysis,public:!!address&&consent.checked,policy:state.revision};
+      warning.textContent=!history.checked&&saved.history?'Изучение новых сообщений останется включено в «Интересах из чатов». Автоматические наблюдения будут удалены.':
+        saved.endpoint&&!search.checked?'Автоматические наблюдения будут удалены. Ручные останутся.':
+        !independent&&history.checked?'Для поиска выберите «Самостоятельный» в разделе «Автономность» и сохраните настройки.':'';
+      warning.hidden=!warning.textContent;
+    }
+    focusForm.oninput=updateFocus;
+    updateFocus();
+  }
+  async function interestsRequest(op='interests',data={},previousPrefs){
+    const state=policy;
+    focusForm.disabled=profile.disabled=true;profileStatus.replaceChildren();
     try{
-      const {enabled,items,revision}=await api('watch.'+op,data);
-      profile.hidden=false;learn.checked=enabled;
+      const result=await api('watch.'+op,data);
+      const saved=op==='focus.save';
+      const prefs=saved?result:await api('watch.focus');
+      const {enabled,items,revision}=saved?await api('watch.interests'):result;
+      if(state!==policy)return;
+      if(previousPrefs?.revision!==prefs.revision)editFocus(prefs,state);
+      automatic=!!prefs.endpoint;
+      interests.ontoggle=()=>{
+        if(interests.open&&prefs.history&&!profile.disabled)interestsRequest('interests',{},prefs);
+      };
+      profile.hidden=focusForm.hidden=false;learn.checked=enabled;
       learn.onchange=()=>{
-        if(!learn.checked&&!confirm('Выключить изучение интересов и удалить профиль и недоставленные предложения?')){
+        if(!learn.checked&&!confirm('Удалить профиль интересов и автоматические наблюдения? Ручные наблюдения останутся.')){
           learn.checked=true;return;
         }
         interestsRequest('learn',{enabled:learn.checked,revision});
@@ -106,13 +178,20 @@ export function renderWatch(view,{el,div,button,api,explain}){
       profileTitle.textContent='Интересы из чатов · '+(enabled?`тем: ${items.length}`:'выключено');
       topics.hidden=!enabled;
       topics.replaceChildren(...items.map(item=>interest(item,revision)));
-      if(enabled&&!items.length)topics.append(div('accent','Здесь появятся темы из новых сообщений.'));
-      profile.disabled=false;
+      if(enabled&&!items.length)topics.append(div('accent','Здесь появятся темы из ваших сообщений.'));
+      focusForm.disabled=profile.disabled=false;
+      if(op!=='interests'&&!busy)load();
     }catch(e){
-      profile.hidden=true;profileTitle.textContent='Интересы из чатов';
-      const message=e.message==='stale_review'?'Профиль изменился. Обновите список тем.':error(e.message);
-      profileStatus.replaceChildren(message,' ',button('Обновить',()=>interestsRequest()));
-    }finally{editing=false}
+      if(state!==policy)return;
+      profile.hidden=focusForm.hidden=true;profileTitle.textContent='Интересы из чатов';
+      focusTitle.textContent='Автоматическое наблюдение';
+      const message=e.message==='stale_review'?'Настройки или интересы изменились. Обновите данные.':error(e.message);
+      profileStatus.replaceChildren(message,' ',button('Обновить',()=>load(true)));
+    }
+  }
+  focus.ontoggle=()=>{if(focus.open&&!hasDraft())editor.open=false};
+  function hasDraft(){
+    return topic.value||url.value||goal.value||query.value||terms.value||verify.value;
   }
   function interest(item,revision){
     const {id,reason,updated}=item;
@@ -124,7 +203,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     },'danger');
     const draft=button('В черновик цели',()=>{
       if(busy)return;
-      if((topic.value||url.value||goal.value||query.value||terms.value||verify.value)&&!confirm('Заменить текущий черновик наблюдения?'))return;
+      if(hasDraft()&&!confirm('Заменить текущий черновик наблюдения?'))return;
       reset('');initiative.checked=true;topic.value=goal.value=name.value.trim();priority.value=rank.value;
       update();editor.open=true;interests.open=false;goal.focus();
     });
@@ -145,10 +224,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     if(initiative.checked){
       data.initiative={goal:goal.value.trim(),verify:verify.value.trim(),days:days.valueAsNumber,
         priority:priority.value,digest:Number(digest.value),offset,analysis:null};
-      if(analysis.checked&&!analysis.disabled){
-        const {revision,current,background_t1}=policy;
-        data.initiative.analysis={revision,current,tier:background_t1?'t1':'t2',public:true};
-      }
+      if(analysis.checked&&!analysis.disabled)data.initiative.analysis=cloudGrant(policy);
     }
     return data;
   }
@@ -165,7 +241,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     searchField.hidden=!search;
     const problem=[...data.topic].length>96?'Сократите тему до 96 символов.':
       invalidAddress(url)||plan&&invalidAddress(verify)?errors.invalid_source:
-      search&&data.url&&!data.url.endsWith('/search')?'Адрес SearXNG должен заканчиваться на /search.':
+      search&&data.url&&!data.url.endsWith('/search')?searchPathError:
       [...data.query].length>256?'Сократите запрос до 256 символов.':
       data.terms.length>8||data.terms.some(s=>[...s].length>64)?'Укажите до 8 фраз по 64 символа или меньше.':
       plan&&[...plan.goal].length>160?'Сократите цель до 160 символов.':
@@ -227,7 +303,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     return div('watch-item stack rule',
       div('row spread',el('strong',{dir:'auto'},row.topic),
         div(enabled&&!expired?'pill':'pill off',expired?'Завершено':!enabled?'На паузе':running?'Проверяю…':frequency)),
-      plan?div('watch-plan',el('bdi',{},plan.goal),
+      plan?div('watch-plan',row.automatic?div('accent','Тема выбрана автоматически'):el('bdi',{},plan.goal),
         div('muted',`До ${jobTime(until)} · ${priorities[plan.priority]} приоритет · Сводка в ${hours[plan.digest]} (${zone(plan.offset)})`),
         plan.analysis?el('bdi',{dir:'ltr'},recipient(plan.analysis)):div('muted','Без облачной оценки')):null,
       div('watch-target',el('bdi',{dir:'ltr'},row.url),row.query?el('bdi',{},'Запрос: '+row.query):null,
@@ -256,16 +332,17 @@ export function renderWatch(view,{el,div,button,api,explain}){
         previous=undefined;
         notice.hidden=!review;
         update();
-        interestsRequest();
+        await interestsRequest();
+        if(n!==version)return;
       }
       const rows=await api('watch.list');
       if(n!==version)return;
       const state=JSON.stringify([rows,rows.map(row=>row.until<=Date.now()/1000)]);
       if(previous!==state){
         previous=state;list.replaceChildren(...rows.map(item));list.hidden=!rows.length;
-        if(!rows.length)editor.open=true;
+        if(!rows.length&&!automatic&&!focus.open)editor.open=true;
       }
-      if(rows.some(row=>row.enabled||row.until>Date.now()/1000))timer=setTimeout(()=>{
+      if(automatic||rows.some(row=>row.enabled||row.until>Date.now()/1000))timer=setTimeout(()=>{
         if(view.closest('dialog[open]'))load();
       },4000);
     }catch(e){
@@ -274,8 +351,9 @@ export function renderWatch(view,{el,div,button,api,explain}){
   }
   async function change(op,row,value){
     if(busy)return;
-    if(op==='delete'&&!confirm(`Удалить наблюдение «${row.topic}»?`))return;
-    if(value==='done'&&!confirm(`Завершить цель «${row.initiative.goal}»? Отложенные сообщения удалятся. Возобновить цель будет нельзя.`))return;
+    const stop=row.automatic?' При этих настройках JARVIS не добавит тему заново.':'';
+    if(op==='delete'&&!confirm(`Удалить наблюдение «${row.topic}»?${stop}`))return;
+    if(value==='done'&&!confirm(`Завершить цель «${row.initiative.goal}»? Отложенные сообщения удалятся. Возобновить цель будет нельзя.${stop}`))return;
     if(value==='less'&&row.pending&&!confirm('Оставлять изменения только в заметках и удалить отложенные сообщения?'))return;
     if(op==='pause'&&row.pending&&!confirm(`Приостановить проверки и удалить отложенные сообщения (${row.pending})?`))return;
     if(op==='resume'){
@@ -286,7 +364,8 @@ export function renderWatch(view,{el,div,button,api,explain}){
       const local=plan?.analysis?'':' Модель не участвует и не получает данные.';
       if(!confirm(`Возобновить проверки, в том числе после выхода?\n${limit} · 1 вызов инструмента за проверку.${local}\n${source}`))return;
       if(plan?.verify&&!confirm(`При изменениях читать вторую страницу? Ещё один вызов инструмента.\n${plan.verify}`))return;
-      if(plan?.analysis&&!confirm(`Отправлять публичную цель и новые фрагменты${plan.verify?' со сверкой':''} в облако?\n${plan.goal}\n${recipient(plan.analysis)}\n${cloudCost}`))return;
+      const content=row.automatic?'тему и новые заголовки':'публичную цель и новые фрагменты'+(plan?.verify?' со сверкой':'');
+      if(plan?.analysis&&!confirm(`Отправлять ${content} в облако?\n${plan.goal}\n${recipient(plan.analysis)}\n${cloudCost}`))return;
     }
     version++;clearTimeout(timer);
     form.disabled=list.disabled=busy=true;status.replaceChildren();
@@ -305,7 +384,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     if(command===undefined||text!==undefined&&text!==command)reset(text||'');
     if(text!==undefined||topic.value||url.value)editor.open=true;
     status.replaceChildren();
-    if(!busy){policy=null;review=true;list.hidden=true;notice.hidden=true;profile.disabled=true}
+    if(!busy){policy=null;review=true;list.hidden=true;notice.hidden=true;focusForm.disabled=profile.disabled=true}
     update();
     if(!busy)load(true);
   };

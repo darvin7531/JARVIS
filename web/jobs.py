@@ -20,7 +20,7 @@ from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
 TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
-READ_ONLY = ('watch.interests','watch.list','watch.badge','jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
+READ_ONLY = ('watch.focus','watch.interests','watch.list','watch.badge','jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 
@@ -420,7 +420,7 @@ class Jobs:
             require(not data,'invalid_request')
             return [dict(row) for row in self.db.execute('SELECT chat,max(seq) AS seq FROM watch_notices WHERE unread=1 GROUP BY chat')]
         if op.startswith('watch.'):
-            if op=='watch.add' and 'initiative' in data:
+            if (op=='watch.add' and 'initiative' in data) or (op=='watch.focus.save' and data.get('endpoint')):
                 require(not self.autonomy.stale(await owner_core('provider',{})),'stale_review')
             return self.watches.handle(op,data)
         if op=='jobs.search':

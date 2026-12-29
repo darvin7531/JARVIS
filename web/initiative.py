@@ -9,7 +9,6 @@ from extensions import require
 from sessions import notice
 
 DAY = 86400
-SUGGEST = 'local:interests'
 
 
 def setup(db):
@@ -21,8 +20,7 @@ def setup(db):
             notes TEXT NOT NULL DEFAULT '[]', pending TEXT NOT NULL DEFAULT '[]', deliver_at INTEGER,
             investigation TEXT, claimed INTEGER DEFAULT 0, last_alert INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE IF NOT EXISTS attention(
-            id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER DEFAULT 0, calls INTEGER DEFAULT 0,
-            suggested TEXT DEFAULT '[]', last_offer INTEGER DEFAULT 0);
+            id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER DEFAULT 0, calls INTEGER DEFAULT 0);
         INSERT OR IGNORE INTO attention(id) VALUES(1);
         UPDATE initiatives SET investigation=NULL,claimed=0 WHERE claimed=1;
     """)
@@ -102,11 +100,14 @@ def record(db,key,rule,result,now):
     plan=rule['initiative']
     updates=result['updates']
     level=result['level']
+    if level=='skip' or not updates:
+        db.execute('UPDATE initiatives SET investigation=NULL,claimed=0 WHERE id=?',(key,))
+        return
     if row['feedback']=='less':
         level='note'
     elif row['feedback']=='more' or (level in (None,'digest') and (plan['priority']=='high' or relevant(db,updates))):
         level='urgent'
-    elif level is None:
+    elif level in (None,'digest'):
         ignored=db.execute('''SELECT count(*) FROM (SELECT DISTINCT n.created FROM watch_notices n JOIN turns t USING(chat,seq)
                               WHERE n.unread=1 AND t.text=? AND n.created>? LIMIT 2)''',
                            ('Сводка · '+rule['topic'],now-7*DAY)).fetchone()[0]
@@ -115,18 +116,17 @@ def record(db,key,rule,result,now):
     notes=json.loads(row['notes'])
     pending=json.loads(row['pending'])
     due,last=row['deliver_at'],row['last_alert']
-    if level!='skip' and updates:
-        notes=list(dict.fromkeys([*(u['text'] for u in updates),*notes]))[:12]
-        if level!='note':
-            # Keep source URLs in the delivery queue; chat history is never model input.
-            urgent=level=='urgent' and now-last>=3600
-            when=next_hour(plan,now,urgent)
-            if urgent and when==now:
-                notice(db,rule['topic'],updates,now)
-                last=now
-            else:
-                pending=(pending+updates)[-20:]
-                due=when if due is None else min(due,when)
+    notes=list(dict.fromkeys([*(u['text'] for u in updates),*notes]))[:12]
+    if level!='note':
+        # Keep source URLs in the delivery queue; chat history is never model input.
+        urgent=level=='urgent' and now-last>=3600
+        when=next_hour(plan,now,urgent)
+        if urgent and when==now:
+            notice(db,rule['topic'],updates,now)
+            last=now
+        else:
+            pending=(pending+updates)[-20:]
+            due=when if due is None else min(due,when)
     db.execute("""UPDATE initiatives SET investigation=NULL,claimed=0,notes=?,pending=?,deliver_at=?,last_alert=? WHERE id=?""",
                (json.dumps(notes),json.dumps(pending),due,last,key))
 
@@ -143,23 +143,3 @@ def deliver(db,now):
             pages.setdefault(item['url'],[]).append(item['text'])
         notice(db,'Сводка · '+rule['topic'],[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()],now)
         db.execute("UPDATE initiatives SET pending='[]',deliver_at=NULL,last_alert=? WHERE id=?",(now,row['id']))
-
-
-def suggestions(db,now):
-    row=db.execute('SELECT suggested,last_offer FROM attention').fetchone()
-    if now-row['last_offer']<DAY or not 7 <= now%DAY//3600 < 19:
-        return []
-    items=interests.handle(db,'watch.interests',{})['items']
-    if not items:
-        return []
-    tracked={json.loads(r[0])['topic'].casefold() for r in db.execute('SELECT rule FROM watches')}
-    seen=json.loads(row['suggested'])
-    return [i['id'] for i in items if i['id'] not in seen and i['topic'].casefold() not in tracked]
-
-
-def offer(db,now):
-    ids=suggestions(db,now)
-    if ids:
-        notice(db,'Интересы',[dict(url=SUGGEST,text='В разговорах появились новые темы. За какими следить? Выберите тему и укажите источник.')],now)
-        previous=json.loads(db.execute('SELECT suggested FROM attention').fetchone()[0])
-        db.execute('UPDATE attention SET last_offer=?,suggested=?',(now,json.dumps((ids+previous)[:64])))

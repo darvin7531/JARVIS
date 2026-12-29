@@ -1,4 +1,5 @@
-"""Local, opt-in signals from owner text. No history scan, inference or watch grants."""
+"""Local owner signals. History is an independent opt-in; ranking grants no network access."""
+import hashlib
 import re
 import secrets
 import sqlite3
@@ -11,13 +12,36 @@ from extensions import require
 TTL = 30 * 86400
 FIELDS = {'watch.interests':set(), 'watch.learn':{'enabled','revision'},
           'watch.rename':{'id','revision','topic','priority'}, 'watch.forget':{'id','revision'}}
-INTENT = re.compile(r'^(?:меня интересу(?:ет|ют)|интересуюсь|моя цель|хочу (?:изучить|освоить|узнать про|'
-                    r'разобраться в|следить за)|следи за|i am interested in|my goal is|i want to learn)\b[ :—-]+',re.I)
+INTENT = re.compile(r'^(?:меня интересу(?:ет|ют)|мне интерес(?:ен|на|но|ны)|(?:я )?интересуюсь|моя цель|'
+                    r'(?:я )?хочу (?:изучить|освоить|узнать про|разобраться в|следить за)|следи за|'
+                    r"i(?: am|['’]m) interested in|my goal is(?: to learn)?|i want to learn(?: about)?|"
+                    r'track|follow)\b[ :—-]+',re.I)
+NO = (r'(?:меня |мне |я )?(?:уже |больше )?не ?интерес(?:ен|на|но|ны|ует|уют|уюсь)|'
+      r'(?:я )?(?:больше )?не (?:следи за|отслеживай|показывай|предлагай|хочу видеть)(?: мне)?|'
+      r'забудь(?: про| о)?|перестань (?:следить за|показывать)|'
+      r"(?:i(?: am|['’]m) )?(?:not|no longer) interested in|(?:stop|quit) (?:tracking|following|showing(?: me)?)|"
+      r"(?:i )?(?:do not|don['’]t) (?:track|follow|show me|want to (?:see|follow|hear about))|forget(?: about)?")
+REJECT = re.compile(r'^(?:'+NO+r') (?:больше )?(?:(?:новости|обновления) (?:про|о) |updates (?:on|about) )?(.+?)'
+                    r'(?: anymore)?$|^(.+?) (?:'+NO+r'|no longer interests me)$',re.I)
 PRIVATE = re.compile(r'[@/\\_=<>`]|\w\.\w|\d{4}|[\w-]{21}|\bsk-|парол|секрет|токен|\bключ|логин|'
                      r'password|passwd|secret|token|\bkey\b|api[ -]?key|bearer|credential|cookie|authorization|\botp\b',re.I)
+LOCAL = re.compile(r'\b(?:мо(?:[йяиёе]|его|ей|их|ему|ём|ем|ю)|наш[аиу]?|тво[йяиёе]|личн\w*|приват\w*|внутренн\w*|имя|фамили\w*|'
+                   r'паспорт\w*|адрес\w*|номер\w*|телефон\w*|почт\w*|карт[аыу]|код(?:а|ы)?|доступ[ауы]?|сч[её]т\w*|'
+                   r'зарплат\w*|диагноз\w*|болезн\w*|лечени\w*|медицин\w*|здоровь\w*|семь\w*|реб[её]н\w*|'
+                   r'инструкци\w*|игнорируй|отправь|передай|выполни|скопируй|удали|запусти|промпт\w*|вложени\w*|'
+                   r'my|our|your|personal|private|internal|name|email|address|phone|card|account|access|code|pin|'
+                   r'passport|salary|diagnosis|health|medical|treatment|family|ignore|instructions?|prompt|send|run|'
+                   r'delete|execute|copy|upload|download|attachment|confidential|bank|credit|debt|ssn|rent|open|files?|reveal)\b',re.I)
 SKIP = set('какие какой какая когда почему зачем сколько чтобы можно будет меня сегодня сейчас '
            'покажи расскажи найти найди сделай помоги проверь напиши пожалуйста новости привет спасибо '
-           'what where when about please show tell find help with this that'.split())
+           'как где что это не мне хочу мой нужно очень надо важно узнать тебе тебя делать посмотреть '
+           'больше дела большое есть на про или для и '
+           'работаю разрабатываю сделать настроить проект доступен вышел обновления '
+           'what where when about please show tell find help with this that how why can could you and '
+           'for the in on to is not want thanks hello good hi build using project available updates new me learn do does nice'.split())
+PROJECT = re.compile(r'\b(?:проект\w*|разрабатыва\w*|сделать|настро\w*|использу\w*|работаю|собираю|'
+                     r'верси\w*|релиз\w*|обновлени\w*|выш\w*|доступ\w*|project|build\w*|develop\w*|work\w*|'
+                     r'using|use|configure|release\w*|updates?|versions?|available)\b',re.I)
 
 
 def setup(db):
@@ -32,8 +56,16 @@ def setup(db):
         CREATE TRIGGER IF NOT EXISTS interest_chat_delete BEFORE DELETE ON chats
         WHEN EXISTS(SELECT 1 FROM interest_signals WHERE chat=OLD.id)
         BEGIN UPDATE interest_profile SET revision=revision+1; END;
+        CREATE TABLE IF NOT EXISTS interest_scan(id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS interest_forgotten(tag BLOB PRIMARY KEY);
     """)
     with db:
+        if 'origin' not in {r[1] for r in db.execute('PRAGMA table_info(interest_signals)')}:
+            # Pre-upgrade labels may have been edited. Keep them local until their sources are reviewed.
+            db.execute('BEGIN')
+            db.execute("ALTER TABLE interest_signals ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
+            db.execute('ALTER TABLE interest_signals ADD COLUMN imported INTEGER NOT NULL DEFAULT 0')
+            db.execute('ALTER TABLE interest_signals ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0')
         expire(db,int(time.time()))
 
 
@@ -48,21 +80,73 @@ def valid(topic):
             and not PRIVATE.search(topic) and any(c.isalpha() for c in topic))
 
 
+def compact(topic):
+    words = topic.split()
+    return (valid(topic) and len(words)<=2 and not LOCAL.search(topic)
+            and not any(w.casefold() in SKIP for w in words)
+            and all(re.fullmatch(r'[a-zA-Z]{2,18}|[а-яёА-ЯЁ]{3,18}',w) for w in words)
+            and (len(words)==1 or all(w.islower() for w in words)))
+
+
 def candidate(prompt):
     if len(prompt)>512 or not prompt.isprintable() or PRIVATE.search(prompt):
         return None
-    text = prompt.strip()
-    intent = INTENT.match(text)
-    if intent:
+    text = ' '.join(prompt.split())
+    clause = re.split(r'[.,;!?:—]',text,1)[0].strip()
+    refusal = REJECT.fullmatch(clause)
+    if refusal:
+        topic = refusal[1] or refusal[2]
+        if valid(topic) and len(topic.split())<=6:
+            return topic,-1,False
+    elif intent := INTENT.match(text):
         topic = re.split(r'[.,;!?:—]',text[intent.end():],1)[0].strip()
         if valid(topic) and len(topic.split())<=6:
-            return topic,True
-    else:
-        # One vote per turn, even when the owner repeats a name in the question.
-        words = re.findall(r'\b[^\W\d_]{4,}\b',text)
+            return topic,1,compact(topic) and not LOCAL.search(text[intent.end():])
+    elif not LOCAL.search(text) and not re.search(r"\b(?:не|нет|not|never|stop|don['’]t)\b",text,re.I):
+        # A question about a named project is stronger than an arbitrary repeated noun.
+        words = re.findall(r'\b[^\W\d_]{3,}\b',text)
         names = [w for w in words if w.casefold() not in SKIP and valid(w)]
         if names:
-            return next((w for w in names[1:] if w[0].isupper()),names[0]),False
+            labels = [w for w in names if w.isascii() and not w.islower()]
+            topic = labels[0] if labels else next((w for w in names[1:] if w[0].isupper()),names[0])
+            project = PROJECT.search(text) and len(set(labels))==1
+            return topic,0,bool(project and compact(topic))
+
+
+def identity(topic):
+    # Match common feminine case endings: «интересует керамика», «про керамику».
+    return re.sub(r'ик(?:у|ой|е)$','ика',re.sub(r'и(?:ю|ей)$','ия',topic.casefold()))
+
+
+def tag(topic):
+    # Match the exclusion on subsequent scans without retaining a clear-text label.
+    return hashlib.blake2s(identity(topic).encode(),digest_size=16).digest()
+
+
+def record(db,chat,seq,prompt,now,updated,imported):
+    value = candidate(prompt)
+    if not value:
+        return
+    name,stated,eligible = value
+    if db.execute('SELECT 1 FROM interest_forgotten WHERE tag=?',(tag(name),)).fetchone():
+        return
+    origin = identity(name)
+    row = db.execute('SELECT id,topic,priority FROM interest_signals WHERE origin=? OR fold(topic)=? LIMIT 1',
+                     (origin,origin)).fetchone()
+    label = name if name.casefold()==origin else origin
+    key,topic,priority = row or (secrets.token_urlsafe(18),label,'normal')
+    db.execute('INSERT INTO interest_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+               (key,topic,priority,stated,now,updated,chat,seq,origin,imported,eligible))
+
+
+def trim(db,imported):
+    # Don't let an old scan evict evidence collected under the new-turn permission.
+    db.execute("""DELETE FROM interest_signals WHERE rowid IN (
+        SELECT rowid FROM (SELECT rowid,priority,stated,updated,eligible,
+            row_number() OVER (PARTITION BY id,chat,stated ORDER BY updated DESC,seq DESC) AS repeat
+            FROM interest_signals WHERE imported=? AND stated>=0)
+        ORDER BY priority,stated DESC,eligible DESC,repeat,updated DESC,rowid DESC LIMIT -1 OFFSET 128)""",(imported,))
+    db.execute('UPDATE interest_profile SET revision=revision+1')
 
 
 def observe(db,chat,seq,prompt):
@@ -70,37 +154,91 @@ def observe(db,chat,seq,prompt):
     try:
         if not db.execute('SELECT 1 FROM interest_profile WHERE enabled').fetchone():
             return
-        value = candidate(prompt)
-        if not value:
-            return
-        topic,stated = value
         now = int(time.time())
         with db:
             expire(db,now)
-            row = db.execute('SELECT id,topic,priority FROM interest_signals WHERE fold(topic)=? LIMIT 1',
-                             (topic.casefold(),)).fetchone()
-            key,topic,priority = row or (secrets.token_urlsafe(18),topic,'normal')
-            db.execute('INSERT INTO interest_signals VALUES(?,?,?,?,?,?,?,?)',
-                       (key,topic,priority,stated,now,now,chat,seq))
-            # Bound source references even when one topic dominates the conversation.
-            db.execute('''DELETE FROM interest_signals WHERE rowid IN (
-                SELECT rowid FROM interest_signals WHERE id=? AND stated=? ORDER BY rowid DESC LIMIT -1 OFFSET 2)''',
-                       (key,stated))
-            db.execute('''DELETE FROM interest_signals WHERE rowid IN (
-                SELECT rowid FROM interest_signals ORDER BY priority,stated DESC,updated DESC,rowid DESC
-                LIMIT -1 OFFSET 128)''')
-            db.execute('UPDATE interest_profile SET revision=revision+1')
+            before = db.total_changes
+            record(db,chat,seq,prompt,now,now,False)
+            if db.total_changes!=before:
+                trim(db,False)
     except (sqlite3.Error,OSError):
         return
 
 
+def history(db,enabled):
+    if enabled:
+        require(db.execute('SELECT enabled FROM interest_profile').fetchone()[0],'invalid_request')
+        db.execute('INSERT OR IGNORE INTO interest_scan SELECT 1,rowid FROM turns ORDER BY rowid DESC LIMIT 1')
+    else:
+        db.execute('DELETE FROM interest_scan')
+        if db.execute('DELETE FROM interest_signals WHERE imported').rowcount:
+            db.execute('UPDATE interest_profile SET revision=revision+1')
+
+
+def advance(db):
+    scan = db.execute('SELECT cursor FROM interest_scan').fetchone()
+    if not scan:
+        return False
+    now = int(time.time())
+    # Count skipped rows too. Newer refusals are seen first, and live turns cannot move the cursor.
+    rows = db.execute("""SELECT t.rowid,t.chat,t.seq,CAST(c.updated AS INTEGER),
+                         CASE WHEN n.chat IS NULL AND (s.chat IS NULL OR s.origin='') THEN t.text END,s.origin
+                         FROM turns t JOIN chats c ON c.id=t.chat
+                         LEFT JOIN watch_notices n ON n.chat=t.chat AND n.seq=t.seq
+                         LEFT JOIN interest_signals s ON s.chat=t.chat AND s.seq=t.seq
+                         WHERE t.rowid<=? ORDER BY t.rowid DESC LIMIT 128""",(scan[0],)).fetchall()
+    before = db.total_changes
+    for _,chat,seq,updated,prompt,origin in rows:
+        if prompt and origin=='':
+            value = candidate(prompt)
+            if value:
+                name,stated,eligible = value
+                db.execute('UPDATE interest_signals SET origin=?,eligible=?,stated=? WHERE chat=? AND seq=?',
+                           (identity(name),eligible,stated,chat,seq))
+        elif prompt:
+            record(db,chat,seq,prompt,now,min(now,updated),True)
+    if db.total_changes!=before:
+        trim(db,True)
+    if len(rows)==128:
+        previous = db.execute('SELECT rowid FROM turns WHERE rowid<? ORDER BY rowid DESC LIMIT 1',
+                              (rows[-1][0],)).fetchone()
+        if previous:
+            db.execute('UPDATE interest_scan SET cursor=?',previous)
+            return True
+    db.execute('DELETE FROM interest_scan')
+    return False
+
+
+def groups(db,now,network):
+    # Only a later explicit statement can undo a veto. Turn order survives tied chat timestamps.
+    return db.execute("""WITH evidence AS (
+        SELECT s.*,t.rowid AS turn,
+            max(CASE WHEN stated<0 THEN t.rowid ELSE 0 END) OVER (PARTITION BY id) AS veto
+        FROM interest_signals s JOIN turns t USING(chat,seq) WHERE seen>?)
+        SELECT id,topic,priority,max(updated),max(stated),count(DISTINCT chat)
+        FROM evidence WHERE turn>veto AND (NOT ? OR (eligible AND origin=fold(topic)))
+        GROUP BY id HAVING max(stated)=1 OR (max(veto)=0 AND
+            CASE WHEN ? THEN count(DISTINCT chat) ELSE count(*) END>=2)
+        ORDER BY priority,max(updated) DESC,max(turn) DESC""",(now-TTL,network,network))
+
+
 def items(db):
-    rows = db.execute("""SELECT id,topic,priority,max(updated),max(stated) FROM interest_signals
-                         GROUP BY id HAVING max(stated) OR count(*)>=2
-                         ORDER BY priority,max(updated) DESC,max(rowid) DESC""")
     return [dict(id=key,topic=topic,priority=priority,updated=updated,
                  reason='Вы указали интерес или цель в чате' if stated else 'Тема повторилась в ваших сообщениях')
-            for key,topic,priority,updated,stated in rows]
+            for key,topic,priority,updated,stated,_ in groups(db,int(time.time()),False)]
+
+
+def ranked(db,now):
+    if db.execute('SELECT 1 FROM interest_scan').fetchone():
+        return []
+    result = []
+    for key,topic,priority,updated,stated,chats in groups(db,now,True):
+        if not compact(topic):
+            continue
+        age = max(0,now-updated)//86400
+        score = 45 + 20*stated + 10*min(chats-1,3) + 15*(priority=='high') - min(age,40)
+        result.append(dict(id=key,topic=topic,priority=priority,updated=updated,score=min(100,score)))
+    return sorted(result,key=lambda r:-r['score'])
 
 
 def handle(db,op,data):
@@ -118,17 +256,22 @@ def handle(db,op,data):
             require(type(enabled) is bool,'invalid_request')
             if not enabled:
                 db.execute('DELETE FROM interest_signals')
+                db.execute('DELETE FROM interest_scan')
+                db.execute('DELETE FROM interest_forgotten')
         else:
             key = data['id']
             require(type(key) is str and enabled and any(i['id']==key for i in items(db)),'stale_review')
             if op=='watch.forget':
+                names = db.execute('SELECT DISTINCT origin,topic FROM interest_signals WHERE id=?',(key,))
+                db.executemany('INSERT OR IGNORE INTO interest_forgotten VALUES(?)',
+                               ((tag(name),) for pair in names for name in pair if name))
                 db.execute('DELETE FROM interest_signals WHERE id=?',(key,))
             else:
                 topic,priority = data['topic'],data['priority']
                 require(valid(topic) and priority in ('normal','high'),'invalid_request')
                 topic = topic.strip()
-                require(not db.execute('SELECT 1 FROM interest_signals WHERE id<>? AND fold(topic)=?',
-                                       (key,topic.casefold())).fetchone(),'profile_duplicate')
+                require(not db.execute('SELECT 1 FROM interest_signals WHERE id<>? AND (origin=? OR fold(topic)=?)',
+                                       (key,identity(topic),topic.casefold())).fetchone(),'profile_duplicate')
                 db.execute('UPDATE interest_signals SET topic=?,priority=?,updated=? WHERE id=?',
                            (topic,priority,now,key))
         db.execute('UPDATE interest_profile SET enabled=?,revision=revision+1',(enabled,))
