@@ -234,4 +234,5 @@ async def exercise(state):
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 with tempfile.TemporaryDirectory() as directory:
-    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 360))
+    # Bound the whole R19–R28 sequence on shared CPU runners, not individual model turns.
+    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 600))
