@@ -50,7 +50,7 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
     const form=el('fieldset',{className:'autonomy-form stack'},
       stale?div('warn','Самостоятельный режим приостановлен. Проверьте модели и разрешения, затем сохраните настройки заново.'):null,
       modes,options,cloud,
-      note('Изменение настроек остановит автоматически начатые задания, включая облачные. Уже отправленные запросы не отозвать.'),
+      note('Изменение режима или прав приостановит наблюдения и остановит автоматически начатые задания. Уже отправленные запросы не отозвать.'),
       div('row spread rule',status,save));
     function policy(){
       const mode=modes.querySelector(':checked').value;

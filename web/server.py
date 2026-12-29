@@ -77,7 +77,7 @@ async def metrics(root):
 
 
 async def background_core(op, data):
-    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes'):
+    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes','ctl.inbox'):
         raise ValueError('invalid_background')
     response = await invoke(None, op, data)
     result = json.loads(response.body)
@@ -173,7 +173,7 @@ async def api(request):
         return response
     if not owner.authorized(request):
         return fail('login_required', 401)
-    if op not in READ_ONLY:
+    if op not in READ_ONLY and op not in ('session.seen','session.list','session.open'):
         owner.seen = time.monotonic()
     if op == 'speech.install':
         # No client-supplied URLs, executable names or installation paths.
@@ -194,13 +194,18 @@ async def api(request):
                 and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
+    if op in ('watch.pause','watch.delete'):
+        try:
+            return web.json_response({'ok':jobs.watches.handle(op,data,jobs.autonomy.saved['mode'])})
+        except ValueError:
+            return fail('stale_review',409)
     if op in READ_ONLY:
         try:
             return web.json_response({'ok':await jobs.handle(op,data,None)})
         except ValueError:
             return fail('stale_review',409)
-    # Reading an existing SQLite snapshot never enters Core or yields to a writer.
-    if op in ('session.list','session.open'):
+    # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.
+    if op in ('session.list','session.open','session.seen'):
         try:
             return web.json_response({'ok':conversations.handle(op,data)})
         except sqlite3.Error:
@@ -243,7 +248,7 @@ async def api(request):
                 if result['mode']=='review' and agent.state:
                     agent.state.pop('read_public',None)
                 return web.json_response({'ok':result})
-            if op.startswith('jobs.'):
+            if op.startswith(('jobs.','watch.')):
                 if op=='jobs.cloud':
                     result = await cloud_chat.enqueue(jobs,conversations,core,data)
                 elif op=='jobs.start':
@@ -304,7 +309,7 @@ async def api(request):
             return fail('session_storage', 503)
         except Exception as error:
             # Never include peer diagnostics, requests or passwords in a response or log.
-            allowed = {'invalid_source','search_failed','invalid_profile','profile_busy','profile_full','profile_duplicate','invalid_route',
+            allowed = {'watch_paused','watch_limit','invalid_source','search_failed','invalid_profile','profile_busy','profile_full','profile_duplicate','invalid_route',
                        'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
@@ -354,7 +359,7 @@ def run():
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
-                 'autonomy.js', 'autonomy.css',
+                 'autonomy.js', 'autonomy.css', 'watch.js', 'watch.css', 'notices.js', 'notices.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
                  'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css', 'cloud_chat.js']:
         app.router.add_get('/' + name, static(name))

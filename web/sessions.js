@@ -123,5 +123,5 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       `Последний запрос · пар из истории: ${meta.used}${meta.compacted?' · контекст сокращён':''}`:'';
   }
   function busy(value){bar.disabled=context.disabled=value}
-  return {bar,turns:current.turns,context,temporary,request,commit,busy,key};
+  return {bar,turns:current.turns,watch:current.watch,count:()=>current.count,context,temporary,request,commit,busy,key};
 }

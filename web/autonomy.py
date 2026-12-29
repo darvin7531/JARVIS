@@ -82,6 +82,7 @@ class Autonomy:
                 WHERE json_extract(metadata,'$.autonomy') IS NOT NULL
                 AND status IN ('queued','running','review','share','checkpoint')""")]
             jobs.cancel_pending(ids)
+            jobs.watches.pause_all()
         self.saved = new
         if jobs.current in ids and jobs.runner and jobs.runner.state:
             # Settle an admitted read, then stop before a subsequent model call.

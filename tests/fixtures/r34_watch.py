@@ -107,6 +107,10 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     page.screenshot(path='target/r34-notice-mobile.png',full_page=True)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     page.set_viewport_size(dict(width=1360,height=920))
+    for _ in range(50):
+        if not ok('session.list')[0]['unread']:
+            break
+        time.sleep(.1)
     assert not ok('session.list')[0]['unread']
     revision=4
     hold=True

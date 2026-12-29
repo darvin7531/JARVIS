@@ -274,7 +274,7 @@ export async function renderControls(section, view, {api, el, toast, confirmActi
     const rules = panel('Фоновые правила', row(pill(paused ? 'На паузе' : 'Пауза снята'),
       button(paused ? 'Возобновить' : 'Приостановить', () => change(paused ? 'rules.resume' : 'rules.pause', {},
         paused ? 'Возобновить настроенные владельцем правила?' : 'Приостановить новые срабатывания правил?', automation)),
-      button('Обновить', automation)), muted('Срабатывания зависят от настроек исполнителя и расписания в proactive.json.'));
+      button('Обновить', automation)), muted('Пауза блокирует новые проверки сайтов и поисковые запросы. Для правил Core также нужны исполнитель и расписание в proactive.json.'));
     const inbox = panel('Уведомления');
     if (!notifications.length) inbox.append(muted('Непрочитанных уведомлений нет.'));
     for (const n of notifications) inbox.append(stack(row(heading(safe(n.rule)), pill(safe(n.outcome)), muted(date(n.created_ms))),

@@ -7,6 +7,7 @@ import secrets
 import time
 
 import research
+from watch import Watches
 from agent import Agent, encoded
 from autonomy import Autonomy
 from checkpoints import pause, recover, resume
@@ -19,7 +20,7 @@ from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
 TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
-READ_ONLY = ('jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
+READ_ONLY = ('watch.list','watch.badge','jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 
@@ -54,6 +55,7 @@ class Jobs:
         self.specialists = Specialists(db)
         self.plans = Plans(self.specialists,self.extensions)
         self.autonomy = Autonomy(db,self.extensions.project)
+        self.watches = Watches(db,self.wake,core)
         self.wave = set()
         # An interrupted tool turn stays terminal, even between two model calls.
         for row in db.execute("SELECT * FROM agent_jobs WHERE status='running'").fetchall():
@@ -68,6 +70,7 @@ class Jobs:
 
     async def close(self, app):
         self.scheduler.cancel()
+        await self.watches.close()
         await asyncio.gather(self.scheduler, return_exceptions=True)
         if self.worker:
             self.worker.cancel()
@@ -229,6 +232,7 @@ class Jobs:
                         self.claim(first)
                 elif ready:
                     delay = 1
+            delay = min(delay,self.watches.tick(now,not self.active() and self.idle()))
             try:
                 await asyncio.wait_for(self.wake.wait(), delay)
             except TimeoutError:
@@ -412,6 +416,11 @@ class Jobs:
             self.extensions.pending.clear()
 
     async def handle(self, op, data, owner_core, session=None):
+        if op=='watch.badge':
+            require(not data,'invalid_request')
+            return [dict(row) for row in self.db.execute('SELECT chat,max(seq) AS seq FROM watch_notices WHERE unread=1 GROUP BY chat')]
+        if op.startswith('watch.'):
+            return self.watches.handle(op,data,self.autonomy.saved['mode'])
         if op=='jobs.search':
             return await research.search(owner_core,data)
         if op=='jobs.research':

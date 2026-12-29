@@ -89,6 +89,10 @@ class Sessions:
                 chat TEXT REFERENCES chats(id) ON DELETE CASCADE,
                 seq INTEGER NOT NULL, model TEXT NOT NULL, tokens INTEGER NOT NULL,
                 text TEXT NOT NULL, reply TEXT NOT NULL, PRIMARY KEY(chat,seq));
+            CREATE TABLE IF NOT EXISTS watch_notices(
+                chat TEXT, seq INTEGER, source TEXT NOT NULL, created INTEGER NOT NULL,
+                unread INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(chat,seq),
+                FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS chat_work(
                 chat TEXT PRIMARY KEY, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
@@ -107,6 +111,10 @@ class Sessions:
         require(isinstance(query, str) and len(query) <= 256 and '\x00' not in query, 'invalid_request')
         items = [dict(row) for row in self.db.execute(
             'SELECT id,title,updated,revision,count FROM chats ORDER BY updated DESC,rowid DESC')]
+        watches = dict(self.db.execute('SELECT chat,sum(unread) FROM watch_notices GROUP BY chat'))
+        for item in items:
+            if item['id'] in watches:
+                item.update(watch=True,unread=watches[item['id']])
         term = query.strip().casefold()
         if not term:
             return items
@@ -130,10 +138,19 @@ class Sessions:
             chat = self.get(data['id'])
             chat['turns'] = [dict(row) for row in self.db.execute(
                 'SELECT text,reply,model,tokens FROM turns WHERE chat=? ORDER BY seq', (chat['id'],))]
+            for alert in self.db.execute('SELECT * FROM watch_notices WHERE chat=?',(chat['id'],)):
+                chat['turns'][alert['seq']-1].update(source=alert['source'],created=alert['created'])
+                chat['watch'] = True
             pending = self.db.execute('SELECT seq,jobs FROM chat_work WHERE chat=?',(chat['id'],)).fetchone()
             if pending:
                 chat['turns'][pending['seq']-1]['jobs'] = json.loads(pending['jobs'])
             return chat
+        if op=='session.seen':
+            require(set(data)=={'id','revision'},'invalid_request')
+            chat = self.get(data['id'],revision(data['revision']))
+            with self.db:
+                self.db.execute('UPDATE watch_notices SET unread=0 WHERE chat=?',(chat['id'],))
+            return True
         require(op in ('session.rename', 'session.delete'), 'invalid_request')
         keys = {'id','revision','title'} if op == 'session.rename' else {'id','revision'}
         require(set(data) == keys, 'invalid_request')
@@ -175,7 +192,7 @@ class Sessions:
                 and chat['count'] < 512, 'sessions_full')
         pairs, compacted = [], False
         if context and chat['count']:
-            rows = self.db.execute('SELECT text,reply FROM turns WHERE chat=? ORDER BY seq', (identity,))
+            rows = self.db.execute('SELECT text,reply FROM turns t WHERE chat=? AND NOT EXISTS (SELECT 1 FROM watch_notices n WHERE n.chat=t.chat AND n.seq=t.seq) ORDER BY seq', (identity,))
             pairs, compacted = project([dict(row) for row in rows], prompt)
             data['history'] = pairs
 
@@ -195,6 +212,32 @@ class Sessions:
                                     (chat['id'],chat['count']+1,json.dumps(jobs)))
                 return dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
         return commit
+
+
+def notice(db,topic,updates,now):
+    """Append assistant-only turns and their provenance inside the snapshot transaction."""
+    total,count = db.execute('SELECT coalesce(sum(bytes),0),count(*) FROM chats').fetchone()
+    chat = db.execute("""SELECT * FROM chats WHERE id IN (SELECT chat FROM watch_notices)
+                         AND id NOT IN (SELECT chat FROM chat_work) ORDER BY updated DESC LIMIT 1""").fetchone()
+    for index,item in enumerate(updates[:5]):
+        reply = item['text']
+        if index==4 and len(updates)>5:
+            reply += f'\nЕщё изменений: {len(updates)-5}.'
+        length = len(topic.encode())+len(reply.encode())+len(item['url'].encode())
+        total += length
+        require(total<=MAX_TOTAL,'sessions_full')
+        if not chat or chat['count']>=512 or chat['bytes']+length>MAX_THREAD:
+            require(count<256,'sessions_full')
+            key = secrets.token_urlsafe(18)
+            db.execute('INSERT INTO chats VALUES(?,?,?,0,0,0)',(key,'Наблюдение',now))
+            count += 1
+            chat = dict(id=key,count=0,bytes=0)
+        key,seq = chat['id'],chat['count']+1
+        db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',(key,seq,'JARVIS',0,topic,reply))
+        db.execute('INSERT INTO watch_notices(chat,seq,source,created) VALUES(?,?,?,?)',(key,seq,item['url'],now))
+        db.execute('UPDATE chats SET updated=?,count=?,revision=revision+1,bytes=bytes+? WHERE id=?',
+                   (time.time(),seq,length,key))
+        chat = dict(id=key,count=seq,bytes=chat['bytes']+length)
 
 
 def deliver(db, job):

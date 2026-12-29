@@ -1,3 +1,4 @@
+import {alerts,notice,observe} from './notices.js';
 import {navigation} from './navigation.js';
 import {confirmCloud,followCloud} from './cloud_chat.js';
 import {proposal,monitor} from './assistant.js';
@@ -149,7 +150,7 @@ async function mount(){
   const view=div('stack');view.id='content';
   $('root').replaceChildren(el('div',{id:'shell'},aside,backdrop,el('main',{},head,view),dialog));
   try{await go('chat')}
-  finally{sidebar.enable()}
+  finally{sidebar.enable();alerts({api,toast},sidebar)}
 }
 function ready(){return config?.configured && !config.blocked && config.allow_public && (config.kind==='local'||config.has_key)}
 function mode(){return config?.kind==='local'?'Локальная':config?.kind==='anthropic'?'Anthropic':'OpenAI API'}
@@ -255,6 +256,11 @@ function models(view){
 async function chat(view,requested){
   const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config,sidebar};
   const thread=div('thread');
+  function watch(text){
+    const match=text.trim().match(/^(?:\/watch|\/наблюдение|следи за|отслеживай|наблюдай за|мониторь)(?:\s+|$)([\s\S]*)/i);
+    if(match)sidebar.watch(match[1]);
+    return !!match;
+  }
   if(!ready()){
     const saved=await sessions(ui,null,null,requested);
     if(!view.isConnected)return;
@@ -262,7 +268,8 @@ async function chat(view,requested){
     for(const turn of saved.turns)display(turn);
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
-    const run=()=>{const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
+    observe(view,saved,ui,display,()=>false);
+    const run=()=>{if(watch(command.value))return;const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
     command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run()}};
     view.append(div('empty',orbit(),h('Настройте JARVIS'),muted(reason),muted('Откройте «Настройки» → «Модели».'),
       el('details',{},el('summary',{},'Подключить расширение без модели'),command,row(button('Открыть проверку',run)))));return;
@@ -273,6 +280,7 @@ async function chat(view,requested){
   const saved=await sessions(ui,draft,tier,requested);
   if(!view.isConnected)return;
   function display(turn){
+    if(turn.source){thread.append(notice(ui,turn));return}
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
     const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
     thread.append(mine,div('reply',info,reply));
@@ -298,6 +306,7 @@ async function chat(view,requested){
   plain.onchange=()=>{tools.consume();tools.toggle.disabled=plain.checked};
   sidebar.tools.append(h('Текущий чат'),saved.bar,field('Модель',tier),basic,saved.context,tools.toggle,tools.sheet);
   let working=false,offer;
+  observe(view,saved,ui,display,()=>pending||working||!!offer?.isConnected);
   function interactiveTurn(state,turn,draw){
     composer.hidden=working=send.disabled=true;
     followCloud(ui,thread,state,saved,turn,draw,()=>{composer.hidden=working=send.disabled=false});
@@ -320,6 +329,7 @@ async function chat(view,requested){
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
     if(pending||working||!draft.value.trim())return;
+    if(watch(draft.value))return;
     const command=draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
     if(command){
       const page=/research|исследование/i.test(command[1])?'research':/agent|агент/i.test(command[1])?'agent':'team';
