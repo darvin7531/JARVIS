@@ -80,7 +80,7 @@ export function extensionUI({api,el,row,div,stack,panel,button,field,input,selec
       sheet.append(form);
     },'agent-tools');
     function reset(){draft.dispatchEvent(new Event('input'));chosen=[];sheet.replaceChildren();toggle.textContent='Инструменты'}
-    return {sheet,toggle,consume(){const value=chosen;reset();return value.length?{selected:value}:{}}};
+    return {sheet,toggle,selection:()=>chosen,consume(){const value=chosen;reset();return value.length?{selected:value}:{}}};
   }
   async function render(view,link={}){
     const registry=stack(),tabs=row(),body=stack();

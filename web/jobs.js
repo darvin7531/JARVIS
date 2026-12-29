@@ -1,19 +1,21 @@
 import {agentError,agentPanels,jobTime,labels} from './agent.js';
 import {researchReport} from './research.js';
 
-export function monitorJobs(nav,{api,el}){
-  const badge=el('span',{className:'jobs-badge',hidden:true,ariaLive:'polite'});
-  nav.querySelector('[data-page=jobs]').append(badge);
+export function monitorJobs(nav,{api,el},settings){
+  const badges=[settings,nav.querySelector('[data-page=jobs]')].map(parent=>{
+    const badge=el('span',{className:'jobs-badge',hidden:true,ariaLive:'polite'});
+    parent.append(badge);return badge;
+  });
   async function poll(){
     if(!nav.isConnected)return;
     try{
       const count=await api('jobs.badge');
-      if(badge.textContent!==String(count)){
+      for(const badge of badges)if(badge.textContent!==String(count)){
         badge.hidden=!count;
         badge.ariaLabel=`Непрочитанных заданий: ${count}`;
         badge.textContent=String(count);
       }
-    }catch{badge.hidden=true;badge.textContent=''}
+    }catch{for(const badge of badges){badge.hidden=true;badge.textContent=''}}
     if(nav.isConnected)setTimeout(poll,4000);
   }
   queueMicrotask(poll);

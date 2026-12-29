@@ -119,7 +119,8 @@ async def invoke(request, op, data, review=None, save=None):
                 if status != 0 and 'error' not in result:
                     raise ValueError()
                 if review and 'proposal' in result.get('ok', {}):
-                    result['ok']['proposal'] = await review(result['ok']['proposal'],result['ok']['tokens'])
+                    proposal = result['ok'].pop('proposal')
+                    result['ok'].update(await review(proposal,result['ok']['tokens']))
                 elif save and 'ok' in result and chunks and not status:
                     # Persist only complete, metered text. Proposals and partial deltas are not history.
                     reply = ''.join(chunks)
@@ -258,8 +259,10 @@ async def api(request):
                     return fail('login_required',401)
                 return web.json_response({'ok':result})
             save = None
-            if op=='chat' and 'assistant' in data:
-                require(data.pop('assistant') is True and 'session' in data,'invalid_request')
+            if op=='chat' and ('assistant' in data or 'autonomous' in data):
+                require(data.pop('assistant',None) is True and 'session' in data,'invalid_request')
+                autonomous = 'autonomous' in data
+                require(not autonomous or data.pop('autonomous') is True,'invalid_request')
                 selection = data.pop('session')
                 request_data = data.copy()
                 save = conversations.begin(data,selection)
@@ -267,7 +270,8 @@ async def api(request):
                 data['tools'] = context['schemas']
 
                 async def delegate(proposal, tokens):
-                    return assistant.propose(extensions,session_id,context,proposal,tokens)
+                    return await assistant.propose(jobs,conversations,extensions,core,session_id,
+                                                   context,proposal,tokens,autonomous=autonomous)
 
                 return await invoke(request,op,data,delegate,save)
             if op == 'chat' and 'session' in data:
@@ -279,7 +283,7 @@ async def api(request):
 
                 async def review(proposal, tokens):
                     item = catalog[proposal['name']][1]
-                    return await extensions.propose(core,session_id,item,proposal['arguments'])
+                    return dict(proposal=await extensions.propose(core,session_id,item,proposal['arguments']))
 
                 return await invoke(request,op,data,review,save)
             return await invoke(request,op,data,save=save)
@@ -336,7 +340,7 @@ def run():
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
-                 'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css',
+                 'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
                  'plans.js', 'plans.css', 'experience.js', 'research.js', 'research.css', 'assistant.js', 'assistant.css', 'cloud_chat.js']:
         app.router.add_get('/' + name, static(name))

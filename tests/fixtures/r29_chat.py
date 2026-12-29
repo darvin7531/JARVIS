@@ -3,6 +3,7 @@ import json
 
 GOAL = 'Сравни даты открытия Atlas в интернете и сверь с заметкой'
 PLAN = 'Сопоставить даты и проверить заметку'
+MEMORY = 'Найди в памяти дату открытия Atlas'
 
 
 def call(name, args):
@@ -16,8 +17,20 @@ def reply(request):
     names = [entry['function']['name'] for entry in request.get('tools',[])]
     assert 'private-field' not in str(request)
     if names==['memory','delegate']:
-        assert len(messages)==1 and prompt in (GOAL,'drift','wrong','direct','guide')
+        assert len(messages)==1
+        if prompt=='hello':
+            return {'content':'Привет!'},'stop'
+        if prompt in (MEMORY,'changed','forged','wildcard','host'):
+            args = dict(query='Atlas*' if prompt=='wildcard' else 'Atlas')
+            if prompt=='forged':
+                args['grants']=[]
+            if prompt=='host':
+                args['host']='other'
+            return call('memory',args)
+        assert prompt in (GOAL,'drift','wrong','direct','guide','override')
         plan = dict(plan=PLAN,tools=['memory'],roles=[dict(role='Аналитик',task='Разобрать расхождение')],web_search='Atlas')
+        if prompt=='override':
+            plan['autonomous']=True
         if prompt=='wrong':
             plan['grants']=[dict(index=0,arguments={'query':'Atlas'})]
         if prompt=='guide':
@@ -32,7 +45,7 @@ def reply(request):
         if body['goal']==GOAL:
             assert all(q in str(body['inputs']) for q in ['12 мая','14 мая'])
         if len(messages)==1:
-            return call('memory',dict(query='Atlas'))
+            return call('memory',dict(query='atlas' if body['goal']=='changed' else 'Atlas'))
         assert messages[-1]['role']=='tool' and 'Atlas' in messages[-1]['content']
         answer='По заметке Atlas открытие 12 мая [1]'
     elif stage=='CHECK':
@@ -55,19 +68,30 @@ def exercise(ok,post,wait,base,urls,seen,restart):
     dest=dict(kind='local',model='lead',base_url=base)
     data={'text':'drift','class':'public','tier':'t2','destination':dest,'assistant':True,
           'session':dict(id=None,revision=0,context=False)}
-    def draft(**patch):
+    def chat_turn(**patch):
         result=post('chat',**(data|patch))
         assert result.ok,result.status
-        return json.loads(result.text().splitlines()[-1])['ok']['proposal']
+        return json.loads(result.text().splitlines()[-1])['ok']
+    def draft(**patch):
+        return chat_turn(**patch)['proposal']
     def launch(proposal,**patch):
         return {'ticket':proposal['ticket'],'background':True,'class':'public','urls':urls}|patch
     before=len(ok('jobs.list')),len(seen)
     for patch in [{'class':'private'},dict(assistant=1),dict(selected=[]),dict(session=None),dict(tools=[])]:
         assert not post('chat',**(data|patch)).ok
     assert not post('chat',**dict(data,text='wrong')).ok
+    auto=dict(data,text=MEMORY,autonomous=True)
+    for patch in [dict(autonomous=1),dict(autonomous=False),dict(autonomous=None),dict(grants=[]),
+                  dict(session=dict(data['session'],context=1)),dict(session=dict(data['session'],revision=1)),
+                  dict(destination=dict(dest,kind='openai')),dict(destination=dict(dest,model='other'))]:
+        assert not post('chat',**(auto|patch)).ok
+    for key in ('assistant','session'):
+        assert not post('chat',**{k:v for k,v in auto.items() if k!=key}).ok
+    for prompt in ('wrong','override','forged','wildcard','host'):
+        assert not post('chat',**dict(auto,text=prompt)).ok
     plan=draft()
     assert plan['tools']==['Core / memory / web'] and plan['query']=='Atlas'
-    for patch in [dict(background=1),dict(grants=[]),dict(selected=[]),{'class':'private'}]:
+    for patch in [dict(background=1),dict(grants=[]),dict(autonomous=True),dict(selected=[]),{'class':'private'}]:
         assert not post('jobs.start',**launch(plan,**patch)).ok
     ok('jobs.profile.save',**spec,id=profile['id'],revision=profile['revision'])
     assert not post('jobs.start',**launch(plan)).ok
@@ -80,7 +104,8 @@ def exercise(ok,post,wait,base,urls,seen,restart):
     ok('ctl.skill.disable',**key)
     assert not post('jobs.start',**launch(plan)).ok
     assert before==(len(ok('jobs.list')),len(seen)) and not ok('session.list')
-    plan = draft(text='direct')
+    assert draft(text=MEMORY)['tools']==['Core / memory / web']
+    plan = draft(text='direct',autonomous=True)
     task=launch(plan,urls=[])
     opened=ok('jobs.start',**task)
     assert not post('jobs.start',**task).ok
@@ -98,3 +123,39 @@ def exercise(ok,post,wait,base,urls,seen,restart):
     assert 'jobs' not in chat['turns'][0] and 'Atlas:' not in str(chat)
     ok('session.delete',id=chat['id'],revision=chat['revision'])
     print('R29: local chat, forged grants, stale role/skill, one-use approval and rejection OK')
+
+    greeting=chat_turn(text='hello',autonomous=True)
+    assert set(greeting)=={'tokens','session'}
+    meta=greeting['session']
+    selection=dict(id=meta['id'],revision=meta['revision'],context=False)
+    usage=ok('ctl.summary')['usage']
+    result=chat_turn(text=MEMORY,autonomous=True,session=selection)
+    assert set(result)=={'tokens','started'} and result['tokens']==23
+    started=result['started']
+    assert started['session']['id']==meta['id']
+    first,last=started['ids']
+    worker=wait(dict(id=first),'done')
+    final=wait(dict(id=last),'done')
+    assert worker['selected']==[dict(builtin='memory',host='web')] and not final['grants']
+    assert worker['grants']==[dict(index=0,arguments=dict(query='Atlas'))]
+    event,=worker['events']
+    assert event['auto'] and event['shared']==event['result']
+    note,=json.loads(event['shared'])
+    assert note['host']=='web' and note['classification']=='public' and note['text']=='Atlas: открытие 12 мая.'
+    chat=ok('session.open',id=meta['id'])
+    hello,turn=chat['turns']
+    assert hello['reply']=='Привет!' and '12 мая' in turn['reply'] and 'jobs' not in turn
+    paid=ok('ctl.summary')['usage']
+    assert paid['tool']['used']==usage['tool']['used']+1
+    assert paid['inference']['used']==usage['inference']['used']+turn['tokens']
+    assert not post('chat',**dict(auto,session=selection)).ok
+    changed=chat_turn(text='changed',autonomous=True)['started']
+    job=wait(dict(id=changed['ids'][0]),'review')
+    event,=job['events']
+    assert json.loads(event['arguments'])=={'query':'atlas'} and not event['auto'] and 'result' not in event
+    assert ok('ctl.summary')['usage']['tool']==paid['tool'] and len(seen)==before[1]
+    ok('jobs.reject',id=job['id'],revision=job['revision'])
+    wait(dict(id=changed['ids'][-1]),'blocked')
+    for identity in (meta['id'],changed['session']['id']):
+        ok('session.delete',id=identity,revision=ok('session.open',id=identity)['revision'])
+    print('R31: saved local chat, one automatic public lookup, exact argument drift stopped for review')

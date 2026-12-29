@@ -1,6 +1,6 @@
-export async function sessions({api,el,row,div,button,field,input,h,muted,toast,go,explain,config},draft,tier,requested){
-  const list=query=>api('session.list',{query});
-  const id=requested===undefined?(await list(''))[0]?.id:requested.id;
+export async function sessions({api,el,row,div,button,field,input,h,muted,toast,go,explain,config,sidebar},draft,tier,requested){
+  const items=await sidebar.load();
+  const id=requested===undefined?items[0]?.id:requested.id;
   let current=id?await api('session.open',{id}):{id:null,revision:0,turns:[]};
   const key=()=>({id:current.id,revision:current.revision});
   const open=id=>go('chat',{id});
@@ -15,35 +15,8 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
     const box=el('dialog',{className:'session-dialog panel',ariaLabel:title},
       div('stack',div('row spread',h(title),close),...children));
     box.onclose=()=>box.remove();
-    bar.append(box);box.showModal();return box;
-  }
-  function history(){
-    const search=input('session-search','search');
-    search.required=false;search.autofocus=true;search.maxLength=256;
-    const results=el('div',{className:'session-results stack',ariaLive:'polite'});
-    dialog('История чатов',field('Поиск по названию и сообщениям',search),results);
-    let timer;
-    async function load(){
-      const query=search.value.trim();
-      try{
-        const items=await list(query);
-        if(query!==search.value.trim())return;
-        results.replaceChildren();
-        if(!items.length)results.append(muted(query?'Ничего не найдено.':'Сохранённых чатов пока нет.'));
-        for(const item of items){
-          const date=new Date(item.updated*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
-          const b=button('',()=>open(item.id),'session-item');
-          if(item.id===current.id)b.ariaCurrent='true';
-          b.append(el('strong',{},item.title),el('small',{},date));
-          if(item.excerpt)b.append(el('small',{},item.excerpt));
-          results.append(b);
-        }
-      }catch(e){if(query===search.value.trim())results.replaceChildren(div('failure',error(e)))}
-    }
-    search.oninput=()=>{
-      clearTimeout(timer);results.replaceChildren(muted('Поиск…'));timer=setTimeout(load,180);
-    };
-    load();
+    sidebar.dialog.close();
+    document.getElementById('content').append(box);box.showModal();return box;
   }
   function rename(){
     const name=input('session-title','text',current.title),message=el('div',{className:'failure',role:'alert'});
@@ -60,14 +33,15 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       bar.disabled=true;
       try{
         current=await api('session.rename',{...key(),title});
-        update();bar.disabled=false;box.close();
+        update();sidebar.load();bar.disabled=false;box.close();
       }catch(e){message.textContent=error(e)}finally{bar.disabled=false}
     };
   }
   async function clear(){
     if(!current.id)return open(null);
     if(!confirm(`Удалить чат «${current.title}» со всеми сообщениями с сервера? Восстановить его не получится.`))return;
-    const chat=bar.parentElement;
+    sidebar.dialog.close();
+    const chat=document.getElementById('content');
     chat.inert=true;
     try{
       await api('session.delete',key());
@@ -104,13 +78,11 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
     };
   }
 
-  const title=h(''),storage=muted(''),temporary=checkbox('temporary');
+  const temporary=checkbox('temporary');
   const choice=el('label',{className:'check'},temporary,'Временный чат без сохранения');
-  const actions=row(action('history','История',history));
   const edit=action('rename','Переименовать',rename,'ghost');
-  if(draft)actions.append(action('new','Новый чат',()=>open(null)));
-  if(draft||id)actions.append(edit,action('delete','Очистить чат',clear,'ghost'));
-  bar.append(div('row spread',div('session-name',title,storage),actions),choice);
+  const actions=row(edit,action('delete','Очистить чат',clear,'ghost'));
+  bar.append(choice,actions);
 
   const local=draft&&config.kind==='local',replay=checkbox('context'),destination=el('span');
   const consent=el('label',{className:'check'},replay,destination);
@@ -127,9 +99,8 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       action('memory','Вставить заметку',memory)),report);
   }
   function update(){
-    title.textContent=current.title||'';
-    storage.textContent=temporary.checked?'Модель получает каждое сообщение отдельно':'Сохраняется на сервере JARVIS';
-    if(!draft)storage.textContent=current.id?'Сохранён на сервере':'Сохранённых чатов пока нет.';
+    sidebar.current(current);
+    if(temporary.checked)document.getElementById('title').textContent='Временный чат';
     choice.hidden=!draft||!!current.id;
     edit.hidden=!current.id;
     consent.hidden=temporary.checked;
@@ -142,10 +113,10 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
     return {...key(),context:!!local&&replay.checked};
   }
   function commit(meta){
-    current=meta;update();
+    current=meta;update();sidebar.load();
     if(local)report.textContent=replay.checked&&meta.used!=null?
       `Последний запрос · пар из истории: ${meta.used}${meta.compacted?' · контекст сокращён':''}`:'';
   }
   function busy(value){bar.disabled=context.disabled=value}
-  return {bar,turns:current.turns,context,request,commit,busy,key};
+  return {bar,turns:current.turns,context,temporary,request,commit,busy,key};
 }

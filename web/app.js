@@ -1,10 +1,11 @@
-import {cloudTools,followCloud} from './cloud_chat.js';
+import {navigation} from './navigation.js';
+import {confirmCloud,followCloud} from './cloud_chat.js';
 import {proposal,monitor} from './assistant.js';
 import {renderResearch} from './research.js';
 import {renderExperience} from './experience.js';
 import {renderPlans} from './plans.js';
 import {renderSpecialists} from './specialists.js';
-import {renderJobs, monitorJobs} from './jobs.js';
+import {renderJobs} from './jobs.js';
 import {renderProject} from './project.js';
 import {sessions} from './sessions.js';
 import {renderAgent} from './agent.js';
@@ -140,35 +141,30 @@ function login(){
   };
   $('root').replaceChildren(div('auth',form));
 }
+let sidebar;
 async function mount(){
-  const nav=el('nav');
-  for(const [key,[title,path]] of Object.entries(pages)){
-    if(key==='models')nav.append(div('sep'));
-    const b=button(title,()=>go(key));b.disabled=true;b.prepend(icon(path));b.dataset.page=key;nav.append(b);
-  }
-  const exit=button('Выйти',async()=>{await api('logout');location.reload()},'exit');exit.prepend(icon('M10 4H4v16h6 M9 12h12 M17 8l4 4-4 4'));
-  const menu=button('',()=>$('shell').classList.add('open'),'menu ghost');menu.ariaLabel='Навигация';menu.append(icon('M3 5h18 M3 12h18 M3 19h18'));
+  sidebar=navigation({el,div,button,icon,api,go,pages,explain});
+  const {aside,menu,backdrop,dialog}=sidebar;
   const head=el('header',{className:'row spread'},row(menu,el('h1',{id:'title'})),el('span',{id:'mode',className:'pill'}));
-  $('root').replaceChildren(el('div',{id:'shell'},el('aside',{},brand(),nav,exit),el('div',{className:'backdrop',onclick:()=>$('shell').classList.remove('open')}),el('main',{},head,div('stack'))));
-  document.querySelector('main > div').id='content';
-  monitorJobs(nav,{api,el});
-  try{config=await api('provider');await go(config.configured?'home':'models')}
-  catch(e){await go('system');toast(explain(e))}
-  finally{for(const b of nav.querySelectorAll('button'))b.disabled=false}
+  const view=div('stack');view.id='content';
+  $('root').replaceChildren(el('div',{id:'shell'},aside,backdrop,el('main',{},head,view),dialog));
+  try{await go('chat')}
+  finally{sidebar.enable()}
 }
 function ready(){return config?.configured && !config.blocked && config.allow_public && (config.kind==='local'||config.has_key)}
 function mode(){return config?.kind==='local'?'Локальная':config?.kind==='anthropic'?'Anthropic':'OpenAI API'}
 const extensions=extensionUI({api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain});
 async function go(key,link){
   if(pending)return toast('Дождитесь ответа перед переходом.');
+  const previous=section;
   clearInterval(refresh);section=key;
-  $('shell').classList.remove('open');$('title').textContent=key==='experience'?'Разбор задания':pages[key][0];
-  document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('selected',b.dataset.page===(key==='experience'?'jobs':key)));
+  sidebar.enter(key);
+  $('title').textContent=key==='experience'?'Разбор задания':pages[key][0];
   const view=div('stack');view.id='content';view.setAttribute('aria-busy','true');$('content').replaceWith(view);
   window.scrollTo(0,0);
   try{
     const render={research:renderResearch,agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
-    if(key==='models'||(key==='chat'&&link===undefined)||render){
+    if(key==='models'||(key==='chat'&&(link===undefined||previous!=='chat'&&previous!=='models'||!ready()))||render){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -254,59 +250,50 @@ function models(view){
   };view.append(form);
 }
 async function chat(view,requested){
-  const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config};
+  const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config,sidebar};
   const thread=div('thread');
   if(!ready()){
     const saved=await sessions(ui,null,null,requested);
-    view.append(saved.bar,thread);
+    if(!view.isConnected)return;
+    sidebar.tools.append(saved.bar);view.append(thread);
     for(const turn of saved.turns)display(turn);
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
     const run=()=>{const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
     command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run()}};
-    view.append(panel(h('Подключение модели'),muted(reason),row(button('Настроить модель',()=>go('models'),'primary'))),
-      panel(h('Установка без модели'),command,row(button('Открыть проверку',run))));return;
+    view.append(div('empty',orbit(),h('Настройте JARVIS'),muted(reason),muted('Откройте «Настройки» → «Модели».'),
+      el('details',{},el('summary',{},'Подключить расширение без модели'),command,row(button('Открыть проверку',run)))));return;
   }
   const draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
   const tier=select('tier',Object.fromEntries(Object.entries(config.models).map(([id,name])=>[id,`${id.toUpperCase()} · ${name}`])));
   tier.ariaLabel='Модель';tier.value='t2';
   const saved=await sessions(ui,draft,tier,requested);
+  if(!view.isConnected)return;
   function display(turn){
-    const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(div('pill',turn.model));
-    thread.append(mine,div('reply',meta,reply));
+    const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
+    const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе'},'JARVIS'),meta);
+    thread.append(mine,div('reply',info,reply));
     if(turn.jobs){
       reply.textContent='Работаю над поручением…';
       return;
     }
     function draw(){
       reply.textContent=turn.reply||'…';
-      if(turn.failed)meta.append(div('failure',turn.failed));
+      if(turn.failed)reply.append(div('failure',turn.failed));
       else if(turn.tokens!=null)meta.append(muted(`${fmt(turn.tokens)} токенов`),speakButton(turn.reply,helpers));
     }
     draw();return draw;
   }
-  const empty=div('empty',orbit(),h('Чем помочь?'),muted(config.kind==='local'?'Опишите задачу. Если нужны инструменты, я предложу план.':'Отправьте публичное сообщение или выберите инструменты.'));
+  const empty=div('empty',orbit(),h('Чем помочь?'));
   if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
-  const send=button('Отправить',submit,'primary');send.id='send';send.append(icon('M4 12h16 M14 6l6 6-6 6'));
-  const check=el('input',{id:'chat-public',type:'checkbox',autocomplete:'off'}),cloud=config.kind!=='local';
+  const send=button('',submit,'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
+  const cloud=config.kind!=='local';
   const mic=micButton(draft,helpers),tools=extensions.composer(draft);
-  const note=cloud?el('label',{className:'check'},check,`Разрешаю отправить публичный текст и описания выбранных инструментов на ${new URL(config.base_url).hostname}`):null;
-  const auto=el('input',{type:'checkbox',id:'chat-assistant',checked:!cloud,autocomplete:'off'});
-  const mode=el('label',{className:'check'},auto,cloud?'JARVIS · поручить модели выбор инструментов':
-    'JARVIS · предложить план и подобрать инструменты в сохранённом чате');
-  const catalog=cloud?cloudTools(ui,auto,check):null;
-  const temporary=saved.bar.querySelector('#session-temporary');
-  temporary.addEventListener('change',()=>{
-    mode.hidden=temporary.checked;
-    if(cloud){auto.checked=false;auto.onchange()}
-  });
-  if(cloud){
-    tier.addEventListener('change',()=>check.checked=false);
-    auto.onchange=()=>{
-      tools.consume();tools.toggle.disabled=auto.checked;
-      catalog.load();
-    };
-  }
+  const plain=el('input',{id:'text-only',type:'checkbox',autocomplete:'off'});
+  const basic=el('label',{className:'check'},plain,'Только текст для модели без поддержки инструментов');
+  const {temporary}=saved;
+  plain.onchange=()=>{tools.consume();tools.toggle.disabled=plain.checked};
+  sidebar.tools.append(h('Текущий чат'),saved.bar,field('Модель',tier),basic,saved.context,tools.toggle,tools.sheet);
   let working=false,offer;
   function interactiveTurn(state,turn,draw){
     composer.hidden=working=send.disabled=true;
@@ -326,7 +313,7 @@ async function chat(view,requested){
       thread.lastElementChild?.scrollIntoView({block:'nearest'});
     });
   }
-  draft.oninput=()=>check.checked=false;
+
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
     if(pending||working||!draft.value.trim())return;
@@ -337,30 +324,35 @@ async function chat(view,requested){
     }
     const link=intent(draft.value);if(link)return go('extensions',link);
     if(/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
-    if(cloud&&!check.checked)return toast('Подтвердите отправку публичного текста под полем ввода.');
-    const interactive=cloud&&auto.checked&&!temporary.checked;
-    if(interactive&&!catalog.selection())return toast('Проверьте список инструментов.');
     const turn={text:draft.value,model:config.models[tier.value],reply:''};
+    const useAgent=!plain.checked&&!temporary.checked&&!tools.selection().length;
+    const selected=cloud?await confirmCloud(ui,view,turn.text,turn.model,useAgent,tools.selection()):null;
+    if(cloud&&(!selected||!view.isConnected||draft.value!==turn.text))return;
     const selection=saved.request(),manual=tools.consume();
-    const automatic=!cloud&&auto.checked&&selection&&!manual.selected;
+    const automatic=!cloud&&useAgent;
+    const interactive=cloud&&useAgent;
     offer?.remove();
-    empty.remove();draft.value='';check.checked=false;
+    empty.remove();draft.value='';
     pending=send.disabled=tier.disabled=mic.disabled=true;saved.busy(true);
     const draw=display(turn);window.scrollTo(0,document.body.scrollHeight);
     try{
       const request={tier:tier.value,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
       if(interactive){
-        const state=await api('agent.chat',{...request,session:selection,selected:catalog.selection()});
+        const state=await api('agent.chat',{...request,session:selection,selected,autonomous:true});
         interactiveTurn(state,turn,draw);
         return;
       }
-      const answer=await api('chat',{...request,...manual,...(automatic?{assistant:true}:{}),...(selection?{session:selection}:{})},delta=>{
+      const answer=await api('chat',{...request,...manual,...(automatic?{assistant:true,autonomous:true}:{}),...(selection?{session:selection}:{})},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
       });turn.tokens=answer.tokens;
       if(answer.session)saved.commit(answer.session);
       if(answer.unsaved)turn.failed='Ответ получен, но не сохранён. Проверьте место на диске.';
-      if(automatic&&answer.proposal){
+      if(automatic&&answer.started){
+        saved.commit(answer.started.session);
+        turn.reply='Проверяю заметки…';turn.tokens=null;draw();
+        follow(answer.started.ids);
+      }else if(automatic&&answer.proposal){
         turn.reply='Предлагаю такой план:';turn.tokens=null;
         const area=offer=stack();thread.append(area);
         proposal(ui,area,answer.proposal,async urls=>{
@@ -384,9 +376,8 @@ async function chat(view,requested){
       if((interactive||e.message==='session_stale')&&!draft.value)draft.value=turn.text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
-  const composer=div('panel compose stack',saved.context,mode,catalog?.root,tools.sheet,draft,note,
-    row(tier,tools.toggle,button('Агент',()=>go('agent',draft.value)),button('Команда',()=>go('team',draft.value)),mic,send));
-  view.append(div('chat',saved.bar,thread,composer));
+  const composer=div('panel compose',draft,mic,send);
+  view.append(div('chat',thread,composer));
   if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
   else if(cloud){
     const state=await api('agent.status');

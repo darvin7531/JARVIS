@@ -3,6 +3,8 @@ from extensions import require
 
 
 async def start(agent, conversations, core, session, data):
+    autonomous = data.pop('autonomous',False)
+    require(type(autonomous) is bool,'invalid_request')
     require(set(data)=={'text','tier','destination','session','selected','class'},'invalid_request')
     require(data['class']=='public','public_required')
     selection = data['session']
@@ -24,6 +26,8 @@ async def start(agent, conversations, core, session, data):
     await agent.prepare(core,session,task,config=config)
     agent.call['text'] = task['goal']
     agent.state['chat'] = selection['id']
+    if autonomous:
+        agent.state['read_public'] = True
 
     def save(answer,tokens):
         return conversations.begin(data,selection)(answer,tokens)

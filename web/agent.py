@@ -153,7 +153,7 @@ class Agent:
             self.executing = False
         self.check_time()
         event['result'] = result
-        if event['auto']:
+        if event['auto'] and not self.save_turn:
             try:
                 self.observation(result)
                 return
@@ -213,7 +213,9 @@ class Agent:
                 review = await self.extensions.propose(core, self.session, item, args, purpose='agent.approve')
                 state['ticket'] = review.pop('ticket')
                 self.check_time()
-                auto = identity in self.grants
+                # Cloud chat may read these locally, never disclose the result without review.
+                auto = identity in self.grants or (self.save_turn is not None and state.get('read_public',False)
+                        and item in (dict(builtin='memory',host='web'),dict(builtin='tasks')))
                 state['events'].append(dict(review, name=name, auto=auto, status='review'))
                 if not auto:
                     state['status'] = 'review'

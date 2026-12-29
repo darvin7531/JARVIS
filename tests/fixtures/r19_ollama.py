@@ -227,7 +227,7 @@ async def exercise(state):
         assert final_usage['inference']['used']==paid['inference']['used']+progress['tokens']
         assert final_usage['tool']==paid['tool']
         print('R28: local model identified conflicting dates with two matched quotes')
-        from assistant import catalog, propose, launch
+        from assistant import catalog, propose
         await core('ctl.register',dict(host='web'))
         await core('ctl.note.add',dict(host='web',text='Beacon opens in Lisbon.',public=True))
         request = {'class':'public','tier':'t2','destination':dest,
@@ -236,31 +236,27 @@ async def exercise(state):
         selection = dict(id=None,revision=0,context=False)
         context = await catalog(queue,core,request,selection)
         picked, = await core('panel.batch',dict(calls=[dict(request,max_output=256,tools=context['schemas'])]))
-        preview = propose(agent.extensions,'chat',context,picked['proposal'],picked['tokens'])
-        assert preview['tools']==['Core / memory / web'] and not preview['query'],picked
-        queued = await launch(queue,saved,agent.extensions,core,'chat',
-                              {'ticket':preview['ticket'],'background':True,'class':'public','urls':[]})
-        for status in ('review','share','done'):
-            job = queued['ids'][-1 if status=='done' else 0]
+        assert picked['proposal']==dict(name='memory',arguments=dict(query='Beacon')),picked
+        response = await propose(queue,saved,agent.extensions,core,'chat',context,picked['proposal'],
+                                 picked['tokens'],autonomous=True)
+        assert set(response)=={'started'}
+        queued = response['started']
+        for job in queued['ids']:
             while queue.get(job)['status'] in ('queued','running'):
                 await asyncio.sleep(.1)
             row=await queue.handle('jobs.open',dict(id=job),core)
-            assert row['status']==status,(row['status'],row['error'])
-            ref=dict(id=job,revision=row['revision'])
-            if status=='review':
-                assert json.loads(row['events'][0]['arguments'])=={'query':'Beacon'}
-                await queue.handle('jobs.approve',ref,core)
-            elif status=='share':
-                actual=row['events'][0]['result']
-                assert 'Lisbon' in actual
-                await queue.handle('jobs.share',{**ref,'class':'public','text':actual},core)
+            assert row['status']=='done',(row['status'],row['error'])
+            if job==queued['ids'][0]:
+                event,=row['events']
+                assert event['auto'] and json.loads(event['arguments'])=={'query':'Beacon'}
+                assert event['shared']==event['result'] and 'Lisbon' in event['shared']
         chat=saved.handle('session.open',dict(id=queued['session']['id']))
         turn,=chat['turns']
         assert 'lisbon' in turn['reply'].lower() and 'jobs' not in turn,turn
         usage=(await core('ctl.summary',{}))['usage']
         assert usage['tool']['used']==final_usage['tool']['used']+1
         assert usage['inference']['used']==final_usage['inference']['used']+turn['tokens']
-        print('R29: local model selected memory from chat and delivered the saved answer:',turn['reply'])
+        print('R29: local model selected memory from chat and delivered the saved answer automatically:',turn['reply'])
     finally:
         await queue.close(None)
         await saved.close(None)

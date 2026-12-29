@@ -1,4 +1,4 @@
-"""A native chat proposal is a draft, never an execution grant."""
+"""Local chat: review plans, or queue one exact public-note lookup."""
 import re
 
 import research
@@ -44,12 +44,18 @@ async def catalog(jobs, core, request, selection):
     return dict(schemas=[BUILTINS['memory'],spec],models=config['models'],profiles=profiles,guides=guides,tools=tools,lead=lead,request=request,selection=selection)
 
 
-def propose(extensions, session, context, proposal, tokens):
+async def propose(jobs, conversations, extensions, core, session, context, proposal, tokens, *, autonomous):
+    require(set(proposal)=={'name','arguments'},'invalid_plan')
     args = proposal['arguments']
+    grants = []
     if proposal['name']=='memory':
         require(type(args) is dict and set(args)=={'query'},'invalid_plan')
         term = text(args['query'],1024)
         require(len(term)<=256 and term.isprintable(),'invalid_plan')
+        if autonomous:
+            require(context['tools']['memory']==dict(builtin='memory',host='web') and '*' not in term
+                    and len(term.encode())<=256 and any(c.isalnum() for c in term),'invalid_grant')
+            grants = [dict(index=0,arguments=dict(query=term))]
         args = dict(plan='Найти в публичной памяти: '+term,tools=['memory'])
     else:
         require(proposal['name']=='delegate' and type(args) is dict and 'plan' in args
@@ -88,23 +94,29 @@ def propose(extensions, session, context, proposal, tokens):
                  for r,p in zip(roles,workers)],guide=guide,query=query,urls=urls,destination=context['lead']['destination'])
     state = dict(draft=draft,selected=selected,workers=workers,lead=context['lead'],selection=context['selection'],
                  guide=context['guides'].get(guide),tokens=tokens,request=context['request'])
-    return dict(draft,ticket=extensions.issue(session,'jobs.start',state))
+    if grants:
+        return dict(started=await enqueue(jobs,conversations,core,state,[],grants))
+    return dict(proposal=dict(draft,ticket=extensions.issue(session,'jobs.start',state)))
 
 
 async def launch(jobs, conversations, extensions, core, session, data):
     require(set(data)=={'ticket','class','background','urls'} and data['background'] is True
             and data['class']=='public' and type(data['ticket']) is str,'invalid_background')
     state = extensions.take(session,'jobs.start',data,'class','background','urls')
+    return await enqueue(jobs,conversations,core,state,data['urls'],[])
+
+
+async def enqueue(jobs, conversations, core, state, urls, grants):
     draft, lead = state['draft'],state['lead']
     config = await core('provider',{})
     local(config)
     require(target(config,lead)==lead,'provider_changed')
     source = None
     if draft['query']:
-        source = await research.prepare(core,dict(lead,goal=draft['goal'],urls=data['urls'],
+        source = await research.prepare(core,dict(lead,goal=draft['goal'],urls=urls,
                                                    background=True,**{'class':'public'}))
     else:
-        require(data['urls']==[],'invalid_source')
+        require(urls==[],'invalid_source')
     guide = state['guide']
     advice = ''
     if guide:
@@ -122,7 +134,7 @@ async def launch(jobs, conversations, extensions, core, session, data):
     for i,node in enumerate(nodes):
         node['after'] = list(range(1,i+1))
         items = selected if i==0 else []
-        scopes.append(dict(selected=items,steps=8 if items else 0,grants=[]))
+        scopes.append(dict(selected=items,steps=8 if items else 0,grants=grants if items else []))
     targets = [target(config,p) for p in profiles]
     for node,dest in zip(nodes,targets):
         if 'model' in node:

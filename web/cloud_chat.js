@@ -1,51 +1,62 @@
-// Render the actual catalog before asking the owner to share its schemas.
 import {agentError,renderAgent} from './agent.js';
 
-export function cloudTools(ui,enabled,consent){
-  const {api,el,stack,muted,div,explain}=ui;
-  const root=stack();
-  let selected,version=0;
-  async function load(){
-    const current=++version;
-    consent.checked=false;selected=null;root.replaceChildren();
-    if(!enabled.checked)return;
-    const choices=stack(),preview=stack();
-    const items=[{builtin:'memory',host:'web'},{builtin:'tasks'}];
-    root.append(muted('Память web и список задач Core · до 4 вызовов. Каждый вызов и передачу результата вы подтверждаете отдельно.'),choices,preview);
-    function option(item,label){
-      const box=el('input',{type:'checkbox',autocomplete:'off'});
-      choices.append(el('label',{className:'check'},box,label));
-      box.onchange=()=>{
-        if(box.checked)items.push(item);else items.splice(items.indexOf(item),1);
-        review();
-      };
-    }
-    async function review(){
-      const rev=++version;
-      selected=null;consent.checked=false;
-      preview.replaceChildren(muted('Проверяю список…'));
-      if(items.length>32)return preview.replaceChildren(div('failure','Оставьте до 32 инструментов.'));
-      try{
+// Bind disclosure to this draft, destination and the catalog shown in the dialog.
+export async function confirmCloud(ui,view,text,model,automatic,manual){
+  const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
+  const cancel=button('Отмена',()=>box.close(),'ghost');
+  const submit=button('Отправить как публичное',()=>box.close('send'),'primary');
+  const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
+  const choices=stack(),preview=stack();
+  const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
+    stack(h('Отправить в облако?'),muted(`${model} · ${config.base_url}`),
+      el('pre',{className:'review'},text),
+      muted('Отправляйте только публичный текст. История чата не передаётся.'),
+      automatic?muted('JARVIS может сам найти публичные заметки и посмотреть список задач. Перед передачей результата он спросит вас.'):null,
+      choices,preview,row(cancel,submit)));
+  let version=0;
+  async function review(){
+    const rev=++version;
+    submit.disabled=true;preview.replaceChildren();
+    if(items.length>32)return preview.append(div('failure','Оставьте до 32 инструментов.'));
+    try{
+      if(items.length){
         const schemas=await api('ext.catalog',{items});
         if(rev!==version)return;
-        selected=[...items];consent.checked=false;
-        preview.replaceChildren(el('details',{id:'cloud-schemas'},
-          el('summary',{},'Схемы для модели: '+schemas.map(s=>s.name).join(', ')),
+        preview.append(el('details',{id:'cloud-schemas'},
+          el('summary',{},'Описания инструментов: '+schemas.map(s=>s.name).join(', ')),
           el('pre',{className:'review'},JSON.stringify(schemas,null,2))));
-      }catch(e){if(rev===version)preview.replaceChildren(div('failure',explain(e)))}
-    }
-    try{
+      }
+      submit.disabled=false;
+    }catch(e){if(rev===version)preview.replaceChildren(div('failure',explain(e)))}
+  }
+  submit.id='chat-public';submit.disabled=true;
+  view.append(box);
+  const decision=new Promise(resolve=>box.onclose=()=>{box.remove();resolve(box.returnValue==='send'?items:null)});
+  box.showModal();
+  function option(item,label){
+    const control=el('input',{type:'checkbox',autocomplete:'off'});
+    choices.append(el('label',{className:'check'},control,label));
+    control.onchange=()=>{
+      if(control.checked)items.push(item);else items.splice(items.indexOf(item),1);
+      review();
+    };
+  }
+  try{
+    if(automatic){
       const {project,servers}=await api('ext.list');
-      if(version!==current)return;
+      if(!box.open)return decision;
       for(const entry of project)option(entry.item,entry.label);
       for(const server of servers.filter(s=>s.enabled))for(const tool of server.tools){
         option({name:server.name,revision:server.revision,tool:tool.name},`${server.name} / ${tool.name}`);
       }
-      if(choices.childElementCount)choices.prepend(muted('Добавить к сообщению:'));
-      await review();
-    }catch(e){if(version===current)preview.replaceChildren(div('failure',explain(e)))}
-  }
-  return {root,load,selection:()=>selected};
+      if(choices.childElementCount){
+        const extra=el('details',{},el('summary',{},'Дополнительные инструменты'));
+        choices.replaceWith(extra);extra.append(choices);
+      }
+    }
+    await review();
+  }catch(e){preview.replaceChildren(div('failure',explain(e)))}
+  return decision;
 }
 
 export function followCloud(ui,thread,state,saved,turn,draw,unlock){
