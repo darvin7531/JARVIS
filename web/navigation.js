@@ -1,5 +1,6 @@
 import {monitorJobs} from './jobs.js';
 import {renderAutonomy} from './autonomy.js';
+import {renderWatch} from './watch.js';
 
 export function navigation({el,div,button,icon,api,go,pages,explain}){
   const groups=[
@@ -8,12 +9,16 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
     ['Агент и данные',['agent','team','specialists','memory','skills','extensions']]
   ];
   const nav=el('nav',{ariaLabel:'Разделы настроек'});
+  const watchOpen=button('Наблюдение',()=>watch());
+  watchOpen.id='watch-open';
+  watchOpen.prepend(icon('M2 12Q12 -3 22 12Q12 27 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0'));
   for(const [name,keys] of groups){
     const group=el('section',{},el('h3',{},name));
     for(const key of keys){
       const [title,path]=pages[key];
       const item=button(title,()=>go(key));
       item.prepend(icon(path));item.dataset.page=key;group.append(item);
+      if(key==='research')group.append(watchOpen);
     }
     nav.append(group);
   }
@@ -27,20 +32,34 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
   const back=button('',showHome,'ghost');
   back.ariaLabel='Назад к настройкам';back.append(icon('M20 12H4 M11 5l-7 7 7 7'));back.hidden=true;
   const autonomy=button('Автономность',()=>{
-    home.hidden=autonomy.hidden=true;back.hidden=false;
-    title.textContent='Автономность';
-    const view=div('autonomy');dialog.append(view);
-    dialog.scrollTop=0;back.focus();
+    const view=div('autonomy');
+    subview(autonomy,view);
     renderAutonomy(view,{el,div,button,api,explain});
   });
   autonomy.id='autonomy';
   const dialog=el('dialog',{id:'preferences',ariaLabel:'Настройки'},
     div('row settings-heading',back,title,autonomy,close),home);
+  const watchView=div('watch stack');
+  const editWatch=renderWatch(watchView,{el,div,button,api,explain});
+  function watch(text){
+    drawer(false);
+    subview(watchOpen,watchView);
+    editWatch(text);
+  }
+  let opener;
+  function subview(entry,view){
+    opener=entry;
+    dialog.querySelector('.autonomy,.watch')?.remove();
+    home.hidden=autonomy.hidden=true;back.hidden=false;
+    title.textContent=entry.textContent;dialog.append(view);
+    if(!dialog.open)dialog.showModal();
+    dialog.scrollTop=0;back.focus();
+  }
   function showHome(){
-    dialog.querySelector('.autonomy')?.remove();
+    dialog.querySelector('.autonomy,.watch')?.remove();
     home.hidden=autonomy.hidden=false;back.hidden=true;
     title.textContent='Настройки';
-    if(dialog.open){dialog.scrollTop=0;autonomy.focus()}
+    if(dialog.open){dialog.scrollTop=0;opener.focus()}
   }
   dialog.onclick=e=>{if(e.target===dialog){
     const r=dialog.getBoundingClientRect();
@@ -95,6 +114,7 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
       const b=button('',()=>go('chat',{id:item.id}),'session-item');
       b.title=item.title;b.dataset.id=item.id;
       b.append(el('span',{dir:'auto'},item.title));
+      if(item.unread)b.append(el('small',{className:'accent'},`Новых сообщений: ${item.unread}`));
       if(item.id===active)b.ariaCurrent='page';
       if(item.excerpt)b.append(el('small',{dir:'auto'},item.excerpt));
       results.append(b);
@@ -131,5 +151,5 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
     if(key!=='chat')load();
   }
   function enable(){create.disabled=settings.disabled=false;monitorJobs(nav,{api,el},settings)}
-  return {aside,menu,backdrop,dialog,tools,enter,enable,load,current};
+  return {aside,menu,backdrop,dialog,tools,enter,enable,load,current,watch};
 }

@@ -2,6 +2,7 @@
 import http.server
 import r33_cloud
 import r34_watch
+import r34_browser
 import json
 import os
 from pathlib import Path
@@ -237,6 +238,9 @@ def exercise(page, state):
             login()
     r33_cloud.exercise(page,ok,post,draft,usage,first,restart)
     r34_watch.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
+    r34_browser.exercise(page,ok,r34_watch.URL)
+    usage(13,11)
+    print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
     assert not errors
 
 
