@@ -309,7 +309,7 @@ export async function renderControls(section, view, {api, el, toast, confirmActi
         context.replaceChildren(muted(`Замеров: ${report.samples.length} · Кэш: ${report.cache_tokens ?? 'нет данных'} · Рассуждение: ${report.reasoning_tokens ?? 'нет данных'}`), details('Замеры и оценки', report));
       })), context);
     const limits = panel('Общие лимиты', muted('Перед изменением лимитов или созданием копии остановите демон, исполнителей и другие клиенты.'),
-      muted('После изменения лимита токенов укажите такое же значение в настройках провайдера и других клиентов.'));
+      muted('Панель автоматически использует лимит Core. Другие клиенты настройте отдельно.'));
     for (const [kind, label] of [['tool', 'Вызовы инструментов'], ['inference', 'Токены']]) {
       const {used, limit: expected} = usage[kind];
       const line = row(heading(label), pill(`${used} / ${expected ?? 'не задан'}`));

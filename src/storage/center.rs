@@ -1,7 +1,7 @@
 //! Owner review only. Never return credentials, request bodies or arbitrary audit fields.
 use super::{Connection, SqliteStore, StorageError};
 use crate::tool_policy::{valid_action, ToolRequest};
-use rusqlite::{params, Params, Row};
+use rusqlite::{params, OptionalExtension, Params, Row};
 use serde_json::{json, Value};
 
 fn rows(
@@ -161,6 +161,17 @@ impl SqliteStore {
             [],
             |r| Ok(json!({"calls":r.get::<_,i64>(0)?,"tokens":r.get::<_,i64>(1)?})),
         )?)
+    }
+
+    pub fn panel_limit(&self) -> Result<Option<u64>, StorageError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT tokens FROM inference_budget_limit WHERE id=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn center_usage(&self) -> Result<Value, StorageError> {

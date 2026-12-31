@@ -292,7 +292,7 @@ function models(view,next){
   });
   load.id='load-models';
   const limit=input('limit','number',c.limit),out=input('output','number',c.max_output);
-  limit.min=out.min=1;out.max=32768;
+  limit.min=out.min=1;out.max=32768;limit.readOnly=!!c.limit_locked;
   const allow=el('input',{type:'checkbox',checked:c.allow_public});
   const keyRow=field('Ключ API',key),consent=el('label',{className:'check'},allow,'Разрешаю отправлять публичные сообщения в облако.');
   const gentle=el('input',{id:'gentle',type:'checkbox',autocomplete:'off',checked:!!c.gentle});
@@ -332,7 +332,7 @@ function models(view,next){
   const form=el('form',{className:'stack models'},
     div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
     panel(div('row spread',h('Модели по уровню задачи'),load),muted('Запросит список по указанному адресу без отправки сообщений и сохранения настроек.'),status,div('three',...ids.map((node,i)=>div('',field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node),choices[i]))),muted('Если модель одна, заполните только T2. Для простых фоновых задач укажите другую модель в T1 и включите её в «Автономности».')),
-    panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),
+    panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted(c.limit_locked?'Общий лимит задаётся в разделе «Система».':'Первый запрос закрепит общий лимит в Core. Затем его можно изменить в разделе «Система».'),
     el('label',{className:'check'},gentle,'Щадящий режим учёта токенов'),
     muted('Если связь оборвётся или API не пришлёт расход, в лимите останется весь резерв. Чат не заблокируется, запрос не повторится. Реальный расход может отличаться.'),consent,prompt,warning,
     row(submit,cancel)));

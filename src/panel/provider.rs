@@ -8,6 +8,7 @@ mod transport;
 
 use jarvis::inference::{route, Capability, DataClass, ModelProfile, Tier};
 use jarvis::secret_store::{CredentialRef, Secret, SecretStore};
+use jarvis::storage::SqliteStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
@@ -174,6 +175,13 @@ impl Saved {
     }
 }
 
+// The saved limit only seeds a new workspace. The ledger rechecks it atomically at admission.
+fn core_limit(root: &Path) -> Result<Option<u64>> {
+    SqliteStore::inspect(root)
+        .and_then(|db| db.panel_limit())
+        .map_err(|_| "storage_failed")
+}
+
 fn load(root: &Path) -> Result<Option<Saved>> {
     let path = root.join(FILE);
     if matches!(path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) {
@@ -205,7 +213,11 @@ fn save(root: &Path, secrets: &Path, data: &Value) -> Result<Value> {
     if !data["models"].is_object() {
         return Err(INVALID);
     }
-    let settings: Settings = serde_json::from_value(fields.into()).map_err(|_| INVALID)?;
+    let mut settings: Settings = serde_json::from_value(fields.into()).map_err(|_| INVALID)?;
+    if let Some(limit) = core_limit(root)? {
+        // A zero Core cap disables inference but does not invalidate the provider file.
+        settings.limit = limit.max(1);
+    }
     settings.validate()?;
     let dir = File::open(root).map_err(|_| INVALID)?;
     dir.try_lock().map_err(|_| "provider_busy")?;
@@ -258,7 +270,7 @@ fn save(root: &Path, secrets: &Path, data: &Value) -> Result<Value> {
         return Err(INVALID);
     }
     dir.sync_all().map_err(|_| INVALID)?;
-    saved.view(root, secrets)
+    provider_view(root, secrets)
 }
 
 struct Turn<'a> {
@@ -389,17 +401,27 @@ fn prepare<'a>(c: &Settings, data: &'a Value, batch: bool) -> Result<Turn<'a>> {
     })
 }
 
+fn provider_view(root: &Path, secrets: &Path) -> Result<Value> {
+    let mut view = match load(root)? {
+        Some(saved) => saved.view(root, secrets)?,
+        None => json!({
+            "kind":"openai","base_url":"https://api.openai.com/v1",
+            "models":{"t1":"gpt-4.1-nano","t2":"gpt-4.1-mini","t3":"gpt-4.1"},
+            "limit":100000,"max_output":1024,"allow_public":false,"direct_send":false,"gentle":false,
+            "configured":false,"has_key":false,"blocked":local_only(root)
+        }),
+    };
+    let limit = core_limit(root)?;
+    view["limit_locked"] = limit.is_some().into();
+    if let Some(limit) = limit {
+        view["limit"] = limit.into();
+    }
+    Ok(view)
+}
+
 pub(super) fn handle(root: &Path, secrets: &Path, op: &str, data: &Value) -> Result<Value> {
     match op {
-        "provider" => match load(root)? {
-            Some(saved) => saved.view(root, secrets),
-            None => Ok(json!({
-                "kind":"openai","base_url":"https://api.openai.com/v1",
-                "models":{"t1":"gpt-4.1-nano","t2":"gpt-4.1-mini","t3":"gpt-4.1"},
-                "limit":100000,"max_output":1024,"allow_public":false,"direct_send":false,"gentle":false,
-                "configured":false,"has_key":false,"blocked":local_only(root)
-            })),
-        },
+        "provider" => provider_view(root, secrets),
         "provider_models" => catalog(root, secrets, data),
         "save_provider" => save(root, secrets, data),
         "chat" | "panel.batch" => batch::run(root, secrets, data, op == "panel.batch"),

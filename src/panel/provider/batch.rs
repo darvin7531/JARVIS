@@ -17,7 +17,12 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
     } else {
         std::slice::from_ref(data)
     };
-    let saved = load(root)?.ok_or(INVALID)?;
+    let mut saved = load(root)?.ok_or(INVALID)?;
+    let configured = saved.settings.limit;
+    let mut ledger = SqliteStore::open(root).map_err(|_| "storage_failed")?;
+    if let Some(limit) = ledger.panel_limit().map_err(|_| "storage_failed")? {
+        saved.settings.limit = limit;
+    }
     let c = &saved.settings;
     if c.blocked(root) {
         return Err("local_only");
@@ -30,11 +35,13 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
     let credential = saved.secret(secrets)?;
     let key = credential.as_ref().map(|s| c.key(s)).transpose()?;
     let pin = transport::prepare(&c.kind, &c.base_url)?;
-    let mut ledger = SqliteStore::open(root).map_err(|_| BUDGET)?;
     let ids = ledger
         .reserve_panel_batch(c.limit, &amounts)
-        .map_err(|_| BUDGET)?
+        .map_err(|_| "storage_failed")?
         .ok_or(BUDGET)?;
+    // Recheck the file against its original contents, not the effective Core limit.
+    saved.settings.limit = configured;
+    let c = &saved.settings;
     // Admission may wait for a writer. Nothing has left the process yet.
     if let Err(error) = recheck(root, &saved) {
         for id in ids {
