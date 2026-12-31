@@ -33,6 +33,75 @@ class Commands(unittest.IsolatedAsyncioTestCase):
     async def local(self,text):
         return await self.call('local',text=text,session={})
 
+    def search_endpoint(self):
+        import focus
+        self.batches=self.charges=0
+        with self.db:
+            focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
+
+    async def test_weather_city_followup_and_named_site_are_scoped(self):
+        self.search_endpoint()
+        ask=await self.local('так глянь на яндексе погоду')
+        self.assertIn('clarify',ask or {})
+        args=dict(text='МОСКВУ',session={},clarify=ask['clarify'])
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.call('local','other',**args)
+        follow=await self.call('local',**args)
+        with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('local',**args)
+        direct=await self.local('погоду глянь в москве через яндекс погоду')
+        self.assertEqual(follow['reply'],direct['reply'])
+        self.assertIn('Москва',direct['reply'])
+        self.assertIn('yandex.ru',direct['reply'])
+        url='https://yandex.ru/pogoda/ru/moscow'
+        hits=[dict(title='Погода в Москве',url=x) for x in ('https://yandex.ru.bad.example/m','https://other.example/m',url)]
+        html='<script>Москва, погода сейчас: +44°</script><p>Москва, погода сейчас: Пасмурно.\u200c Температура воздуха +2°, ощущается как −3°.</p>'
+        with patch('research.post',return_value=json.dumps(dict(results=hits))) as post, patch('research.document',return_value=(url,'text/html',html)) as get:
+            a=await self.call('lookup',ticket=follow['lookup'])
+            self.assertIn('+2°',a['reply']);self.assertIn(url,a['reply']);self.assertNotIn('+44°',a['reply'])
+            self.assertEqual(post.await_args.args[1],{'q':'погода сейчас Москва site:yandex.ru','format':'json','categories':'general'})
+            self.assertEqual(get.await_count,1)
+            post.return_value=json.dumps(dict(results=hits[:2]))
+            b=await self.call('lookup',ticket=direct['lookup'])
+            self.assertNotIn('other.example',b['reply']);self.assertNotIn('wttr.in',b['reply'])
+            self.assertEqual(get.await_count,1)
+        self.assertEqual((self.charges,self.batches),(3,0))
+
+    async def test_discovery_chooses_relevant_page_not_first_or_fixed_host(self):
+        self.search_endpoint()
+        rows=[dict(title='Реклама: часы работы Эрмитажа',url='https://ads.example/ad'),
+              dict(title='Часы работы Эрмитажа',url='https://127.0.0.1/'),
+              dict(title='Другой музей',url='https://noise.example/other')]
+        rows.extend(dict(title='Часы работы Эрмитажа',url=f'https://mirror.example/{i}') for i in range(12))
+        url='https://museum.example/visit'
+        rows.append(dict(title='Часы работы Эрмитажа',url=url))
+        async def page(link,limit):
+            if link.startswith('https://mirror.example/'):return link,'text/html','<p>Проверка браузера</p>'
+            self.assertEqual(link,url)
+            return link,'text/html','<p>Часы работы Эрмитажа: с 10:00 до 18:00.</p>'
+        with patch('research.post',return_value=json.dumps(dict(results=rows))) as post,patch('research.document',side_effect=page) as read:
+            review=await self.local('Посмотри в интернете часы работы Эрмитажа')
+            self.assertIn('lookup',review or {})
+            post.assert_not_awaited();read.assert_not_awaited()
+            result=await self.call('lookup',ticket=review['lookup'])
+            self.assertIn('10:00',result['reply']);self.assertIn(url,result['reply'])
+            self.assertNotIn('mirror.example',result['reply'])
+            self.assertEqual(read.await_count,2)
+        self.assertEqual((self.charges,self.batches),(3,0))
+        self.assertFalse(self.db.execute('SELECT 1 FROM owner_modules').fetchone())
+
+    async def test_unrestricted_weather_uses_search_and_skips_wrong_city(self):
+        self.search_endpoint()
+        urls=['https://first.example/m','https://second.example/m']
+        rows=[dict(title='Погода сейчас в Москве',url=u) for u in urls]
+        with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=[
+                (urls[0],'text/html','<p>Казань, погода сейчас: +19°</p>'),
+                (urls[1],'text/html','<p>Погода в Москве сейчас: +7°C, ясно.</p>')]) as read:
+            result=await self.local('Какая сейчас погода в Москве?')
+            self.assertNotIn('wttr.in',result['reply'])
+            answer=await self.call('lookup',ticket=result['lookup'])
+            self.assertIn('+7°',answer['reply']);self.assertNotIn('+19',answer['reply'])
+            self.assertEqual(read.await_count,2)
+
     async def test_weather_failure_is_not_module_permission(self):
         self.batches=self.charges=0
         self.assertIn('город',(await self.local('Узнай погоду'))['reply'])
@@ -61,7 +130,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             post.assert_not_awaited()
             result=await self.call('lookup',ticket=preview['lookup'])
             self.assertIn('не нашлось',result['reply'])
-            self.assertEqual(post.await_args.args[1],{'q':'расписание музеев Казани','format':'json'})
+            self.assertEqual(post.await_args.args[1],{'q':'расписание музеев Казани','format':'json','categories':'general'})
             again=await self.local('Найди в интернете расписание музеев Казани')
             with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
             with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('lookup',ticket=again['lookup'])
