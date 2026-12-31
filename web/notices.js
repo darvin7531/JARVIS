@@ -134,7 +134,8 @@ export function alerts({api,toast},sidebar){
         if(unread||(key&&badge.revision>key.revision))await view?.watchUpdate?.(unread);
         else if(pending.length&&token!==previous){
           await sidebar.load();
-          if(sidebar.present())toast('JARVIS нашёл обновления. Откройте чат «Наблюдение».');
+          if(sidebar.present()&&pending.some(item=>!item.routed))
+            toast('JARVIS нашёл обновления. Откройте чат «Наблюдение».');
         }
         previous=token;
       }

@@ -240,7 +240,12 @@ async def api(request):
             return fail('stale_review',409)
     if op in READ_ONLY:
         try:
-            return web.json_response({'ok':await jobs.handle(op,data,None)})
+            result = await jobs.handle(op,data,None)
+            if op=='watch.badge' and telegram.settings['notices']:
+                # Keep the unread count; panel delivery already owns the notification.
+                for item in result['pending'] if data else result:
+                    item['routed'] = True
+            return web.json_response({'ok':result})
         except ValueError:
             return fail('stale_review',409)
     # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.

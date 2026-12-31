@@ -60,12 +60,15 @@ def watch_delivery(page,ok,origin,sent,owner):
     card=page.get_by_role('region',name='JARVIS',exact=True)
     expect(card).to_contain_text('Atlas 81.0')
     expect(card).to_contain_text(source.URL)
+    chat=ok('session.list',query='Atlas 81.0')[0]
+    alert_row=page.locator(f'#conversations [data-id="{chat["id"]}"]')
+    expect(alert_row).to_contain_text('Новых сообщений',timeout=14000)
+    assert 'нашёл обновления' not in page.locator('#toast').inner_text(), 'duplicate watch toast'
     page.screenshot(path='target/r47-watch.png')
     card.get_by_role('button',name='Закрыть уведомление').click()
     assert len(sent)==start
-    chat=ok('session.list',query='Atlas 81.0')[0]
     with response('session.seen'):
-        page.locator(f'#conversations [data-id="{chat["id"]}"]').click(timeout=15000)
+        alert_row.click()
     expect(page.locator('.watch-notice').last).to_contain_text('Atlas 81.0')
     with response('panel.presence') as left:
         page.evaluate("window.dispatchEvent(new Event('blur'))")
