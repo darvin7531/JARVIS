@@ -292,7 +292,7 @@ async def api(request):
             admission = conversations.prepared.admission(data)
         except sqlite3.Error:
             return fail('session_storage',503)
-    if jobs.preparing and op in ('chat','guide.ask','agent.chat','agent.start','agent.approve','agent.share','team.start',
+    if jobs.preparing and op in ('chat','guide.ask','guide.module','agent.chat','agent.start','agent.approve','agent.share','team.start',
                                  'jobs.approve','jobs.share'):
         # The ledger admits one wave. Let the owner submit while an older wave settles.
         jobs.owner_waiting = True
@@ -302,7 +302,7 @@ async def api(request):
     if jobs.watches.busy() and op in (
             'chat','agent.start','agent.chat','agent.approve','agent.share','jobs.approve','jobs.share',
             'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
-            'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup','guide.ask','guide.apply'):
+            'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup','guide.ask','guide.module','guide.lookup','guide.apply'):
         return fail('busy',429)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
@@ -311,7 +311,7 @@ async def api(request):
         return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
         return fail('busy', 429)
-    if gate.locked() or (team.active() and op in ('chat','guide.ask', 'save_provider', 'ctl.budget', 'ctl.backup',
+    if gate.locked() or (team.active() and op in ('chat','guide.ask','guide.module', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.chat', 'agent.approve', 'agent.share',
                                                   'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search','jobs.cloud')):
         return fail('busy', 429)

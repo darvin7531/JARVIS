@@ -2,6 +2,8 @@
 import json
 import time
 
+import basic_tools
+import owner_commands as commands
 import chat_news
 import interests
 import focus
@@ -59,19 +61,46 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
     config=await core('provider',{})
     if op=='guide.local':
         require(set(data)=={'text','session'} and type(data['text']) is str,'invalid_request')
-        request=chat_news.intent(data['text'])
+        text=data['text'].strip()
+        local=commands.local(text,jobs.db,tickets,session)
+        if local:return local
+        if text.casefold() in ('покажи очередь','мои задания','что в очереди?'):
+            entries=jobs.rows()
+            return dict(reply='\n'.join(f"{r['status']} · {r['goal'][:120]}" for r in entries[:12]) or 'В очереди нет заданий.')
+        if text.casefold() in ('мои задачи','покажи задачи'):
+            tasks=await core('ctl.tasks',{})
+            return dict(reply='\n'.join(f"{t['state']} · {t['title'] or t['id']}" for t in tasks) or 'Задач пока нет.')
+        if text.casefold() in ('покажи лимиты','сколько осталось токенов?','остаток токенов'):
+            usage=(await core('ctl.summary',{}))['usage']
+            lines=[]
+            for k,label in (('inference','Токены'),('tool','Инструменты')):
+                used,cap=usage[k]['used'],usage[k]['limit']
+                lines.append(f'{label}: учтено {used}'+(f', осталось {max(0,cap-used)} из {cap}' if cap is not None else ''))
+            return dict(reply='\n'.join(lines))
+        request=chat_news.intent(text)
         if not request:
             return None
         result=dict(reply=await chat_news.respond(request,jobs,core,config))
+        if request[0]=='help':
+            result['reply']+='\n«Посчитай 2+3», «Переведи 2 км в м», «Мои задачи», «Покажи очередь», «Покажи лимиты», «Погода в Казани».\nЛокальные модули: /модули · /модуль имя: описание · /запусти имя: данные.'
         if request[0]=='track':
             require(type(data['session']) is dict and data['session'].get('context') is False,'invalid_request')
             save=telegram.sessions.begin({'text':data['text'],'class':'public','destination':{'model':'JARVIS'}},data['session'])
             result['session']=save(result['reply'],0,plain=False)
         return result
+    if op in ('guide.lookup','guide.remove'):
+        require(type(data.get('ticket')) is str,'invalid_request')
+        value=tickets.take(session,op,data)
+        if op=='guide.lookup':return await commands.lookup(core,value)
+        with jobs.db:
+            require(jobs.db.execute('DELETE FROM owner_modules WHERE name=? AND steps=?',value).rowcount==1,'stale_review')
+        return dict(reply='Модуль удалён.')
     if op=='guide.apply':
         require(type(data.get('ticket')) is str and set(data)=={'ticket'},'invalid_request')
         require(not jobs.watches.busy(),'busy')
-        previous,expected,action,value,summary=tickets.take(session,op,data)
+        review=tickets.take(session,op,data)
+        if review[0]=='module':return commands.save(jobs.db,*review[1:])
+        previous,expected,action,value,summary=review
         require(previous==snapshot(jobs,telegram) and expected==config and not jobs.autonomy.stale(config),'stale_review')
         if action=='digest':
             reschedule(jobs,value)
@@ -80,18 +109,31 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
                                else dict(tasks=False,task_text=False)))
             require(not telegram.settings[value],'stale_review')
         return dict(reply='Сохранено. '+summary)
-    require(op=='guide.ask' and set(data)=={'text','destination','public'} and data['public'] is True
+    require(op in ('guide.ask','guide.module') and set(data)=={'text','destination','public'} and data['public'] is True
             and type(data['text']) is str and 0<len(data['text'].strip())<=512,'invalid_request')
-    require(not interests.PRIVATE.search(data['text']),'invalid_request')
+    request=data['text']
+    if op=='guide.module':
+        match=commands.MODULE.fullmatch(request)
+        require(match and request.isprintable(),'invalid_request')
+        name,request=match[1].casefold(),match[2].strip()
+        require(request and not interests.PRIVATE.search(name),'invalid_request')
+        existing=commands.existing(jobs.db,name,request)
+        if existing:return dict(reply=existing)
+        instruction=prompt(commands.INSTRUCTION,dict(actions=basic_tools.ACTIONS,request=request))
+    else:
+        instruction=prompt(INSTRUCTION,dict(pages=PAGES,request=request))
+    require(not interests.PRIVATE.search(request),'invalid_request')
     require(config['configured'] and config['allow_public'] and not config['blocked'],'invalid_provider')
     before=snapshot(jobs,telegram)
-    call=turn(config,'t2',min(config['max_output'],256),prompt(INSTRUCTION,dict(pages=PAGES,request=data['text'])))
+    call=turn(config,'t2',min(config['max_output'],256),instruction)
     require(call['destination']==data['destination'],'provider_changed')
     reply,=await core('panel.batch',dict(calls=[call]))
     if 'error' in reply:
         raise ValueError(reply['error'])
     try:
         plan=json.loads(reply['text'],object_pairs_hook=_unique)
+        if op=='guide.module':
+            return dict(commands.proposal(jobs.db,name,plan,tickets,session),tokens=reply['tokens'],estimated=bool(reply.get('estimated')))
         require(type(plan) is dict and set(plan)=={'action','value'},'invalid_plan')
     except (ValueError,TypeError,KeyError,RecursionError):
         raise ValueError('invalid_plan') from None

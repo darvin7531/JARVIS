@@ -6,6 +6,7 @@ import time
 
 import cloud_chat
 import chat_news
+import owner_commands as commands
 from extensions import require
 from owner import atomic
 from panel_delivery import PanelDelivery
@@ -248,17 +249,25 @@ class Telegram:
         try:
             require(await checked('panel.online',{}),'local_only')
             request = None if quote else chat_news.intent(source[2])
-            if request:
+            simple = None if quote else commands.transform(source[2].strip())
+            weather = None if quote else commands.WEATHER.fullmatch(source[2].strip())
+            if request or simple or weather:
                 config = await checked('provider',{})
                 require(self.status(config)['ready'],'stale_review')
                 require(self.channel()['offset']<=uid,'stale_review')
-                if request[0] in ('news','sources'):
+                if simple or weather or request[0] in ('news','sources','filtered','saved','refresh'):
                     # No chat transcript, tool output or quote goes to a model for a headline lookup.
                     def claim():
                         require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
                         with self.db:
                             advance()
-                    answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
+                    if simple:
+                        answer = commands.run([simple[0]],simple[1])
+                        if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
+                    elif weather:
+                        answer = 'Для разового запроса погоды укажите город в веб-чате и подтвердите отправку на wttr.in.'
+                    else:
+                        answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):
                         if self.channel()['offset']<=uid:
                             claim()

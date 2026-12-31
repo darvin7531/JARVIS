@@ -60,10 +60,11 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         spec['text']='/модуль список: Упорядочи уникальные строки'
         self.plan=dict(steps=['dedupe','sort'])
         for bad in ('/модуль прогноз: узнай погоду','/модуль поиск: найди в интернете адрес'):
-            result=await self.call('ask',**dict(spec,text=bad))
+            result=await self.call('module',**dict(spec,text=bad))
             self.assertNotIn('ticket',result)
         self.assertEqual(self.batches,0)
-        preview=await self.call('ask',**spec)
+        with self.assertRaises(ValueError):await self.call('ask',**spec)
+        preview=await self.call('module',**spec)
         self.assertNotIn('список:',(await self.local('/модули'))['reply'])
         ticket=preview['ticket']
         with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('apply','other',ticket=ticket)
@@ -72,14 +73,14 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.db.close()
         self.open()
         self.assertEqual((await self.local('/запусти список: В\nА\nВ'))['reply'],'А\nВ')
-        self.assertIn('список',(await self.call('ask',**spec))['reply'])
+        self.assertIn('список',(await self.call('module',**spec))['reply'])
         self.assertEqual(self.batches,1)
         self.plan=dict(steps=['sort','terminal_run'])
         with self.assertRaisesRegex(ValueError,'invalid_plan'):
-            await self.call('ask',**dict(spec,text='/модуль другой: Составь перечень'))
+            await self.call('module',**dict(spec,text='/модуль другой: Составь перечень'))
         self.assertNotIn('ticket',await self.local('Статистика текста: private-input'))
         removal=await self.local('/удали модуль список')
-        await self.call('apply',ticket=removal['ticket'])
+        await self.call('remove',ticket=removal['ticket'])
         self.assertNotIn('список:',(await self.local('/модули'))['reply'])
 
 
