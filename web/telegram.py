@@ -252,7 +252,7 @@ class Telegram:
                 config = await checked('provider',{})
                 require(self.status(config)['ready'],'stale_review')
                 require(self.channel()['offset']<=uid,'stale_review')
-                if request[0]=='news':
+                if request[0] in ('news','sources'):
                     # No chat transcript, tool output or quote goes to a model for a headline lookup.
                     def claim():
                         require(s is self.settings and self.channel()['offset']<=uid,'stale_review')

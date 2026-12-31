@@ -78,7 +78,7 @@ def changes(rule, old, items):
             fresh.append(item)
     require(len(current)<=4096,'too_large')
     if rule['query']:
-        # A result temporarily leaving the top ten is not a new publication.
+        # A result temporarily leaving the search pool is not a new publication.
         keys = list(dict.fromkeys([*current,*(old or [])]))[:256]
     else:
         keys = list(current)
@@ -98,6 +98,8 @@ class Watches:
                 snapshot TEXT, error TEXT);
             UPDATE watches SET running=0,error='interrupted' WHERE running=1;
         """)
+        if 'sources' not in {r[1] for r in db.execute('PRAGMA table_info(watches)')}:
+            db.execute('ALTER TABLE watches ADD COLUMN sources TEXT')
         initiative.setup(db)
         focus.setup(db)
         initiative_context.setup(db)
@@ -105,6 +107,8 @@ class Watches:
     def describe(self,row):
         result = dict(json.loads(row['rule']),id=row['id'],revision=row['revision'],checked=row['checked'],
                     next=row['due'],enabled=row['due'] is not None,running=bool(row['running']),error=row['error'])
+        if result.get('automatic'):
+            result['sources'] = json.loads(row['sources'] or '[]')
         if 'initiative' in result:
             result.update(initiative.describe(self.db,row['id']))
             result['running'] = result.pop('investigating') or result['running']
@@ -382,7 +386,10 @@ class Watches:
                                     (result.get('error'),*key))
                 return
             if rule['query']:
-                hits = await research.search(guarded,{'endpoint':rule['url'],'query':rule['query'],'class':'public'})
+                hits = await research.search(guarded,{'endpoint':rule['url'],'query':rule['query'],'class':'public'},
+                                             discover=automatic)
+                if automatic:
+                    hits = focus.discover(rule['topic'],hits)
                 items = [(hit['title'],hit['url']) for hit in hits]
             else:
                 await research.charge(guarded)
@@ -393,9 +400,14 @@ class Watches:
             require(current(),'stale_review')
             old = json.loads(row['snapshot']) if row['snapshot'] is not None else None
             snapshot,updates = changes(rule,old,items)
+            if automatic and row['sources'] is None:
+                # Older releases only saw ten links. Do not announce the expanded baseline.
+                updates = []
             now = int(time.time())
             with self.db:
                 if automatic:
+                    hosts = [focus.publisher(hit['url']) for hit in focus.diverse(hits,unique=True)[:10]]
+                    self.db.execute('UPDATE watches SET sources=? WHERE id=?',(json.dumps(hosts),row['id']))
                     updates = focus.select(self.db,row['id'],rule['topic'],items,updates,plan['analysis'])
                 if plan:
                     misses = self.db.execute('SELECT misses FROM initiatives WHERE id=?',(row['id'],)).fetchone()[0]

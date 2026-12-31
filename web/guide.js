@@ -4,7 +4,7 @@ export async function guide(ui,thread,draft,saved){
   const text=draft.value.trim();
   const ask=text.match(/^\/(?:настрой|settings)\s+(.+)$/i)||
     text.match(/^((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)$/i);
-  if(!ask&&!/новост|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
+  if(!ask&&!/новост|источники|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
   const area=div('reply guide-answer');area.setAttribute('role','status');
   for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
   const show=(...nodes)=>{area.replaceChildren(...nodes);area.scrollIntoView({block:'nearest'})};

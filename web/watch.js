@@ -311,6 +311,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
         div('muted',`До ${jobTime(until)} · ${priorities[plan.priority]} приоритет · Сводка в ${hours[plan.digest]} (${zone(plan.offset)})`),
         plan.analysis?el('bdi',{dir:'ltr'},recipient(plan.analysis)):div('muted','Без облачной оценки')):null,
       div('watch-target',el('bdi',{dir:'ltr'},row.url),row.query?el('bdi',{},'Запрос: '+row.query):null,
+        row.sources?.length?div('muted','Сайты в последней подборке: ',el('bdi',{dir:'ltr'},row.sources.join(' · '))):null,
         plan?.verify?el('bdi',{},'Сверка: '+plan.verify):null,
         row.terms.length?div('muted','Любая из фраз: '+row.terms.join(' · ')):null),
       div('muted',checked?'Последняя проверка: '+jobTime(checked):'Проверок пока не было',

@@ -28,6 +28,8 @@ def setup(db):
         CREATE TRIGGER IF NOT EXISTS forget_focus_headlines AFTER UPDATE OF watch ON focus_topics
         WHEN NEW.watch IS NULL BEGIN UPDATE focus_topics SET seen='[]' WHERE interest=NEW.interest; END;
     """)
+    if 'sources' not in {r[1] for r in db.execute('PRAGMA table_info(focus_saved)')}:
+        db.execute('ALTER TABLE focus_saved ADD COLUMN sources TEXT')
     with db:
         if not db.execute('PRAGMA table_info(focus_stops)').fetchone():
             # Only legacy deletions lack a stop for the exact watch topic.
@@ -180,7 +182,7 @@ def park(db,key):
     db.execute("""INSERT INTO focus_saved
                   SELECT f.interest,w.id,w.rule,w.revision+1,w.due,w.checked,w.snapshot,w.error,f.seen,
                          i.until,i.feedback,i.misses,i.notes,i.pending,i.deliver_at,
-                         CASE WHEN NOT i.claimed THEN i.investigation END,i.last_alert
+                         CASE WHEN NOT i.claimed THEN i.investigation END,i.last_alert,w.sources
                   FROM focus_topics f JOIN watches w ON f.watch=w.id JOIN initiatives i ON i.id=w.id
                   WHERE w.id=?""",(key,))
     db.execute('DELETE FROM focus_topics WHERE watch=?',(key,))
@@ -191,8 +193,8 @@ def restore(db,row,prefs,now):
     key = row['watch']
     rule = json.loads(row['rule'])
     schedule = plan(prefs,rule['topic'])
-    db.execute("""INSERT INTO watches(id,revision,rule,due,checked,snapshot,error)
-                  SELECT watch,revision,?,due,checked,snapshot,error FROM focus_saved WHERE watch=?""",
+    db.execute("""INSERT INTO watches(id,revision,rule,due,checked,snapshot,error,sources)
+                  SELECT watch,revision,?,due,checked,snapshot,error,sources FROM focus_saved WHERE watch=?""",
                (encode(dict(rule,initiative=schedule)),key))
     db.execute("""INSERT INTO initiatives(id,until,feedback,misses,notes,pending,deliver_at,investigation,last_alert)
                   SELECT watch,until,feedback,misses,notes,pending,deliver_at,investigation,last_alert
@@ -295,7 +297,7 @@ def title_key(text):
 def mentions(title,topic):
     target = interests.identity(topic)
     words = title.split()
-    for n in range(1,4):
+    for n in range(1,max(3,len(target.split()))+1):
         if any(interests.identity(' '.join(words[i:i+n]))==target for i in range(len(words)-n+1)):
             return True
     return False
@@ -361,6 +363,38 @@ def weight(text,topic,context,tasks):
     return (bool(URGENT.search(title)),len(matches),overlap,bool(USEFUL.search(title))),matches
 
 
+def publisher(url):
+    return urlsplit(url).hostname.removeprefix('www.')
+
+
+def diverse(rows, *, unique=False):
+    """Keep priority within each pass. A second urgent bulletin still beats ordinary news."""
+    first,rest,seen = [],[],set()
+    for row in rows:
+        host = publisher(row['url'])
+        if host not in seen:
+            first.append(row)
+            seen.add(host)
+        elif not unique:
+            rest.append(row)
+    return first+rest
+
+
+def discover(topic,hits):
+    """Rank public titles only. A matching hostname isn't proof of authorship."""
+    candidates = []
+    seen = set()
+    for hit in hits:
+        text = hit['title']
+        key = title_key(text)
+        if key in seen or NOISE.search(text) or not mentions(key,topic):
+            continue
+        seen.add(key)
+        candidates.append(hit)
+    candidates.sort(key=lambda hit:(bool(URGENT.search(hit['title'])),bool(USEFUL.search(hit['title']))),reverse=True)
+    return candidates
+
+
 def select(db,key,topic,items,updates,analysis):
     """Use exact URL history plus normalized headlines. Never promote a mirror or an ad."""
     previous = json.loads(db.execute('SELECT seen FROM focus_topics WHERE watch=?',(key,)).fetchone()[0])
@@ -380,7 +414,9 @@ def select(db,key,topic,items,updates,analysis):
     latest = list(dict.fromkeys([*(title_key(title) for title,_ in items),*previous]))[:256]
     db.execute('UPDATE focus_topics SET seen=? WHERE watch=?',(json.dumps(latest),key))
     candidates.sort(key=lambda pair:pair[0],reverse=True)
-    return [update for _,update in candidates[:5]]
+    urgent = [update for score,update in candidates if score[0]]
+    ordinary = [update for score,update in candidates if not score[0]]
+    return (diverse(urgent)+diverse(ordinary))[:5]
 
 
 def decide(db,key,topic,result):

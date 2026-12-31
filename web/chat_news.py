@@ -12,6 +12,7 @@ from extensions import require
 NEWS = re.compile(r'(?:ну )?(?:(?:давай|собери|покажи|найди|расскажи|какие|можешь собрать) (?:мне )?)?'
                   r'(?:(?:последние|свежие|новые) )?новости (?:по поводу|про|о|об|по) (.+?)'
                   r'(?: можешь (?:мне )?собрать| за неделю| за последнюю неделю)?[?!.]*',re.I)
+SOURCES = re.compile(r'(?:(?:найди|подбери|покажи|поищи|собери) (?:мне )?)?источники (?:по теме|по|про|для|о|об) (.+?)[?!.]*',re.I)
 HELP = re.compile(r'(?:(?:что (?:ты )?умеешь|что ты можешь|какие у тебя возможности)|'
                   r'(?:ты )?(?:теперь )?(?:можешь|умеешь) (?:отслеживать|следить за) (?:новости|новостями))\??',re.I)
 
@@ -24,6 +25,8 @@ def intent(text):
         return 'track',topic
     if HELP.fullmatch(clean) or interests.ABILITY.match(clean):
         return 'help',''
+    if match:=SOURCES.fullmatch(clean):
+        return 'sources',interests.watch_topic('Отслеживай '+match[1])
     if match:=NEWS.fullmatch(clean):
         # Reuse the same whole-topic privacy filter and canonical names as proactive search.
         return 'news',interests.watch_topic('Отслеживай '+match[1])
@@ -34,6 +37,7 @@ def describe(prefs,ready):
              'Для автопоиска проверьте «Автономность» и «Наблюдение» в настройках.')
     return ('JARVIS умеет отслеживать темы в фоне и присылать сводки, даже когда чат закрыт. '+state+
             '\n«Следи за новостями про ИИ» — интерес для наблюдения. «Последние новости про ИИ» — разовая подборка.'
+            '\n«Подбери источники по ИИ» — разные сайты с примерами публикаций, без подписки.'
             '\nВ панели: задачи и планы, исследования, память, голос, проекты, расширения и Telegram. '
             'Команда /настрой в веб-чате поможет изменить настройки.')
 
@@ -64,7 +68,8 @@ async def respond(request,jobs,core,config,*,claim=None):
     if claim:
         claim()  # A retry after a transport failure cannot repeat a charged request.
     try:
-        hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':topic,'class':'public'},recent=True)
+        hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':topic,'class':'public'},
+                                   recent=kind=='news',discover=True)
     except (ValueError,OSError,ClientError) as exc:
         if str(exc)=='tool_budget':
             return 'Лимит инструментов исчерпан. Проверьте его в разделе «Система».'
@@ -72,13 +77,14 @@ async def respond(request,jobs,core,config,*,claim=None):
     if prefs!=focus.get(jobs.db) or policy.stale(config):
         return 'Настройки поиска изменились. Результаты не показаны.'
     items=[]
-    for hit in hits:
+    candidates=focus.discover(topic,[hit for hit in hits if len(hit['url'])<=470])
+    for hit in focus.diverse(candidates,unique=kind=='sources'):
         title,url=hit['title'],hit['url']
-        if len(url)>470 or focus.NOISE.search(title) or not focus.mentions(focus.title_key(title),topic):
-            continue
         items.append(f'• {title}\n{url}')
         if len(items)==5:
             break
     if not items:
         return f'По теме «{topic}» подходящих публикаций не нашлось.'
+    if kind=='sources':
+        return f'Сайты по теме «{topic}» · примеры публикаций из поиска. Содержание не проверено.\n\n'+'\n\n'.join(items)
     return f'«{topic}» · результаты поиска с фильтром за неделю. Даты и содержание не проверены.\n\n'+'\n\n'.join(items)

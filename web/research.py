@@ -39,7 +39,7 @@ async def charge(core):
     require(await core('panel.charge',{}),'tool_budget')
 
 
-async def search(core, data, *, recent=False):
+async def search(core, data, *, recent=False, discover=False):
     require(set(data)=={'query','endpoint','class'} and data['class']=='public','public_required')
     endpoint = address(data['endpoint'])
     require(urlsplit(endpoint).path.endswith('/search'),'invalid_source')
@@ -71,7 +71,7 @@ async def search(core, data, *, recent=False):
                 hits.setdefault(url,dict(url=url,title=title))
         except ValueError:
             continue
-        if len(hits)==10:
+        if len(hits)==(64 if discover else 10):
             break
     if not hits and response.get('unresponsive_engines'):
         raise ValueError('search_failed')
