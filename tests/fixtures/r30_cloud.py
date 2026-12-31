@@ -308,7 +308,7 @@ def exercise(page, state):
     r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
     r45_chat.exercise(page,ok,work,restart,chat,draft,usage,Peer,requests)
     page.set_viewport_size(dict(width=1360, height=920))
-    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST)
+    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login)
     assert not errors
 
 

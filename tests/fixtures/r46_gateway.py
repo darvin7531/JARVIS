@@ -160,10 +160,31 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
             await self.bot.close(None)
 
     async def test_no_hidden_provider_change(self):
-        self.config['models']['t2']='other'
+        self.config['models'] = dict(self.config['models'],t2='other')
         await self.bot.receive(update(41,'not for other'))
         self.assertFalse(self.jobs.rows())
         self.assertFalse((await self.api('status'))['ready'])
+        policy = self.jobs.autonomy
+        policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,reads=[],
+                         specialists=False,replan=False,current=policy.describe(self.config)['current']),
+                    self.config,self.jobs)
+        changed = await self.api('status')
+        self.assertFalse(changed['ready'])
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.api('save',enabled=True,notices=True,current=changed['current'])
+        await self.api('save',enabled=False,notices=False,current=changed['current'])
+        self.assertTrue(self.status['ready'])
+        await self.api('save',enabled=True,notices=False,current=changed['current'])
+        await self.bot.receive(update(42,'now allowed'))
+        self.assertTrue(self.jobs.rows())
+
+    async def test_offline_pause_revokes_delivery(self):
+        await self.bot.receive(update(41,'pause'))
+        self.online = False
+        await self.api('save',enabled=False,notices=False,current=None)
+        self.assertFalse(self.status['enabled'])
+        self.assertTrue(all(j['status']=='cancelled' for j in self.jobs.rows()))
+        self.send.assert_not_awaited()
 
     async def test_atomic_update_and_queue(self):
         event = update(41,'once')

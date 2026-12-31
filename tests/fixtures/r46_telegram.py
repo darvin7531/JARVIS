@@ -71,7 +71,7 @@ def wait(predicate, reason):
         assert changed.wait_for(predicate, timeout=30), (reason, polls[-5:], len(sent))
 
 
-def exercise(page, ok, restart, usage, peer, destination):
+def exercise(page, ok, restart, usage, peer, destination, login):
     calls = len(peer.seen)
     tools = ok('ctl.summary')['usage']['tool']['used']
     previous = {j['id'] for j in ok('jobs.list')}
@@ -105,11 +105,13 @@ def exercise(page, ok, restart, usage, peer, destination):
     assert not ok('session.list', query='Сообщение постороннего')
     usage(calls, tools)
 
+    ok('logout')
     push(102, GOAL)
     wait(lambda: (OWNER, ANSWER) in sent and 103 in polls, 'missing private reply or offset')
     assert all(chat == OWNER for chat, _ in sent) and sent.count((OWNER, ANSWER)) == 1
     assert [body['model'] for body in peer.seen[calls:]] == [destination['model']] * 3
     assert TOKEN not in str(peer.seen[calls:])
+    login()
     usage(calls + 3, tools)
     jobs = [j for j in ok('jobs.list') if j['id'] not in previous]
     assert len(jobs) == 2

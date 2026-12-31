@@ -96,6 +96,8 @@ class Transport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await api.updates(TOKEN, 0), [])
         self.results['getUpdates'] = [dict(update_id=41, edited_message={})] + messages
         self.assertEqual(await api.updates(TOKEN, 41), messages)
+        self.results['getUpdates'] = messages + [dict(update_id=43, edited_message=dict(text=TEXT))]
+        self.assertEqual(await api.updates(TOKEN, 42), messages + [dict(update_id=43)])
         oversized = [dict(update_id=i, message={}) for i in range(11)]
         for result in ({}, oversized, messages * 2, [dict(update_id=True, message={})]):
             self.results['getUpdates'] = result
