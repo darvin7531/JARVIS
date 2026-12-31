@@ -292,8 +292,8 @@ def exercise(page, state):
     r42_focus.exercise(page,ok,post,state,restart,login,ORIGIN)
     chat()
     r42_browser.exercise(page,ok,ORIGIN)
-    r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
     r43_gateway.exercise(page,ok,post,state,restart,login,ORIGIN,Peer)
+    r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
     assert not errors
 
 

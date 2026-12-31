@@ -38,13 +38,13 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   const memory=stack();
   if(notes.length){
     memory.classList.add('memory-preview');
-    memory.append(muted('Из прошлых чатов · останется на сервере, пока вы не добавите к сообщению.'));
+    memory.append(muted('Из прошлых чатов · выберите, что добавить к сообщению.'));
     for(const {summary} of notes){
       const add=button('Добавить',()=>{
         if(shared.has(summary))shared.delete(summary);else shared.add(summary);
         add.textContent=shared.has(summary)?'Убрать':'Добавить';
         outgoing.textContent=message();review();
-      },'ghost');
+      });
       memory.append(row(div('memory-excerpt',summary),add));
     }
   }

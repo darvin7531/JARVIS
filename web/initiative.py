@@ -22,8 +22,15 @@ def setup(db):
         CREATE TABLE IF NOT EXISTS attention(
             id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER DEFAULT 0, calls INTEGER DEFAULT 0);
         INSERT OR IGNORE INTO attention(id) VALUES(1);
-        UPDATE initiatives SET investigation=NULL,claimed=0 WHERE claimed=1;
     """)
+    # The paid call may have succeeded. Recover only the source evidence, never its execution.
+    with db:
+        interrupted = db.execute('SELECT id,investigation,notes FROM initiatives WHERE claimed=1').fetchall()
+        for key,payload,old in interrupted:
+            evidence = [item['text'] for item in json.loads(payload or '[]')]
+            notes = list(dict.fromkeys(evidence+json.loads(old)))[:12]
+            db.execute('UPDATE initiatives SET investigation=NULL,claimed=0,notes=? WHERE id=?',
+                       (json.dumps(notes),key))
 
 
 def validate(plan,url,policy):

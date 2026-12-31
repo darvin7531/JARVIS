@@ -135,10 +135,15 @@ def exercise(page, ok, post, state, restart, login, origin):
     expect(save).to_be_enabled()
     save.scroll_into_view_if_needed()
     page.screenshot(path='target/r43-digest.png')
-    save.click()
+    with page.expect_response(lambda r:r.url==origin+'/api' and r.request.post_data_json['op']=='watch.focus.save') as event:
+        save.click()
+    response = event.value
+    assert response.ok, response.json().get('error')
+    expected = dict(saved, digest=hour, revision=saved['revision'] + 1)
+    for observed in (response.json()['ok'],ok('watch.focus')):
+        assert observed == expected, {k:(expected[k],observed[k]) for k in expected if expected[k]!=observed[k]}
     expect(panel.locator('fieldset')).to_be_enabled()
     expect(save).to_be_disabled()
-    assert ok('watch.focus') == dict(saved, digest=hour, revision=saved['revision'] + 1)
     endpoint.fill('https://other.example/search')
     expect(save).to_be_disabled()
     for consent in ('#watch-focus-consent', '#watch-focus-analysis-consent'):

@@ -77,6 +77,7 @@ def follow_up(page,ok,post,state,restart,login,origin,usage):
     restart()
     row,=ok('watch.list')
     assert row['error']=='interrupted' and not row['running'] and not row['pending']
+    assert row['notes'].count('Replay')==1
     ok('watch.feedback',**rowkey(row),value='less')
     assert not post('watch.feedback',**rowkey(row),value='more').ok
     row,=ok('watch.list')
