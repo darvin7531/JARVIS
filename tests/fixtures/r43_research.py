@@ -11,6 +11,19 @@ import watch_research as study
 
 
 class Research(unittest.IsolatedAsyncioTestCase):
+    async def test_no_hits_from_failed_engines_is_not_a_quiet_baseline(self):
+        data={'query':'Atlas','endpoint':'https://news.example/search','class':'public'}
+        failed=[['example','timeout']]
+        async def search(hits,errors):
+            raw=json.dumps(dict(results=hits,unresponsive_engines=errors)).encode()
+            with patch('research.post',return_value=raw):
+                return await watch.research.search(self.core,data)
+        with self.assertRaisesRegex(ValueError,'search_failed'):
+            await search([],failed)
+        self.assertEqual(await search([],[]),[])
+        hit=dict(title='Atlas',url='https://news.example/post')
+        self.assertEqual(await search([hit],failed),[hit])
+
     def setUp(self):
         self.provider = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
                              base_url='https://cloud.example',models=dict(t1='small'),max_output=512)

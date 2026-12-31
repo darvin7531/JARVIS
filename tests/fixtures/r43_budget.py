@@ -83,6 +83,13 @@ def exercise(page, state, peer):
     health = post('ctl.system')['ok']
     assert health['pending'] == 0 and health['usage']['inference']['used'] == 24
 
+    assert 'ok' in post('ctl.budget',kind='inference',expected=100000,limit=120000,offline=True)
+    settings(page,'models')
+    page.wait_for_selector('#limit')
+    assert page.input_value('#limit')=='120000' and not page.is_editable('#limit')
+    assert post('provider')['ok']['limit']==120000
+    assert post('ctl.system')['ok']['usage']['inference']==dict(used=24,limit=120000)
+    print('Provider follows the changed Core limit; existing charges preserved')
     provider['models']['t2'] = 'overflow'
     assert 'ok' in post('save_provider', **provider, limit=100000, max_output=64, allow_public=True)
     profiles = []

@@ -379,6 +379,28 @@ fn reject_entire_wave_before_dispatch_or_charge() {
 }
 
 #[test]
+fn core_limit_supersedes_stale_panel_settings_without_resetting_usage() {
+    let lab = Lab::new("core-limit", 1_024_000);
+    let mut db = SqliteStore::open(&lab.root).unwrap();
+    let id = db.reserve_tokens(512_000, 100).unwrap().unwrap();
+    db.settle_tokens(id, 100).unwrap();
+    assert_eq!(lab.call("provider", &json!({}))["ok"]["limit"], 512_000);
+    let wave = json!({"calls":[lab.turn("t2", "ok", 64)]});
+    let mut child = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut child);
+    reply(peer, json!({"content":"ok"}), "stop", Some((8, 2)));
+    assert_eq!(finish(child)["ok"][0]["tokens"], 10);
+    db.update_budget("inference", 512_000, 110).unwrap();
+    let saved = lab.call("save_provider", &lab.config);
+    assert_eq!(saved["ok"]["limit"], 110);
+    assert_eq!(lab.call("provider", &json!({})), saved);
+    assert_eq!(lab.call("panel.batch", &wave)["error"], "budget_exhausted");
+    assert!(lab.peer.accept().is_err());
+    assert_eq!(lab.used(), 110);
+    assert!(lab.pending().is_empty());
+}
+
+#[test]
 fn budget_must_cover_the_sum_including_prior_usage() {
     let lab = Lab::new("sum", 1000);
     let mut db = SqliteStore::open(&lab.root).unwrap();
