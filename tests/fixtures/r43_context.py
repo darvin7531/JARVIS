@@ -364,6 +364,53 @@ class Context(unittest.TestCase):
         self.say('Проект Atlas завершён')
         self.refresh()
         self.assertFalse(memory.context(self.db,'Atlas'))
+    def test_next_step_uses_active_work_without_publishing_a_notice(self):
+        task = self.say('Нужно подготовить экспорт CSV в проекте Atlas')
+        self.say('Отложил проект Boreal до завтра')
+        self.say('Меня интересует Godot')
+        self.learn()
+        for question in ('Что дальше по Atlas?', 'Какой следующий шаг по Atlas?', 'Что у меня дальше?',
+                         'Что у меня в работе?', 'What’s next for Atlas?'):
+            with self.subTest(question=question):
+                rows = memory.context(self.db,question)
+                self.assertEqual([x['chat'] for x in rows],[task])
+                self.assertIn('пустым полем',rows[0]['summary'])
+        self.assertFalse(self.db.execute('SELECT 1 FROM watch_notices').fetchone())
+        self.say('Завершил экспорт CSV в проекте Atlas')
+        self.refresh()
+        self.assertFalse(memory.context(self.db,'Что дальше по Atlas?'))
+
+    def test_multiple_decisions_have_separate_sources_and_revocation(self):
+        first = self.say('Для проекта Atlas предпочитаю Python. Моя цель — перенести Boreal на SQLite.')
+        self.learn()
+        original, = memory.context(self.db,'Atlas')
+        self.assertNotIn('Boreal',original['summary'])
+        self.assertIn('SQLite',str(memory.context(self.db,'Boreal')))
+        changed = self.say('Теперь для проекта Atlas предпочитаю PostgreSQL')
+        self.refresh()
+        row, = memory.context(self.db,'Atlas')
+        self.assertEqual(row['chat'],changed)
+        self.assertIn('PostgreSQL',row['summary'])
+        self.sessions.handle('session.delete',dict(id=changed,revision=self.sessions.get(changed)['revision']))
+        self.refresh()
+        self.assertEqual(memory.context(self.db,'Atlas'),[original])
+        self.assertEqual(original['chat'],first)
+        self.sessions.handle('session.delete',dict(id=first,revision=self.sessions.get(first)['revision']))
+        self.refresh()
+        self.assertFalse(memory.context(self.db,'Boreal'))
+        self.assertFalse(self.db.execute('SELECT 1 FROM context_slots').fetchone())
+
+    def test_pre_index_chats_migrate_including_previously_unrecognized_text(self):
+        self.say('Для проекта Atlas предпочитаю Python. Моя цель — перенести Boreal на SQLite.')
+        self.learn()
+        with self.db:
+            self.db.execute('DROP TABLE IF EXISTS context_slots')
+            self.db.execute('DELETE FROM context_facts')
+        self.db.close()
+        self.open()
+        self.refresh()
+        self.assertIn('SQLite',str(memory.context(self.db,'Boreal')))
+        self.assertIn('Python',str(memory.context(self.db,'Atlas')))
 
 if __name__=='__main__':
     unittest.main(verbosity=2)
