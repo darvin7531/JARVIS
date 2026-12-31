@@ -10,6 +10,7 @@ import r37_interests
 import r42_focus
 import r42_browser
 import r43_gateway
+import r43_browser
 import r37_browser
 import r37_research
 import json
@@ -291,6 +292,7 @@ def exercise(page, state):
     r42_focus.exercise(page,ok,post,state,restart,login,ORIGIN)
     chat()
     r42_browser.exercise(page,ok,ORIGIN)
+    r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
     r43_gateway.exercise(page,ok,post,state,restart,login,ORIGIN,Peer)
     assert not errors
 
