@@ -99,6 +99,8 @@ class Sessions:
                 chat TEXT PRIMARY KEY, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
         ''')
+        if 'watch_id' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
+            self.db.execute('ALTER TABLE watch_notices ADD COLUMN watch_id TEXT')
 
     async def close(self, app):
         self.db.close()
@@ -231,7 +233,7 @@ class Sessions:
         return commit
 
 
-def notice(db,topic,updates,now):
+def notice(db,topic,updates,now,*,watch_id=None):
     """Append assistant-only turns and their provenance inside the snapshot transaction."""
     total,count = db.execute('SELECT coalesce(sum(bytes),0),count(*) FROM chats').fetchone()
     chat = db.execute("""SELECT * FROM chats WHERE id IN (SELECT chat FROM watch_notices)
@@ -251,7 +253,8 @@ def notice(db,topic,updates,now):
             chat = dict(id=key,count=0,bytes=0)
         key,seq = chat['id'],chat['count']+1
         db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',(key,seq,'JARVIS',0,topic,reply))
-        db.execute('INSERT INTO watch_notices(chat,seq,source,created) VALUES(?,?,?,?)',(key,seq,item['url'],now))
+        db.execute('INSERT INTO watch_notices(chat,seq,source,created,watch_id) VALUES(?,?,?,?,?)',
+                   (key,seq,item['url'],now,watch_id))
         db.execute('UPDATE chats SET updated=?,count=?,revision=revision+1,bytes=bytes+? WHERE id=?',
                    (time.time(),seq,length,key))
         chat = dict(id=key,count=seq,bytes=chat['bytes']+length)

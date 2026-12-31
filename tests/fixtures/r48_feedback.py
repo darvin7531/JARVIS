@@ -124,6 +124,53 @@ class Feedback(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.row(other)['enabled'])
         self.assertEqual(self.unread(),[1])
 
+    async def test_revoked_during_policy_check_and_unquoted_question(self):
+        await self.allow(chat=True)
+        key = self.add('one')
+        self.news(key,'one')
+        target = await self.deliver()
+        original = self.bot.core
+        async def revoke(op,args):
+            self.assertEqual(op,'panel.online')
+            await self.allow(chat=True,feedback=False)
+            return True
+        self.bot.core = revoke
+        await self.react(41,target,'Приостанови наблюдение')
+        self.bot.core = original
+        self.assertTrue(self.row(key)['enabled'])
+        self.assertEqual(self.unread(),[1])
+        self.send.assert_not_awaited()
+        await self.bot.receive(fixture.update(42,'Что значит «Меньше такого»?'))
+        self.assertTrue(self.jobs.rows())
+        self.assertFalse(self.row(key)['feedback'])
+
+    async def test_panel_decision_after_send_takes_precedence(self):
+        await self.allow(chat=True)
+        key = self.add('one')
+        self.news(key,'one')
+        target = await self.deliver()
+        self.jobs.watches.handle('watch.feedback',dict(id=key,revision=self.row(key)['revision'],value='more'))
+        await self.react(41,target,'Меньше такого')
+        self.assertEqual(self.row(key)['feedback'],'more')
+        self.assertEqual(self.unread(),[1])
+        self.assertIn('панели',self.send.await_args.args[2])
+        await self.react(42,target,'Прочитано')
+        self.assertEqual(self.unread(),[0])
+
+    async def test_only_read_is_allowed_while_busy(self):
+        await self.allow()
+        key = self.add('one')
+        self.news(key,'one')
+        target = await self.deliver()
+        with self.db:
+            self.db.execute('UPDATE watches SET running=1 WHERE id=?',(key,))
+        await self.react(41,target,'Приостанови наблюдение')
+        self.assertTrue(self.row(key)['enabled'])
+        self.assertEqual(self.unread(),[1])
+        await self.react(42,target,'Прочитано')
+        self.assertTrue(self.row(key)['running'])
+        self.assertEqual(self.unread(),[0])
+
     async def test_failed_receipt_rolls_back_reaction_and_retry_is_local(self):
         await self.allow()
         key = self.add('first')

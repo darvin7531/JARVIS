@@ -161,7 +161,7 @@ class Watches:
         self.retry_at = self.paused_until = 0
         self.wake.set()
 
-    def handle(self,op,data):
+    def handle(self,op,data,*,on_change=None):
         if op=='watch.decline':
             return self.decline(data)
         if op=='watch.context':
@@ -248,6 +248,8 @@ class Watches:
                     self.db.execute('UPDATE watches SET revision=revision+1,due=?,running=0,error=NULL WHERE id=?',
                                     (due,key))
                 result = True
+            if on_change is not None:
+                on_change()
         self.wake.set()
         return result
 
@@ -403,7 +405,7 @@ class Watches:
                     self.db.execute('UPDATE initiatives SET misses=?,investigation=? WHERE id=?',
                                     (misses,json.dumps(updates[:5]) if updates else None,row['id']))
                 elif updates:
-                    notice(self.db,rule['topic'],updates,now)
+                    notice(self.db,rule['topic'],updates,now,watch_id=row['id'])
                 self.db.execute('UPDATE watches SET snapshot=?,checked=?,running=0,error=NULL WHERE id=? AND revision=?',
                                 (json.dumps(snapshot,ensure_ascii=False),now,*key))
         except (ValueError,OSError,AssertionError,RecursionError,KeyError) as exc:

@@ -1,5 +1,6 @@
 """Receipts for one binding. The caller clears them on revocation and owns commits."""
 import hashlib
+import json
 import time
 
 from telegram_pair import TEXT_FIELDS, private_text
@@ -11,6 +12,10 @@ TTL = 7 * 86400
 def init(db):
     db.execute('''CREATE TABLE IF NOT EXISTS telegram_thread(
         message_id INTEGER PRIMARY KEY, digest BLOB NOT NULL, sent REAL NOT NULL)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS telegram_thread_notices(
+        message_id INTEGER PRIMARY KEY, ids TEXT NOT NULL)''')
+    db.execute('''CREATE TRIGGER IF NOT EXISTS telegram_thread_removed AFTER DELETE ON telegram_thread
+        BEGIN DELETE FROM telegram_thread_notices WHERE message_id=OLD.message_id; END''')
 
 
 def clear(db):
@@ -27,19 +32,30 @@ def _payload(message_id, text):
         return None
 
 
-def remember(db, message_id, text):
+def _valid_ids(ids):
+    return (type(ids) in (tuple, list) and 0 < len(ids) <= 256
+            and all(type(i) is int and 0 < i < 2**63 for i in ids)
+            and len(set(ids)) == len(ids))
+
+
+def remember(db, message_id, text, *, notices=()):
     raw = _payload(message_id, text)
     if not raw:
         return
     now = time.time()
-    db.execute('INSERT OR REPLACE INTO telegram_thread VALUES(?,?,?)',
+    # SQLite REPLACE does not reliably fire the delete trigger for a reused ID.
+    db.execute('DELETE FROM telegram_thread WHERE message_id=?', (message_id,))
+    db.execute('INSERT INTO telegram_thread VALUES(?,?,?)',
                (message_id, hashlib.sha256(raw).digest(), now))
+    if _valid_ids(notices):
+        db.execute('INSERT INTO telegram_thread_notices VALUES(?,?)',
+                   (message_id, json.dumps(notices, separators=(',', ':'))))
     db.execute('''DELETE FROM telegram_thread WHERE message_id NOT IN (
         SELECT message_id FROM telegram_thread WHERE sent > ? AND sent <= ?
         ORDER BY sent DESC, message_id DESC LIMIT 64)''', (now - TTL, now))
 
 
-def reply(db, message, bot_id):
+def _receipt(db, message, bot_id):
     if not isinstance(message, dict):
         return None
     outer = message.copy()
@@ -61,9 +77,26 @@ def reply(db, message, bot_id):
     if not raw or budget <= 0:
         return None
     now = time.time()
-    if not db.execute('''SELECT 1 FROM telegram_thread WHERE message_id=? AND digest=?
-                         AND sent > ? AND sent <= ?''',
-                      (mid, hashlib.sha256(raw).digest(), now - TTL, now)).fetchone():
+    row = db.execute('''SELECT ids FROM telegram_thread LEFT JOIN telegram_thread_notices USING(message_id)
+                        WHERE message_id=? AND digest=? AND sent > ? AND sent <= ?''',
+                     (mid, hashlib.sha256(raw).digest(), now - TTL, now)).fetchone()
+    if not row:
         return None
     context = raw[:budget].decode(errors='ignore')
-    return (user, room, question, context) if context.strip() else None
+    return ((user, room, question, context), row[0]) if context.strip() else None
+
+
+def reply(db, message, bot_id):
+    receipt = _receipt(db, message, bot_id)
+    return receipt[0] if receipt else None
+
+
+def notice_ids(db, message, bot_id):
+    receipt = _receipt(db, message, bot_id)
+    if not receipt or not receipt[1]:
+        return ()
+    try:
+        ids = json.loads(receipt[1])
+    except (TypeError, ValueError, RecursionError):
+        return ()
+    return tuple(ids) if _valid_ids(ids) else ()

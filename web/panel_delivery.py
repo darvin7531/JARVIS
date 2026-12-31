@@ -41,13 +41,16 @@ class PanelDelivery:
         # Column names only come from STREAMS; never trust a cursor from the browser.
         self.bot.db.execute(f'UPDATE telegram_channel SET {column}=?',(marker,))
 
-    def next(self,web=False):
+    def next(self,web=False,*,included=None):
         db,s = self.bot.db,self.bot.settings
         row = self.bot.channel()
         for flag,details,column,latest,read in STREAMS:
             if not s[flag] or latest(db)<=row[column]:
                 continue
-            marker,text = read(db,row[column],web or s[details])
+            if flag=='notices':
+                marker,text = read(db,row[column],web or s[details],included=included)
+            else:
+                marker,text = read(db,row[column],web or s[details])
             if not web or not text:
                 self.advance(column,marker)
             if text:

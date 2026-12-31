@@ -225,7 +225,7 @@ def deliver(db,now):
         for prefix,pages in (('',alerts),('Сводка · ',digest)):
             updates=[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()]
             for i in range(0,len(updates),5):
-                notice(db,prefix+rule['topic'],updates[i:i+5],now)
+                notice(db,prefix+rule['topic'],updates[i:i+5],now,watch_id=row['id'])
         if alerts:
             owner_last=now
             db.execute('UPDATE attention SET last_alert=?',(now,))

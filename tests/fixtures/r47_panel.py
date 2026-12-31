@@ -87,7 +87,6 @@ def watch_delivery(page,ok,origin,sent,owner):
     alert,=sent[start:]
     assert alert['chat']['id']==owner and 'Atlas 82.0' in alert['text'] and source.URL in alert['text']
     assert 'Atlas 81.0' not in alert['text']
-    ok('watch.delete',**row)
     page.goto('about:blank')
     print('R47: live watch in focused browser, unfocused open watch sent once via Bot API OK')
-    return alert
+    return alert,row

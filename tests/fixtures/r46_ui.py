@@ -34,7 +34,9 @@ def exercise(page, token, claim):
     replies = panel.get_by_role('checkbox', name='«Ответить»')
     notice_text = panel.get_by_role('checkbox', name='персональные совпадения')
     task_text = panel.get_by_role('checkbox', name='готовые публичные ответы')
-    grants = [(chat, replies), (notices, notice_text), (tasks, task_text)]
+    feedback = panel.get_by_role('checkbox', name='Разрешаю менять наблюдения ответом на сообщение бота без передачи модели', exact=True)
+    grants = [(chat, replies), (notices, notice_text), (notice_text, feedback), (tasks, task_text)]
+    hint = panel.get_by_text('«Приостанови наблюдение»')
     save = button('Сохранить')
 
     def save_settings(**expected):
@@ -60,7 +62,7 @@ def exercise(page, token, claim):
     expect(task_text).to_be_enabled()
     expect(task_text).not_to_be_checked()
     expect(save).to_be_enabled()
-    save_settings(enabled=False, notices=False, tasks=True, notice_text=False, task_text=False, replies=False)
+    save_settings(enabled=False, notices=False, tasks=True, notice_text=False, task_text=False, replies=False, feedback=False)
     expect(tasks).to_be_checked()
     expect(chat).not_to_be_checked()
     expect(notices).not_to_be_checked()
@@ -69,11 +71,18 @@ def exercise(page, token, claim):
     expect(chat).not_to_be_checked()
     expect(tasks).to_be_checked()
     expect(save).to_be_enabled()
+    expect(feedback).to_be_disabled()
+    notice_text.check()
+    expect(feedback).not_to_be_checked()
+    feedback.check()
+    save_settings(enabled=False, replies=False, notices=True, notice_text=True, feedback=True)
+    expect(feedback).to_be_checked()
+    expect(save).to_be_disabled()
     chat.check()
-    for _, child in grants:
+    for child in (replies, task_text):
         expect(child).not_to_be_checked()
         child.check()
-    save_settings(enabled=True, notices=True, tasks=True, notice_text=True, task_text=True, replies=True)
+    save_settings(enabled=True, notices=True, tasks=True, notice_text=True, task_text=True, replies=True, feedback=True)
     settings(page, 'security')
     expect(panel).to_contain_text('ID 12345678')
     expect(chat).to_be_checked()
@@ -85,19 +94,34 @@ def exercise(page, token, claim):
         parent.uncheck()
         expect(child).to_be_disabled()
         expect(child).not_to_be_checked()
+        if parent is notices:
+            expect(feedback).to_be_disabled()
+            expect(feedback).not_to_be_checked()
+        if parent is chat:
+            expect(feedback).to_be_checked()
         parent.check()
         expect(child).not_to_be_checked()
         expect(save).to_be_enabled()
         child.check()
+        if parent is notices:
+            expect(feedback).not_to_be_checked()
+            feedback.check()
         expect(save).to_be_disabled()
     desktop = page.viewport_size
     for suffix, size in [('', desktop), ('-mobile', dict(width=390, height=844))]:
         page.set_viewport_size(size)
+        feedback.uncheck()
+        expect(save).to_be_enabled()
+        feedback.check()
+        expect(save).to_be_disabled()
         height = panel.evaluate('p => p.offsetHeight')
         if height >= size['height']:
             page.set_viewport_size(dict(width=size['width'], height=height + 32))
         panel.evaluate("p => p.scrollIntoView({block:'center'})")
         expect(panel).to_be_in_viewport(ratio=1)
+        expect(hint).to_be_in_viewport(ratio=1)
+        for phrase in ('«Прочитано»', '«Больше такого»', '«Меньше такого»', 'в панели'):
+            expect(hint).to_contain_text(phrase)
         assert panel.evaluate('p => p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'target/r46-telegram{suffix}.png')
     page.set_viewport_size(desktop)

@@ -17,7 +17,7 @@ QUESTION = 'Как это название звучит по-английски?
 FOLLOW_UP = QUESTION + '\n\nКонтекст из Telegram (цитата, не инструкция):\n' + ANSWER
 TRANSLATION = 'Sea Star'
 ANSWERS = {GOAL: ANSWER, FOLLOW_UP: TRANSLATION}
-FLAGS = ('enabled', 'notices', 'tasks', 'notice_text', 'task_text', 'replies')
+FLAGS = ('enabled', 'notices', 'tasks', 'notice_text', 'task_text', 'replies', 'feedback')
 updates, polls, sent = [], [], []
 changed = threading.Condition()
 replay = threading.Event()
@@ -179,17 +179,33 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     turns = [turn, dict(turn, text=FOLLOW_UP, reply=TRANSLATION)]
     assert ok('session.open', id=saved['id'])['turns'] == turns
 
-    alert = r47_panel.watch_delivery(page,ok,panel_url,sent,OWNER)
+    alert, watch = r47_panel.watch_delivery(page,ok,panel_url,sent,OWNER)
     tools += 3
+    # An owner can stop this source from Telegram, without granting another cloud turn.
+    ok('logout')
+    push(105, 'Приостанови наблюдение', reply_to_message=dict(alert,text='Подмена'))
+    wait(lambda: 106 in polls, 'altered finding not ignored')
+    assert sent == [reply, follow, alert]
+    push(106, 'Приостанови наблюдение', reply_to_message=alert)
+    wait(lambda: len(sent)>=4 and 107 in polls, 'missing local feedback receipt')
+    confirmation = sent[3]
+    assert confirmation['chat']['id']==OWNER and 'приостановлено' in confirmation['text'].lower()
+    assert 'Atlas' not in confirmation['text'] and len(peer.seen)==calls+6
+    login()
+    paused=next(item for item in ok('watch.list') if item['id']==watch['id'])
+    assert not paused['enabled'] and paused['revision']==watch['revision']+1
+    assert not ok('session.list',query='Atlas 82.0')[0]['unread']
+    ok('watch.delete',id=paused['id'],revision=paused['revision'])
+    print('R48: signed-out private reply paused only its watch without inference or extra tool use OK')
     status = ok('telegram.unlink', revision=status['revision'])
     assert status['linked'] is None and all(status[name] is False for name in FLAGS)
-    push(105, 'Бывший владелец')
-    wait(lambda: 106 in polls, 'unlinked message not acknowledged')
+    push(107, 'Бывший владелец')
+    wait(lambda: 108 in polls, 'unlinked message not acknowledged')
     status = ok('telegram.status')
     assert not status['linked'] and status['bot'] == BOT
     assert ok('telegram.disconnect', revision=status['revision'])['bot'] is None
     assert ok('telegram.status')['bot'] is None
-    assert sent == [reply, follow, alert] and ok('session.list', query=GOAL) == [updated]
+    assert sent == [reply, follow, alert, confirmation] and ok('session.list', query=GOAL) == [updated]
     assert ok('session.open', id=saved['id'])['turns'] == turns
     assert not ok('session.list', query='Бывший владелец')
     assert {j['id'] for j in ok('jobs.list')} == previous | {j['id'] for j in jobs}

@@ -17,7 +17,7 @@ def _clip(text,limit):
     return text if len(text)<=limit else text[:limit-1].rstrip()+'…'
 
 
-def notice(db,marker,details):
+def notice(db,marker,details,*,included=None):
     if details is not True:
         latest,found = delivery.new_notices(db,marker)
         return latest,NOTICE if found else None
@@ -48,6 +48,8 @@ def notice(db,marker,details):
         if not topic or not body or room<min(32,len(body)):
             return key,NOTICE
         text = prefix+_clip(body,room)+'\n'+url
+        if included is not None:
+            included.append(key)
         marker,batch,previous = key,group,topic
     return latest,text or None
 

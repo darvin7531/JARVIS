@@ -32,7 +32,7 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
   const check=(box,label)=>el('label',{className:'check'},box,label);
   const checkbox=(id,checked=false)=>el('input',{id,type:'checkbox',autocomplete:'off',checked});
   function render({bot,candidate,linked,enabled,notices,tasks=false,current,ready,link,revision:next,
-                   notice_text=false,task_text=false,replies=false}){
+                   notice_text=false,task_text=false,replies=false,feedback=false}){
     if(next===revision&&!link)link=body.querySelector('a')?.href;
     body.replaceChildren();
     if(!bot){
@@ -74,19 +74,21 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
     const completed=checkbox('telegram-tasks',tasks);
     const reply=checkbox('telegram-replies',replies);
     const noticeText=checkbox('telegram-notice-text',notice_text);
+    const watchFeedback=checkbox('telegram-feedback',feedback);
     const taskText=checkbox('telegram-task-text',task_text);
     const save=button('Сохранить',()=>run('save',{
       enabled:chat.checked,notices:notify.checked,tasks:completed.checked,current,
-      replies:reply.checked,notice_text:noticeText.checked,task_text:taskText.checked
+      replies:reply.checked,notice_text:noticeText.checked,task_text:taskText.checked,feedback:watchFeedback.checked
     }),'primary');
-    const grants=[[chat,reply],[notify,noticeText],[completed,taskText]];
+    const grants=[[chat,reply],[notify,noticeText],[noticeText,watchFeedback],[completed,taskText]];
     const update=()=>{
       for(const [parent,child] of grants){
         child.disabled=!parent.checked;
         if(child.disabled)child.checked=false;
       }
       save.disabled=chat.checked===enabled&&notify.checked===notices&&completed.checked===tasks&&
-        reply.checked===replies&&noticeText.checked===notice_text&&taskText.checked===task_text;
+        reply.checked===replies&&noticeText.checked===notice_text&&taskText.checked===task_text&&
+        watchFeedback.checked===feedback;
     };
     for(const [parent,child] of grants)parent.onchange=child.onchange=update;
     update();
@@ -102,6 +104,10 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
       muted('Прямые ответы остаются в Telegram. Уведомления приходят в активную панель, а если она неактивна — в личный чат Telegram, даже при выключенном чате с моделью.'),
       check(notify,'Получать уведомления о наблюдениях. По умолчанию — без содержимого.'),
       check(noticeText,'Разрешаю включать в уведомления Telegram тему, анализ, ссылки и персональные совпадения.'),
+      check(watchFeedback,'Разрешаю менять наблюдения ответом на сообщение бота без передачи модели'),
+      muted('Ответьте на уведомление точной фразой: «Прочитано». Для целей — «Больше такого» или «Меньше такого». '+
+        'Для обычных наблюдений и целей — «Приостанови наблюдение». '+
+        'Если в очереди отложены новости или в сводке разные темы, измените настройки в панели.'),
       muted('Время сводки можно изменить в «Наблюдении».'),
       check(completed,'Получать уведомления о завершении задач. По умолчанию — без текста и результатов.'),
       check(taskText,'Разрешаю присылать в Telegram готовые публичные ответы из фоновых задач без сырых результатов инструментов.'),
