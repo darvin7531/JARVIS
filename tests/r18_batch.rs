@@ -246,6 +246,34 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
 }
 
 #[test]
+fn gentle_accounts_only_its_failed_call_and_allows_the_next_wave() {
+    let mut lab = Lab::new("gentle", 100000);
+    lab.config["gentle"] = true.into();
+    let saved = lab.call("save_provider", &lab.config);
+    assert_eq!(saved["ok"]["gentle"], true);
+    let call = lab.turn("t2", "first", 24);
+    let wave = json!({"calls":[call]});
+    let mut child = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut child);
+    let pending = lab.pending();
+    let reserve = pending[0]["tokens"].as_u64().unwrap();
+    assert_eq!(lab.call("panel.batch", &wave)["error"], "budget_exhausted");
+    assert_eq!(lab.pending(), pending);
+    drop(peer);
+    assert_eq!(finish(child)["ok"][0]["error"], "usage_estimated");
+    assert!(lab.pending().is_empty());
+    assert_eq!(lab.used(), reserve);
+    assert!(lab.peer.accept().is_err());
+    let mut next = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut next);
+    reply(peer, json!({"content":"ok"}), "stop", Some((8, 2)));
+    assert_eq!(finish(next)["ok"][0]["tokens"], 10);
+    assert_eq!(lab.used(), reserve + 10);
+    let system = lab.call("ctl.system", &json!({}));
+    assert_eq!(system["ok"]["estimated"], json!({"calls":1,"tokens":reserve}));
+}
+
+#[test]
 fn rejected_and_over_limit_results_settle_but_unknown_usage_blocks_replay() {
     let lab = Lab::new("partial", 100000);
     let calls = ["ok", "excess", "cut", "lost"].map(|text| lab.turn("t1", text, 2));

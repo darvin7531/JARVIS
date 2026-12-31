@@ -70,6 +70,9 @@ impl Drop for Workspace {
 #[test]
 fn new_workspace_summary_and_offline_maintenance() {
     let ws = Workspace::new("summary");
+    let report = ws.ok("ctl.context", json!({}));
+    assert_eq!(report["samples"], json!([]));
+    assert!(!ws.root().join("model.sqlite3").exists());
     let summary = || ws.ok("ctl.summary", json!({}));
     let expected = json!({"tasks":[],"queue":[],"usage":{
         "tool":{"used":0,"limit":0},"inference":{"used":0,"limit":null}
