@@ -9,13 +9,16 @@ export function notice({el,div,row,muted},turn){
 }
 
 export function observe(view,saved,ui,display,busy){
+  // The watch chat can stay visible behind another window long after the owner left.
+  const present=()=>ui.sidebar.present?.()??(!document.hidden&&document.hasFocus());
   async function seen(){
+    if(!present()||!view.isConnected)return;
     await ui.api('session.seen',saved.key());
     ui.sidebar.load();
   }
   if(saved.watch)view.watchKey=saved.key;
   view.watchUpdate=async(unread)=>{
-    if(busy()||document.hidden||!view.isConnected)return;
+    if(busy()||document.hidden||!view.isConnected||(unread&&!present()))return;
     const {id,revision}=saved.key();
     const next=await ui.api('session.open',{id});
     if(!view.isConnected||busy()||saved.key().revision!==revision)return;
@@ -59,6 +62,8 @@ function preview(text){
   const modal=document.querySelector('dialog:modal');
   (modal||document.body).append(card);
   modal?.addEventListener('close',()=>card.remove(),{once:true});
+  message.style.whiteSpace='pre-wrap';
+  message.style.overflowWrap='anywhere';
   message.textContent=text;
   return card;
 }
@@ -100,7 +105,8 @@ function presence(api,aside){
     until=Date.now()+90000;
     resume();
   }
-  for(const type of ['pointerdown','keydown','scroll','touchstart','touchmove','wheel'])
+  // Programmatic scrolling also produces trusted scroll events. Only count direct input.
+  for(const type of ['pointerdown','keydown','touchstart','touchmove','wheel'])
     window.addEventListener(type,activity,{capture:true,passive:true});
   window.addEventListener('blur',leave);
   window.addEventListener('pagehide',leave);
@@ -108,10 +114,11 @@ function presence(api,aside){
   window.addEventListener('pageshow',resume);
   document.addEventListener('visibilitychange',()=>document.hidden?leave():resume());
   resume();
+  return ()=>!!timer&&focused()&&Date.now()<until;
 }
 
 export function alerts({api,toast},sidebar){
-  presence(api,sidebar.aside);
+  sidebar.present=presence(api,sidebar.aside);
   let previous='';
   async function update(){
     if(!sidebar.aside.isConnected)return;
@@ -127,7 +134,7 @@ export function alerts({api,toast},sidebar){
         if(unread||(key&&badge.revision>key.revision))await view?.watchUpdate?.(unread);
         else if(pending.length&&token!==previous){
           await sidebar.load();
-          toast('JARVIS нашёл обновления. Откройте чат «Наблюдение».');
+          if(sidebar.present())toast('JARVIS нашёл обновления. Откройте чат «Наблюдение».');
         }
         previous=token;
       }
