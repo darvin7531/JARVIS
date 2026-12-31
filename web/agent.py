@@ -149,7 +149,7 @@ class Agent:
             state['notice'] = 'uncertain_result'
             raise
         except Exception as error:
-            if isinstance(error, ValueError) and str(error) in ('tool_budget','local_only','stale_review','disabled'):
+            if isinstance(error, ValueError) and str(error) in ('tool_budget','usage_pending','local_only','stale_review','disabled'):
                 raise
             raise ValueError('uncertain_result') from None
         finally:

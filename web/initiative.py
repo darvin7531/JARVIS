@@ -80,13 +80,38 @@ def feedback(db,row,value,now):
             stop(db,key)
 
 
-def next_hour(plan,now,urgent):
+def next_hour(plan,now,urgent,last=0):
+    if urgent and last:
+        now=max(now,last+3600)
     local=now+plan['offset']*60
     hour=local%DAY//3600
     if urgent and 7<=hour<22:
         return now
     target=(7 if urgent else plan['digest'])*3600
     return now+(target-local%DAY)%DAY
+
+
+def pending(row):
+    items=json.loads(row['pending'])
+    for item in items:
+        # Older queues stored only the text, URL and a shared digest deadline.
+        item.setdefault('urgent',False)
+        item.setdefault('due',row['deliver_at'])
+    return items
+
+
+def save_queue(db,key,items,last):
+    due=min((item['due'] for item in items),default=None)
+    db.execute('UPDATE initiatives SET pending=?,deliver_at=?,last_alert=? WHERE id=?',
+               (json.dumps(items),due,last,key))
+
+
+def reschedule(db,key,plan,now):
+    row=db.execute('SELECT * FROM initiatives WHERE id=?',(key,)).fetchone()
+    items=pending(row)
+    for item in items:
+        item['due']=next_hour(plan,now,item['urgent'],row['last_alert'])
+    save_queue(db,key,items,row['last_alert'])
 
 
 def relevant(db,updates):
@@ -114,21 +139,14 @@ def record(db,key,rule,result,now):
         if ignored>=2:
             level='note'
     notes=json.loads(row['notes'])
-    pending=json.loads(row['pending'])
-    due,last=row['deliver_at'],row['last_alert']
     notes=list(dict.fromkeys([*(u['text'] for u in updates),*notes]))[:12]
+    db.execute('UPDATE initiatives SET investigation=NULL,claimed=0,notes=? WHERE id=?',(json.dumps(notes),key))
     if level!='note':
-        # Keep source URLs in the delivery queue; chat history is never model input.
-        urgent=level=='urgent' and now-last>=3600
-        when=next_hour(plan,now,urgent)
-        if urgent and when==now:
-            notice(db,rule['topic'],updates,now)
-            last=now
-        else:
-            pending=(pending+updates)[-20:]
-            due=when if due is None else min(due,when)
-    db.execute("""UPDATE initiatives SET investigation=NULL,claimed=0,notes=?,pending=?,deliver_at=?,last_alert=? WHERE id=?""",
-               (json.dumps(notes),json.dumps(pending),due,last,key))
+        urgent=level=='urgent'
+        due=next_hour(plan,now,urgent,row['last_alert'])
+        items=pending(row)
+        items.extend(dict(u,urgent=urgent,due=due) for u in updates)
+        save_queue(db,key,items,row['last_alert'])
 
 
 def deliver(db,now):
@@ -136,10 +154,28 @@ def deliver(db,now):
                        WHERE i.deliver_at<=? AND i.until>? AND w.due IS NOT NULL ORDER BY i.deliver_at""",(now,now)).fetchall()
     for row in rows:
         rule=json.loads(row['rule'])
-        items=json.loads(row['pending'])
-        # Group excerpts from the same page, retaining individual search-result links.
-        pages={}
+        plan,last=rule['initiative'],row['last_alert']
+        items=pending(row)
+        # deliver_at controls the first batch, not later digests in the same queue.
+        first=min((item['due'] for item in items),default=None)
+        alerts,digest,remaining={},{},[]
+        allowed=next_hour(plan,now,True,last)
         for item in items:
-            pages.setdefault(item['url'],[]).append(item['text'])
-        notice(db,'Сводка · '+rule['topic'],[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()],now)
-        db.execute("UPDATE initiatives SET pending='[]',deliver_at=NULL,last_alert=? WHERE id=?",(now,row['id']))
+            url=item['url']
+            if item['urgent']:
+                if allowed>now or (url not in alerts and len(alerts)>=5):
+                    item['due']=allowed if allowed>now else next_hour(plan,now,True,now)
+                    remaining.append(item)
+                    continue
+                pages=alerts
+            elif item['due']<=now or item['due']==first:
+                pages=digest
+            else:
+                remaining.append(item)
+                continue
+            pages.setdefault(url,[]).append(item['text'])
+        for prefix,pages in (('',alerts),('Сводка · ',digest)):
+            updates=[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()]
+            for i in range(0,len(updates),5):
+                notice(db,prefix+rule['topic'],updates[i:i+5],now)
+        save_queue(db,row['id'],remaining,now if alerts else last)

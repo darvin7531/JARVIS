@@ -8,9 +8,10 @@ from urllib.parse import urlsplit
 
 import focus
 import initiative
+import initiative_context
 import interests
 import research
-from watch_research import investigate
+from watch_research import cloud_sample, investigate
 from extensions import require
 from mcp_remote import document
 from sessions import notice
@@ -70,7 +71,11 @@ def changes(rule, old, items):
             offset = min((folded.index(t) for t in terms if t in folded),default=0)
             start = max(0,offset-100)
             sample = ('…' if start else '')+title[start:start+360]+('…' if len(title)>start+360 else '')
-            fresh.append(dict(text=sample,url=url))
+            item = dict(text=sample,url=url)
+            plan = rule.get('initiative')
+            if plan and (plan['analysis'] or plan['verify']):
+                item['public_text'] = cloud_sample(title,start,start+360)
+            fresh.append(item)
     require(len(current)<=4096,'too_large')
     if rule['query']:
         # A result temporarily leaving the top ten is not a new publication.
@@ -83,7 +88,7 @@ def changes(rule, old, items):
 class Watches:
     def __init__(self,db,wake,core,autonomy):
         self.autonomy = autonomy
-        self.retry_at = 0
+        self.retry_at = self.paused_until = 0
         self.db,self.wake,self.core = db,wake,core
         self.worker = None
         db.executescript("""
@@ -95,6 +100,7 @@ class Watches:
         """)
         initiative.setup(db)
         focus.setup(db)
+        initiative_context.setup(db)
 
     def describe(self,row):
         result = dict(json.loads(row['rule']),id=row['id'],revision=row['revision'],checked=row['checked'],
@@ -109,18 +115,75 @@ class Watches:
         initiative.stop(self.db)
         self.db.execute('UPDATE watches SET revision=revision+1,due=NULL,running=0 WHERE due IS NOT NULL')
 
+    def relate(self,turn,chat):
+        # Compute locally at display time: no copy in transcripts, plans or provider payloads.
+        if 'jobs' in turn or 'source' in turn or not focus.get(self.db)['history']:
+            return
+        notes = [item for item in initiative_context.context(self.db,turn['text']) if item['chat']!=chat]
+        if notes:
+            turn['related'] = notes
+
+    def decline(self,data):
+        require(set(data) in ({'text'},{'text','id','revision'}) and type(data['text']) is str
+                and len(data['text'].encode())<=32768,'invalid_request')
+        text = data['text']
+        topic = interests.refusal(text)
+        if not topic:
+            return dict(status='ignored',topic='',pending=0)
+        rows = [r for r in self.handle('watch.list',{}) if r['enabled']
+                and interests.identity(r['topic'])==interests.identity(topic)]
+        if len(rows)>1:
+            return dict(status='ambiguous',topic=topic,pending=0)
+        item = rows[0] if rows else None
+        if 'id' in data:
+            require(item and data['id']==item['id'] and type(data['revision']) is int
+                    and data['revision']==item['revision'],'stale_review')
+        elif item and item.get('pending'):
+            return dict(status='confirm',topic=item['topic'],id=item['id'],revision=item['revision'],pending=item['pending'])
+        with self.db:
+            enabled = self.db.execute('SELECT enabled FROM interest_profile').fetchone()[0]
+            if enabled:
+                require(interests.decline(self.db,text),'invalid_request')
+            if item:
+                key = item['id']
+                if item.get('automatic'):
+                    self.db.execute('DELETE FROM watches WHERE id=?',(key,))
+                else:
+                    initiative.stop(self.db,key)
+                    self.db.execute('UPDATE watches SET revision=revision+1,running=0,due=NULL,error=NULL WHERE id=?',(key,))
+        self.wake.set()
+        return dict(status='stopped' if enabled or item else 'ambiguous',topic=topic,pending=0)
+
+    def resume_checks(self):
+        self.retry_at = self.paused_until = 0
+        self.wake.set()
+
     def handle(self,op,data):
+        if op=='watch.decline':
+            return self.decline(data)
+        if op=='watch.context':
+            require(set(data)=={'text'} and type(data['text']) is str and len(data['text'].encode())<=32768,
+                    'invalid_request')
+            if not focus.get(self.db)['history']:
+                return []
+            return initiative_context.context(self.db,data['text'])
         if op=='watch.focus':
             require(not data,'invalid_request')
             return focus.get(self.db)
         if op=='watch.focus.save':
             result = focus.save(self.db,data,self.autonomy.saved)
+            if not result['history']:
+                with self.db:
+                    initiative_context.clear(self.db)
             self.wake.set()
             return result
         if op in ('watch.interests','watch.learn','watch.rename','watch.forget'):
             with self.db:
                 if op=='watch.learn' and data.get('enabled') is False:
                     focus.revoke(self.db,forget=True)
+                    initiative_context.clear(self.db)
+                if op=='watch.forget' and type(data.get('id')) is str:
+                    focus.forget(self.db,data['id'])
                 result = interests.handle(self.db,op,data)
             if op!='watch.interests':
                 self.wake.set()
@@ -153,7 +216,10 @@ class Watches:
                 key = data['id']
                 row = self.db.execute('SELECT * FROM watches WHERE id=?',(key,)).fetchone()
                 require(row and row['revision']==data['revision'],'stale_review')
-                plan = json.loads(row['rule']).get('initiative')
+                rule = json.loads(row['rule'])
+                plan = rule.get('initiative')
+                if rule.get('automatic') and (op=='watch.delete' or (op=='watch.feedback' and data['value']=='done')):
+                    focus.suppress(self.db,key)
                 if plan and op not in ('watch.pause','watch.delete'):
                     require(policy['mode']=='independent','watch_paused')
                     require(initiative.describe(self.db,key)['until']>now,'stale_review')
@@ -193,7 +259,7 @@ class Watches:
                 return 1
             if prefs['history']:
                 # Yield to owner requests between batches; no partial ranking can start a search.
-                if interests.advance(db):
+                if interests.advance(db) or initiative_context.refresh(db,now):
                     return .1
                 if prefs['endpoint']:
                     focus.reconcile(db,prefs,now)
@@ -206,7 +272,7 @@ class Watches:
             due = db.execute('SELECT min(deliver_at) FROM initiatives').fetchone()[0]
             if due is not None and due>now:
                 delay = min(delay,due-now)
-            if due is not None and due<=now:
+            if (due is not None and due<=now) or (prefs['history'] and initiative_context.due(db,now,prefs)):
                 if not idle:
                     return 1
                 return self.start(self.deliver())
@@ -214,6 +280,8 @@ class Watches:
                             WHERE due IS NOT NULL ORDER BY i.investigation IS NULL,due,w.rowid LIMIT 1""").fetchone()
         if not row:
             return delay
+        if row['investigation'] and self.paused_until>now:
+            return min(delay,self.paused_until-now)
         if not row['investigation'] and row['due'] > now:
             return min(delay,row['due']-now)
         if not idle:
@@ -223,8 +291,6 @@ class Watches:
         with db:
             due = row['due'] if row['investigation'] else now+rule['minutes']*60
             db.execute('UPDATE watches SET due=?,running=1,revision=revision+1 WHERE id=?',(due,row['id']))
-            if row['investigation']:
-                db.execute('UPDATE initiatives SET claimed=1 WHERE id=?',(row['id'],))
         return self.start(self.check(row,rule))
 
     def start(self,work):
@@ -242,8 +308,14 @@ class Watches:
                     if prefs['endpoint']:
                         focus.reconcile(self.db,prefs,now)
                     initiative.deliver(self.db,now)
-        except (ValueError,OSError):
+                    if prefs['history'] and initiative_context.due(self.db,now,prefs):
+                        initiative_context.tick(self.db,now,prefs)
+        except (ValueError,OSError) as exc:
             self.retry_at = int(time.time())+60
+            if str(exc)=='sessions_full':
+                with self.db:
+                    self.db.execute("""UPDATE watches SET error='sessions_full' WHERE id IN
+                                     (SELECT id FROM initiatives WHERE deliver_at<=?)""",(now,))
 
     async def close(self):
         if self.worker:
@@ -261,10 +333,17 @@ class Watches:
             if plan and now>=row['until']:
                 return False
             return self.db.execute('SELECT 1 FROM watches WHERE id=? AND revision=? AND running=1',key).fetchone()
+        admitted = False
         async def guarded(op,data):
+            nonlocal admitted
             require(current(),'stale_review')
             if plan and op in ('panel.charge','panel.batch'):
                 require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
+                if row['investigation'] and not admitted:
+                    # No external effect is possible before this durable intent.
+                    with self.db:
+                        self.db.execute('UPDATE initiatives SET claimed=1 WHERE id=?',(row['id'],))
+                    admitted = True
             value = await self.core(op,data)
             require(current(),'stale_review')
             return value
@@ -284,8 +363,12 @@ class Watches:
                     result = dict(level=None,updates=updates,error='analysis_limit')
                 if automatic:
                     result = focus.decide(self.db,row['id'],rule['topic'],result)
-                require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
+                # Outbox delivery checks the global pause separately. A concurrent edit can
+                # move the digest hour without revoking an otherwise valid assessment.
+                require(current(),'stale_review')
                 with self.db:
+                    if automatic:
+                        rule = json.loads(self.db.execute('SELECT rule FROM watches WHERE id=?',(row['id'],)).fetchone()[0])
                     initiative.record(self.db,row['id'],rule,result,int(time.time()))
                     self.db.execute('UPDATE watches SET running=0,error=? WHERE id=? AND revision=?',
                                     (result.get('error'),*key))
@@ -318,9 +401,18 @@ class Watches:
                 self.db.execute('UPDATE watches SET snapshot=?,checked=?,running=0,error=NULL WHERE id=? AND revision=?',
                                 (json.dumps(snapshot,ensure_ascii=False),now,*key))
         except (ValueError,OSError,AssertionError,RecursionError,KeyError) as exc:
-            error = str(exc) if str(exc) in ('watch_paused','tool_budget','local_only','sessions_full','too_large','provider_changed','analysis_limit','verify_failed','analysis_failed') else 'remote_failed'
+            error = str(exc) if str(exc) in ('watch_paused','tool_budget','usage_pending','local_only','sessions_full','too_large','provider_changed','analysis_limit','verify_failed','analysis_failed') else 'remote_failed'
             with self.db:
                 if row['investigation'] and current():
-                    self.db.execute('UPDATE initiatives SET claimed=0,investigation=NULL WHERE id=?',(row['id'],))
+                    if error=='watch_paused' and not admitted:
+                        self.paused_until = int(time.time())+60
+                    elif error=='watch_paused':
+                        # A read may already have run. Keep its original evidence, never repeat the call.
+                        result = dict(level=None,updates=updates)
+                        if automatic:
+                            result = focus.decide(self.db,row['id'],rule['topic'],result)
+                        initiative.record(self.db,row['id'],rule,result,int(time.time()))
+                    else:
+                        self.db.execute('UPDATE initiatives SET claimed=0,investigation=NULL WHERE id=?',(row['id'],))
                 self.db.execute('UPDATE watches SET running=0,error=?,checked=? WHERE id=? AND revision=?',
                                 (error,int(time.time()),*key))

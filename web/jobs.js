@@ -89,12 +89,23 @@ export async function renderJobs(view,ui,id){
   const activeStates=['queued','running',...waiting];
   const status=select('jobs-status',{'':'Все статусы',...Object.fromEntries(
     [...activeStates,'done','failed','blocked','cancelled'].map(key=>[key,labels[key]]))});
-  const sidebar=el('fieldset',{className:'agent stack',ariaLabel:'Очередь'},create,
+  let archive=null;
+  const toggle=button('Архив',()=>page(archive===null?0:null));
+  const paging=row();
+  paging.hidden=true;
+  const sidebar=el('fieldset',{className:'agent stack',ariaLabel:'Очередь'},row(create,toggle),paging,
     div('jobs-filters',field('Исполнитель',profile),field('Статус',status)),list);
   view.append(error,div('jobs',sidebar,detail));
   profile.onchange=status.onchange=()=>selectJob(id);
   let timer,generation=0,previous,shown,ack;
 
+  function page(number,next){
+    archive=number;
+    profile.value=status.value='';
+    toggle.textContent=archive===null?'Архив':'К очереди';
+    paging.hidden=archive===null;
+    return selectJob(next);
+  }
   async function selectJob(next){
     clearTimeout(timer);id=next;previous=undefined;
     sidebar.disabled=detail.disabled=true;
@@ -194,6 +205,7 @@ export async function renderJobs(view,ui,id){
     if(!plan)for(const dependency of job.after){
       const parent=items.find(item=>item.id===dependency);
       if(parent)settings.append(muted(`После: ${assigned(parent)} · ${parent.goal} · ${jobTime(parent.at)}`));
+      else settings.append(button(`Открыть зависимость ${job.after.indexOf(dependency)+1}`,()=>go('jobs',dependency)));
     }
     if(job.selected.length)settings.append(el('details',{},el('summary',{},'Инструменты и разрешения'),...jobPermissions(ui,job)));
     header.append(settings);
@@ -212,8 +224,24 @@ export async function renderJobs(view,ui,id){
     if(!view.isConnected)return;
     const current=++generation;
     try{
-      const items=await api('jobs.list');
+      const result=archive===null?null:await api('jobs.archive',{page:archive});
+      const items=result?result.items:await api('jobs.list');
       if(!view.isConnected||current!==generation)return;
+      if(result){
+        archive=result.page;
+        const newer=button('Новее',()=>page(result.newer));
+        const older=button('Старее',()=>page(result.older));
+        newer.disabled=!result.newer;older.disabled=!result.older;
+        paging.replaceChildren(newer,muted('Архив · '+result.page),older);
+        paging.hidden=!result.page;
+      }else if(id&&!items.some(job=>job.id===id)){
+        try{
+          const job=await api('jobs.open',{id});
+          if(!view.isConnected||current!==generation)return;
+          if(job.archive)return page(job.archive,id);
+        }catch(e){if(e.message!=='stale_review')throw e}
+        if(!view.isConnected||current!==generation)return;
+      }
       const snapshot=JSON.stringify(items);
       if(snapshot!==previous){
         const profiles=new Map([['','Все исполнители'],['agent','Агент']]);
@@ -227,7 +255,8 @@ export async function renderJobs(view,ui,id){
         const selected=visible.find(job=>job.id===id)||visible.find(job=>job.unread)||visible[0];
         id=selected?.id;
         if(!selected){
-          detail.replaceChildren(panel(muted(items.length?'Нет заданий с такими фильтрами.':'В очереди пока нет заданий. В разделе «Агент» выберите запуск в фоне.')));
+          const empty=result?'Здесь нет архивных заданий.':'В очереди пока нет заданий. В разделе «Агент» выберите запуск в фоне.';
+          detail.replaceChildren(panel(muted(items.length?'Нет заданий с такими фильтрами.':empty)));
           shown=null;
         }else if(shown?.id!==id||selected.revision!==shown.revision||selected.status==='running'){
           const job=await api('jobs.open',{id});
@@ -249,7 +278,7 @@ export async function renderJobs(view,ui,id){
       if(current!==generation)return;
       error.textContent=explain(e);error.hidden=false;
     }finally{
-      if(view.isConnected&&current===generation)timer=setTimeout(refresh,2000);
+      if(archive===null&&view.isConnected&&current===generation)timer=setTimeout(refresh,2000);
     }
   }
   await refresh();

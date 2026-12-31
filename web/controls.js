@@ -290,6 +290,7 @@ export async function renderControls(section, view, {api, el, toast, confirmActi
     const health = panel('Диагностика Core', row(doctor ? pill('Проверка пройдена') : pill('Проверка не пройдена'),
       doctor ? muted(`Версия ${doctor.version} · схема ${doctor.core_schema}`) : muted('Проверьте рабочую область командой jarvis doctor.'), button('Обновить', system)),
       muted(`Шлюз диагностики: ${local_only ? 'отправка заблокирована' : 'требуется отдельный допуск'} · Незакрытые резервы токенов: ${pending}`),
+      pending?div('warn','Если работа уже завершена, не повторяйте запрос. Сверьте расход с провайдером и закройте резерв по инструкции восстановления. Увеличение лимита его не снимет.'):null,
       row(button('Статистика контекста', async () => {
         const report = await get('context');
         context.replaceChildren(muted(`Замеров: ${report.samples.length} · Кэш: ${report.cache_tokens ?? 'нет данных'} · Рассуждение: ${report.reasoning_tokens ?? 'нет данных'}`), details('Замеры и оценки', report));

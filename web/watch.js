@@ -127,7 +127,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
       searchOption,network,warning,div('row spread watch-actions',note,save));
     let proposal;
     function updateFocus({target:control}={}){
-      if(control!==consent&&control!==grant)consent.checked=grant.checked=false;
+      if(control!==consent&&control!==grant&&control!==hour)consent.checked=grant.checked=false;
       if(!history.checked)search.checked=false;
       if(!search.checked)cloud.checked=false;
       searchOption.hidden=!history.checked||!independent&&!saved.endpoint;
@@ -137,15 +137,18 @@ export function renderWatch(view,{el,div,button,api,explain}){
       const digest=Number(hour.value);
       issue.textContent=invalidAddress(endpoint)?errors.invalid_source:address&&!address.endsWith('/search')?searchPathError:'';
       target.textContent=issue.textContent?'':address;
-      const changed=history.checked!==saved.history||search.checked!==!!saved.endpoint||address!==saved.endpoint||
-        !!address&&(digest!==saved.digest||!!analysis!==!!saved.analysis);
-      allowSearch.hidden=!changed&&!!saved.endpoint;
+      const sameGrant=address===saved.endpoint&&analysis?.revision===saved.analysis?.revision&&
+        analysis?.tier===saved.analysis?.tier;
+      const changed=history.checked!==saved.history||search.checked!==!!saved.endpoint||!sameGrant||
+        !!address&&digest!==saved.digest;
+      allowSearch.hidden=sameGrant&&!!saved.endpoint;
       allowCloud.hidden=allowSearch.hidden||!analysis;
       note.textContent=changed?'Изменения не сохранены':saved.analysis?recipient(saved.analysis):'';
-      consent.disabled=grant.disabled=!changed||!address||!!issue.textContent||!independent;
-      save.disabled=!changed||search.checked&&(consent.disabled||!consent.checked||!!analysis&&!grant.checked);
+      consent.disabled=grant.disabled=!address||!!issue.textContent||!independent;
+      const approved=sameGrant||consent.checked&&(!analysis||grant.checked);
+      save.disabled=!changed||search.checked&&(consent.disabled||!approved);
       proposal={revision:saved.revision,history:history.checked,endpoint:address,digest,offset:tz,
-        analysis,public:!!address&&consent.checked,policy:state.revision};
+        analysis:sameGrant?saved.analysis:analysis,public:!!address&&approved,policy:state.revision};
       warning.textContent=!history.checked&&saved.history?'Изучение новых сообщений останется включено в «Интересах из чатов». Автоматические наблюдения будут удалены.':
         saved.endpoint&&!search.checked?'Автоматические наблюдения будут удалены. Ручные останутся.':
         !independent&&history.checked?'Для поиска выберите «Самостоятельный» в разделе «Автономность» и сохраните настройки.':'';

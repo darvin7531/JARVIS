@@ -71,6 +71,7 @@ function orbit(){
 let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
 const messages={
+  usage_pending:'Расход по прошлому запросу ещё не подтверждён. Если работа уже завершена, откройте «Система» и сверьте незакрытые резервы. Не повторяйте запрос.',
   agent_exists:'Есть незавершённое задание. Откройте «Агент», чтобы продолжить или очистить его.',
   invalid_source:'Проверьте HTTPS-адреса. Для исследования нужны от 2 до 5 разных страниц без параметров и якорей.',
   search_failed:'Поиск не ответил в формате JSON. Проверьте адрес /search и разрешённые форматы SearXNG.',
@@ -265,25 +266,64 @@ function models(view){
 async function chat(view,requested){
   const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config,sidebar};
   const thread=div('thread');
-  function watch(text){
-    const stop=text.trim().match(/^(?:больше не следи за|не следи за|перестань следить за|не сообщай больше о|не сообщай мне больше о|больше не сообщай мне о|не отслеживай|останови наблюдение за)\s+(.+)$/i);
-    if(stop){
-      const topic=stop[1].replace(/[.!]$/,'').trim().toLowerCase();
-      api('watch.list').then(async rows=>{
-        const matches=rows.filter(r=>r.enabled&&r.topic.toLowerCase()===topic);
-        if(matches.length!==1){
-          toast('Выберите наблюдение, которое нужно остановить.');
-          sidebar.watch();return;
-        }
-        const {id,revision}=matches[0];
-        await api('watch.pause',{id,revision});
-        toast(`Наблюдение «${matches[0].topic}» приостановлено.`);
-      }).catch(e=>toast(explain(e)));
-      return true;
+  // Private recall is a local answer, never a provider turn or an implicit draft.
+  async function recall(input,send){
+    const text=input.value.trim();
+    if(!/^(?:что (?:ты )?помнишь|что (?:ты )?знаешь обо мне|на ч[её]м (?:мы )?остановились|какие у меня (?:цели|проекты|предпочтения)|напомни (?:мои|на ч[её]м)|what do you remember|where did we leave off|what are my goals)(?:\s|[?.!]|$)/i.test(text))return false;
+    pending=true;
+    if(send)send.disabled=true;
+    try{
+      const notes=await api('watch.context',{text});
+      if(!input.isConnected||input.value.trim()!==text)return true;
+      thread.querySelector('.empty')?.remove();
+      const answer=div('reply',muted('JARVIS · Память на сервере'));
+      if(notes.length)answer.append(recalled(notes));
+      else answer.append(div('bubble','В доступной памяти совпадений нет. Учитывать сохранённые чаты можно в настройках наблюдения.'));
+      input.value='';
+      thread.append(div('bubble mine',text),answer);
+      answer.scrollIntoView({block:'nearest'});
+    }catch(e){toast(explain(e))}
+    finally{pending=false;if(send)send.disabled=false}
+    return true;
+  }
+  function recalled(notes){
+    const box=div('stack recalled');
+    for(const note of notes){
+      const open=button(note.topic,()=>go('chat',{id:note.chat}),'ghost');
+      open.title='Открыть исходный чат';
+      box.append(div('memory-source',open,div('bubble',note.summary)));
     }
+    return box;
+  }
+  async function watch(input,send){
+    const text=input.value;
     const match=text.trim().match(/^(?:\/watch|\/наблюдение|следи за|отслеживай|наблюдай за|мониторь)(?:\s+|$)([\s\S]*)/i);
-    if(match)sidebar.watch(match[1]);
-    return !!match;
+    if(match){sidebar.watch(match[1]);return true}
+    // Only the local parser decides whether this is a refusal.
+    const ru=/(?:^|\s)(?:не\s*интерес|не\s+(?:следи|отслеживай|показывай|предлагай|хочу\s+видеть|сообщай)|перестань\s+(?:следить|показывать)|останови\s+наблюдение|забудь\s+)/i;
+    const en=/\b(?:(?:not|no\s+longer)\s+interest|(?:stop|quit)\s+(?:track|follow|show|watch)|(?:do\s+not|don['’]t)\s+(?:track|follow|show|want\s+to\s+(?:see|follow|hear))|forget\s+)/i;
+    if(!ru.test(text)&&!en.test(text))return false;
+    pending=true;
+    if(send)send.disabled=true;
+    try{
+      let result=await api('watch.decline',{text});
+      if(result.status==='ignored')return !input.isConnected||input.value!==text;
+      if(result.status==='confirm'){
+        const {id,revision,topic,pending:count}=result;
+        if(!input.isConnected||input.value!==text)return true;
+        if(!confirm(`Остановить наблюдение «${topic}» и удалить отложенные сообщения (${count})?`))return true;
+        result=await api('watch.decline',{text,id,revision});
+      }
+      if(result.status==='stopped'){
+        if(input.value===text)input.value='';
+        toast(`Больше не слежу за темой «${result.topic}».`);
+      }else{
+        toast('Выберите наблюдение, которое нужно остановить.');
+        sidebar.watch();
+      }
+    }catch(e){toast(explain(e))}
+    finally{pending=false;if(send)send.disabled=false}
+    return true;
   }
   if(!ready()){
     const saved=await sessions(ui,null,null,requested);
@@ -293,7 +333,7 @@ async function chat(view,requested){
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
     observe(view,saved,ui,display,()=>false);
-    const run=()=>{if(watch(command.value))return;const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
+    const run=async()=>{if(pending||await watch(command)||await recall(command))return;const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
     command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run()}};
     view.append(div('empty',orbit(),h('Настройте JARVIS'),muted(reason),muted('Откройте «Настройки» → «Модели».'),
       el('details',{},el('summary',{},'Подключить расширение без модели'),command,row(button('Открыть проверку',run)))));return;
@@ -309,7 +349,10 @@ async function chat(view,requested){
     if(turn.source){thread.append(notice(ui,turn));return}
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
     const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
-    thread.append(mine,div('reply',info,reply));
+    const answer=div('reply',info,reply);
+    thread.append(mine,answer);
+    if(turn.related?.length)answer.append(el('details',{className:'memory-links'},
+      el('summary',{},'Из прошлых обсуждений'),recalled(turn.related)));
     if(turn.jobs){
       reply.textContent='Работаю над поручением…';
       return;
@@ -359,7 +402,7 @@ async function chat(view,requested){
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
   async function submit(){
     if(pending||working||!draft.value.trim())return;
-    if(watch(draft.value))return;
+    if(await watch(draft,send)||(!temporary.checked&&await recall(draft,send)))return;
     const command=draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
     if(command){
       const page=/research|исследование/i.test(command[1])?'research':/agent|агент/i.test(command[1])?'agent':'team';
@@ -434,7 +477,7 @@ async function chat(view,requested){
       }
     }catch(e){
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
-      if((interactive||e.message==='session_stale'||e.message==='stale_review')&&!draft.value)draft.value=turn.text;
+      if((interactive||['busy','usage_pending','session_stale','stale_review'].includes(e.message))&&!draft.value)draft.value=turn.text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
   const composer=div('panel compose',draft,mic,send);

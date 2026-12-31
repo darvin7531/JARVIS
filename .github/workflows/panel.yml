@@ -30,10 +30,10 @@ jobs:
           /usr/bin/python3 -I tests/fixtures/r17_oauth.py
           /usr/bin/python3 -I tests/fixtures/r17_skills.py
           /usr/bin/python3 -I tests/fixtures/r17_extensions.py
-          /usr/bin/python3 -I tests/fixtures/r42_memory.py
           failed=0
-          /usr/bin/python3 -I tests/fixtures/r43_join.py || failed=1
-          /usr/bin/python3 -I tests/fixtures/r43_review.py || failed=1
+          for suite in tests/fixtures/r42_memory.py tests/fixtures/r43_{join,review,context,delivery,focus,queue,research}.py; do
+            /usr/bin/python3 -I "$suite" || failed=1
+          done
           bash tests/fixtures/r30_cloud.sh
           exit "$failed"
       - name: Saved conversations and agent lifecycle

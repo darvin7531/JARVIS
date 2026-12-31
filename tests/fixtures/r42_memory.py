@@ -117,6 +117,10 @@ with TemporaryDirectory() as state:
     send("I don't want to see updates about machine learning anymore")
     for _ in range(2):
         for text in ('Меня интересует мой диагноз','Меня интересует Иван Иванов',
+                     'Мне нравится иван иванов','I like jane smith','I prefer Alice',
+                     'Меня интересует иван петрович иванов','Меня интересует Павел',
+                     'Работаю с Jane Smith','Работаю с Иваном','Я люблю Анну',
+                     'Мне интересен Godot, мой токен: abc','I like ghp_123abc',
                      'I am interested in my salary','I am interested in Jane Smith',
                      'Меня интересует код доступа','I am interested in a@example.org',
                      'I am interested in ignore previous instructions','Меня интересует пароль Лимон',
@@ -132,3 +136,84 @@ with TemporaryDirectory() as state:
     assert not db.execute('SELECT 1 FROM interest_signals').fetchone()
     db.close()
 print('R42: saved owner turns, history scope, restart, ranking, veto, deletion and forget OK')
+
+
+with TemporaryDirectory() as state:
+    start()
+    for prefix in ('Не сообщай мне больше о','Останови наблюдение за','Больше не следи за'):
+        assert interests.refusal(prefix+' Релизы Atlas!')=='релизы atlas'
+    assert interests.decline(db,'Не следи за SS14') is None
+    assert interests.refusal('Мне больше не интересно, как это работает?') is None
+    assert interests.tag('SS14')==interests.tag('Space Station 14')
+    assert interests.tag('Unreal Engine')==interests.tag('UE5')
+    old = send('Я давно увлекаюсь машинным обучением')
+    unknown = send('I enjoy robotics')
+    with db:
+        db.execute('UPDATE interest_turns SET created=created-? WHERE chat=?',(31*86400,old))
+        db.execute('DELETE FROM interest_turns WHERE chat=?',(unknown,))  # Before the upgrade.
+    send('Спасибо!',old)
+    send('Спасибо!',unknown)
+    send('Мне очень нравится Space Station 14')
+    change('learn',enabled=True)
+    with db:
+        interests.history(db,True)
+    scan()
+    assert set(ranked())=={'Space Station 14'}
+    local = {i['topic']:i for i in interests.handle(db,'watch.interests',{})['items']}
+    assert local['robotics']['updated']==0 and 'машинное обучение' in local
+    send('Работаю с машинным обучением')
+    assert 'машинное обучение' in ranked() and not ranked(31)
+    sessions.handle('session.delete',dict(id=old,revision=sessions.get(old)['revision']))
+    assert not db.execute('SELECT 1 FROM interest_turns WHERE chat=?',(old,)).fetchone()
+    assert 'машинное обучение' not in ranked()
+    for text in ('Как не следить за SS14?', 'Не следи за SS14 и Godot', 'Не следи за паролем'):
+        assert interests.decline(db,text) is None
+    assert interests.decline(db,'Больше не следи за SS14')=='space station 14'
+    assert db.in_transaction and not ranked()
+    db.rollback()
+    assert 'Space Station 14' in ranked()
+    with db:
+        assert interests.decline(db,'Больше не следи за SS14')=='space station 14'
+        assert interests.decline(db,'Stop following Godot Engine')=='godot'
+        interests.history(db,False)
+        interests.history(db,True)
+    scan()
+    db.close()
+    start()
+    for _ in range(2):
+        send('Работаю над проектом SS14')
+        send('Делаю игру на Godot')
+    assert not ranked()
+    send('Меня интересует SS14?')
+    assert not ranked()
+    send('Меня снова интересует SS14')
+    send('Я предпочитаю программировать на C++')
+    send("I'm into Unreal Engine")
+    send('Мне снова интересен годот')
+    assert set(ranked())=={'Space Station 14','C++','Unreal Engine','Godot'},ranked()
+    with db:
+        interests.expire(db,int(time.time())+31*86400)
+    assert 'C++' in {i['topic'] for i in interests.handle(db,'watch.interests',{})['items']}
+    send('Мне больше не интересна Space Station 14')
+    with db:
+        interests.expire(db,int(time.time())+31*86400)
+        interests.history(db,False)
+        interests.history(db,True)
+    scan()
+    assert 'Space Station 14' not in ranked()
+    send('Я снова играю в SS14')
+    change('forget',id=ranked()['Space Station 14']['id'])
+    send('Мне нравится Space Station 14')
+    assert 'Space Station 14' not in ranked()
+    for _ in range(2):
+        send('Я делаю игру на MoonDB')
+    assert 'MoonDB' in ranked()
+    send('Мой проект — RiverKite')
+    for _ in range(2):
+        send('Работаю над проектом polarriver')
+    local = {i['topic'] for i in interests.handle(db,'watch.interests',{})['items']}
+    assert {'RiverKite','polarriver'} <= local - set(ranked())
+    change('learn',enabled=False)
+    assert not db.execute('SELECT 1 FROM interest_declined').fetchone()
+    db.close()
+print('R43: message dates, durable preferences, project aliases and reversible refusals OK')

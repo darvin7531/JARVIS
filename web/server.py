@@ -77,7 +77,7 @@ async def metrics(root):
 
 
 async def background_core(op, data):
-    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes','ctl.inbox'):
+    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes','ctl.tasks','ctl.inbox'):
         raise ValueError('invalid_background')
     response = await invoke(None, op, data)
     result = json.loads(response.body)
@@ -118,6 +118,12 @@ async def invoke(request, op, data, review=None, save=None):
                 status = await proc.wait()
                 if status != 0 and 'error' not in result:
                     raise ValueError()
+                # A failed reservation can mean unknown prior usage, not a depleted limit.
+                if (result.get('error')=='budget_exhausted' or
+                        (op=='panel.charge' and result.get('ok') is False)):
+                    health = json.loads((await invoke(request,'ctl.system',{})).body)
+                    if health.get('ok',{}).get('pending'):
+                        result = {'error':'usage_pending'}
                 if review and 'proposal' in result.get('ok', {}):
                     proposal = result['ok'].pop('proposal')
                     result['ok'].update(await review(proposal,result['ok']['tokens']))
@@ -194,9 +200,11 @@ async def api(request):
                 and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
-    if op in ('watch.pause','watch.delete'):
+    if op in ('watch.pause','watch.delete','watch.decline','watch.context'):
         try:
             return web.json_response({'ok':jobs.watches.handle(op,data)})
+        except sqlite3.Error:
+            return fail('session_storage',503)
         except ValueError:
             return fail('stale_review',409)
     if op in READ_ONLY:
@@ -207,11 +215,21 @@ async def api(request):
     # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.
     if op in ('session.list','session.open','session.seen'):
         try:
-            return web.json_response({'ok':conversations.handle(op,data)})
+            result = conversations.handle(op,data)
+            if op=='session.open' and result['turns']:
+                jobs.watches.relate(result['turns'][-1],data['id'])
+            return web.json_response({'ok':result})
         except sqlite3.Error:
             return fail('session_storage',503)
         except ValueError as exc:
             return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
+    # Admission is symmetric: a foreground request must not race a metered watch.
+    # Cloud jobs are queued, so those can still be submitted while a watch is active.
+    if jobs.watches.busy() and op in (
+            'chat','agent.start','agent.chat','agent.approve','agent.share','jobs.approve','jobs.share',
+            'jobs.plan','jobs.reflect','jobs.search','team.start','team.plan','team.send','team.join',
+            'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup'):
+        return fail('busy',429)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog',
@@ -312,7 +330,10 @@ async def api(request):
                     return dict(proposal=await extensions.propose(core,session_id,item,proposal['arguments']))
 
                 return await invoke(request,op,data,review,save)
-            return await invoke(request,op,data,save=save)
+            response = await invoke(request,op,data,save=save)
+            if op=='ctl.rules.resume' and response.status==200:
+                jobs.watches.resume_checks()
+            return response
         except sqlite3.Error:
             return fail('session_storage', 503)
         except Exception as error:
@@ -321,7 +342,7 @@ async def api(request):
                        'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
-                       'public_required','provider_changed','budget_exhausted','invalid_provider',
+                       'public_required','provider_changed','budget_exhausted','usage_pending','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
                        'offline_required','tool_budget','local_only','stale_review','invalid_extension',
                        'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',

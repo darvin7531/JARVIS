@@ -24,16 +24,45 @@ ASSESS = ('Judge the most consequential change for the goal. Compare with the ex
           'advice (compatibility, deadline, compare, verify for conflicting evidence, or wait).')
 
 
-# Drop whole tokens, including paths, when a link occurs in a title, goal or visible text.
-LINK = re.compile(r'//|@|\b(?:https?|mailto|tel|data):|\w\.[^\W\d_]{2,}\b|\d+\.\d+\.\d+\.\d+',re.I)
+# Keep only entire tokens: a slice can remove the scheme, path separator or credential label.
+LINK = re.compile(r'[/\\@=…]|[?#&]\S|^[?#&]$|%[0-9a-f]{2}|\.{3}|\b(?:https?|mailto|tel|data|file|ftp):|\bwww\.'
+                  r'|\w\.[^\W\d_]|\b\d+\.\d+\.\d+\.\d+\b|\bsk-|\bhttps?$',re.I)
+MARKER = re.compile(r'\b(?:authorization|bearer|cookie|(?:access[_-]?)?token|api[_-]?key|'
+                    r'password|secret|токен|пароль)\b',re.I)
+
+
+def cloud_sample(title,start,end):
+    words = []
+    hide_next = False
+    for token in re.finditer(r'\S+',title):
+        if token.start()>=end:
+            break
+        word = token.group()
+        marker = MARKER.search(word)
+        if marker:
+            hide_next = word.endswith(('=',':')) or (marker.end()==len(word) and not LINK.search(word))
+        elif hide_next:
+            hide_next = word in (':','=')
+        elif token.start()>=start and token.end()<=end and not LINK.search(word):
+            words.append(word)
+    return ' '.join(words)
 
 
 def public_text(value):
-    return ' '.join(word for word in value.split() if not LINK.search(word))
+    return cloud_sample(value,0,len(value))
+
+
+GENERIC = re.compile(r'опубликован\w*|выш(?:ел|ла|ло|ли)|релиз\w*|верси\w*|обновлен\w*|нов(?:ый|ая|ое|ые)|'
+                     r'год(?:а|у|ом|ы)?|для|это|что|как|released?|published|versions?|updates?|available|new|the|and|for|with')
 
 
 def terms(value):
-    return set(re.findall(r'\d+(?:\.\d+)+|\w{3,}',value.casefold()))
+    words = re.findall(r'\bc(?:\+\+|#)|\b(?!v\d+\.)[^\W\d_]\w{2,}\b',value.casefold())
+    return {word for word in words if not GENERIC.fullmatch(word)}
+
+
+def versions(value):
+    return set(re.findall(r'\bv?(\d+(?:\.\d+)+)\b',value,re.I))
 
 
 async def verify(core,url,goal,updates,lines):
@@ -41,20 +70,29 @@ async def verify(core,url,goal,updates,lines):
     actual,mime,body = await document(url,768*1024)
     require(actual==url)
     keywords = terms(goal)
-    fresh = [terms(update) for update in updates]
-    best,excerpt,index = 0,'',0
+    fresh = [(terms(update),versions(update)) for update in updates]
+    best,excerpt,index = 0,'',None
     for line in lines(body,mime):
-        sample = public_text(line[:360])
+        sample = cloud_sample(line,0,360)
         if not sample or sample not in line:
             continue  # Do not stitch together a quote across an omitted link.
         words = terms(sample)
-        relevance = len(words.intersection(keywords))
-        for i,update in enumerate(fresh):
-            overlap = len(words.intersection(update))
-            score = overlap+relevance
-            if overlap and score>best:
+        numbers = versions(sample)
+        for i,(update,releases) in enumerate(fresh):
+            shared = words.intersection(update)
+            if not shared or (keywords.intersection(update) and keywords.isdisjoint(shared)):
+                continue
+            # A matching name needs its release number or a second substantive term.
+            if releases and numbers.isdisjoint(releases):
+                continue
+            if not releases and len(shared)<2:
+                continue
+            score = len(shared)+len(words.intersection(keywords))+len(numbers.intersection(releases))
+            if score>best:
                 best,excerpt,index = score,sample,i
-    require(excerpt)
+            elif score==best and index!=i:
+                index = None
+    require(index is not None)
     return index,excerpt
 
 
@@ -62,6 +100,10 @@ async def assess(core,grant,context,admit):
     config = await core('provider',{})
     require(grant['current'] and destination(config)==grant['current'],'provider_changed')
     require(grant['public'] is True and grant['tier'] in ('t1','t2') and context['goal'] and all(context['updates']))
+    # Make verbatim quotes identify a single local source even after link removal.
+    titles = context['updates']
+    if len(set(titles))!=len(titles):
+        context = dict(context,updates=[f'[{i}] {title}' for i,title in enumerate(titles,1)])
     call = turn(config,grant['tier'],min(256,config['max_output']),prompt(ASSESS,context))
     admit()
     reply, = await core('panel.batch',dict(calls=[call]))
@@ -77,13 +119,16 @@ async def assess(core,grant,context,admit):
 
 
 async def investigate(core,plan,updates,lines,admit):
+    # The caller also uses these local rows directly on analysis_limit.
+    titles = [item.pop('public_text',item['text']) for item in updates]
     if not updates or not (plan['verify'] or plan['analysis']):
         return dict(level=None,updates=updates)
-    context = dict(goal=public_text(plan['goal']),updates=[public_text(item['text']) for item in updates])
+    context = dict(goal=public_text(plan['goal']),updates=list(map(public_text,titles)))
     level = None
     result = updates.copy()
-    error = 'verify_failed'
+    error = 'verify_failed' if plan['verify'] else 'analysis_failed'
     try:
+        require(all(terms(title) for title in context['updates']))
         if plan['verify']:
             index,excerpt = await verify(core,plan['verify'],context['goal'],context['updates'],lines)
             context['excerpt'] = excerpt

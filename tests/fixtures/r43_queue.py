@@ -1,0 +1,157 @@
+"""Durable queue pressure from independent chat turns; no network or model."""
+import asyncio
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
+import cloud_chat
+from extensions import Extensions
+from jobs import Jobs, READ_ONLY
+from sessions import Sessions
+
+
+class Queue(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.state = Path(temp.name)
+        self.open()
+
+    def open(self):
+        self.sessions = Sessions(self.state)
+        self.db = self.sessions.db
+        self.addCleanup(self.db.close)
+        self.jobs = Jobs(self.db,Extensions(self.state,'http://127.0.0.1'),None,lambda:False)
+
+    async def api(self,op,**data):
+        return await self.jobs.handle('jobs.'+op,data,None)
+
+    def entry(self,key,*after):
+        return (key,dict(goal=key),int(time.time()),list(after),None)
+
+    async def test_saved_turns(self):
+        config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
+                      base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)
+        async def provider(op,data):
+            self.assertEqual(op,'provider')
+            return config
+        policy = self.jobs.autonomy
+        chat = None
+        answers, ids = [], []
+        event = dict(name='memory',status='sent',result='private audit',shared='excerpt')
+        for reviewer in (True,False):
+            saved = policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,
+                reads=[],specialists=reviewer,replan=False,current=policy.describe(config)['current']),config,self.jobs)
+            for _ in range(35):
+                goal = 'message '+str(len(answers))
+                session = dict(id=chat,revision=self.sessions.get(chat)['revision'] if chat else 0,context=False)
+                data = dict(text=goal,session=session,selected=cloud_chat.PUBLIC_TOOLS,background=True,
+                            revision=saved['revision'],tier='t2',destination=dict(kind='openai',model='lab',base_url=config['base_url']))
+                data['class'] = 'public'
+                queued = await cloud_chat.enqueue(self.jobs,self.sessions,provider,data)
+                chat = queued['session']['id']
+                chain = queued['ids']
+                self.assertEqual(len(chain),3 if reviewer else 2)
+                ids.extend(chain)
+                answers.append('answer '+goal)
+                for key in chain:
+                    self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer=answers[-1],events=[event],tokens=7))
+                live = await self.api('list')
+                self.assertLessEqual(len(live),64)
+                self.assertTrue(set(chain)<={j['id'] for j in live})
+        self.db.close()
+        self.open()
+        turns = self.sessions.handle('session.open',dict(id=chat))['turns']
+        self.assertEqual([turn['reply'] for turn in turns],answers)
+        self.assertEqual([turn['tokens'] for turn in turns],[21]*35+[14]*35)
+        self.assertNotIn('private audit',str(turns))
+        self.assertIn('jobs.archive',READ_ONLY)
+        archived = []
+        page = await self.api('archive')
+        while True:
+            self.assertTrue(0<len(page['items'])<=24)
+            self.assertNotIn('private audit',str(page))
+            keys = {item['id'] for item in page['items']}
+            for item in page['items']:
+                self.assertTrue(set(item['after'])<=keys)
+                archived.append(item['id'])
+            if not page['older']:
+                break
+            page = await self.api('archive',page=page['older'])
+        self.assertCountEqual(archived+[j['id'] for j in await self.api('list')],ids)
+        self.assertIn(ids[0],archived)
+        first = await self.api('open',id=ids[0])
+        self.assertEqual(first['events'],[event])
+        self.assertEqual(first['answer'],answers[0])
+        self.assertEqual(first['specialist']['position'],1)
+        final = await self.api('open',id=ids[2])
+        summary = await self.api('evidence',id=ids[2],revision=final['revision'])
+        self.assertIn('Рецензент',summary['summary'])
+        self.assertEqual(await self.api('badge'),len(ids))
+        await self.api('ack',id=first['id'],revision=first['revision'])
+        self.assertEqual(await self.api('badge'),len(ids)-1)
+        with self.assertRaisesRegex(ValueError,'job_referenced'):
+            await self.api('delete',id=ids[0],revision=first['revision'])
+        for invalid in (True,-1,2**63):
+            with self.assertRaisesRegex(ValueError,'invalid_request'):
+                await self.api('archive',page=invalid)
+
+    async def test_unfinished_chat_stays_together(self):
+        save = self.sessions.begin({'class':'public','text':'prompt','destination':{'model':'lab'}},
+                                   dict(id=None,revision=0,context=False))
+        meta = self.jobs.enqueue([self.entry('work'),self.entry('join','work')],
+                                 chat=lambda:save('',1,['work','join']))
+        self.jobs.finish(self.jobs.get('work'),'done',progress=dict(answer='part',tokens=3))
+        self.jobs.enqueue([self.entry(str(i)) for i in range(62)])
+        with self.assertRaisesRegex(ValueError,'queue_full'):
+            self.jobs.enqueue([self.entry('extra')])
+        self.jobs.finish(self.jobs.get('0'),'done',progress=dict(answer='other',tokens=1))
+        self.jobs.enqueue([self.entry('extra')])
+        self.assertEqual([j['id'] for j in (await self.api('archive'))['items']],['0'])
+        self.jobs.finish(self.jobs.get('join'),'done',progress=dict(answer='final',tokens=5))
+        turn, = self.sessions.handle('session.open',dict(id=meta['id']))['turns']
+        self.assertEqual((turn['reply'],turn['tokens']),('final',9))
+
+    async def test_pending_and_rollback(self):
+        self.jobs.enqueue([self.entry(str(i)) for i in range(64)])
+        with self.db:
+            for i,status in enumerate(('review','share','checkpoint','running')):
+                self.db.execute('UPDATE agent_jobs SET status=?,expires=?,phase=? WHERE id=?',
+                                (status,int(time.time())+600,'tool' if i==3 else None,str(i)))
+        with self.assertRaisesRegex(ValueError,'queue_full'):
+            self.jobs.enqueue([self.entry('extra')])
+        self.db.close()
+        self.open()
+        unknown = self.jobs.get('3')
+        self.assertEqual((unknown['status'],unknown['error']),('failed','uncertain_result'))
+        baseline = await self.api('list')
+        with self.assertRaisesRegex(ValueError,'queue_full'):
+            self.jobs.enqueue([self.entry('a'),self.entry('b')])
+        self.assertEqual(await self.api('list'),baseline)
+        def stale():
+            raise ValueError('session_stale')
+        with self.assertRaisesRegex(ValueError,'session_stale'):
+            self.jobs.enqueue([self.entry('a')],chat=stale)
+        self.assertEqual(await self.api('list'),baseline)
+        self.jobs.enqueue([self.entry('child','3')])
+        self.assertEqual(len(await self.api('list')),64)
+        self.assertEqual([self.jobs.get(str(i))['status'] for i in range(3)],['review','share','checkpoint'])
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            self.jobs.claim(self.jobs.get('3'))
+        await self.jobs.start(None)
+        try:
+            await asyncio.sleep(0)  # One scheduler pass; idle=False prevents dispatch.
+            self.assertEqual(self.jobs.get('child')['status'],'blocked')
+        finally:
+            await self.jobs.close(None)
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.api('approve',id='3',revision=unknown['revision'])
+        self.assertEqual(self.jobs.get('3')['error'],'uncertain_result')
+        self.assertEqual(self.jobs.get('3')['revision'],unknown['revision'])
+
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

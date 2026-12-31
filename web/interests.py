@@ -12,14 +12,20 @@ from extensions import require
 TTL = 30 * 86400
 FIELDS = {'watch.interests':set(), 'watch.learn':{'enabled','revision'},
           'watch.rename':{'id','revision','topic','priority'}, 'watch.forget':{'id','revision'}}
-INTENT = re.compile(r'^(?:меня интересу(?:ет|ют)|мне интерес(?:ен|на|но|ны)|(?:я )?интересуюсь|моя цель|'
-                    r'(?:я )?хочу (?:изучить|освоить|узнать про|разобраться в|следить за)|следи за|'
-                    r"i(?: am|['’]m) interested in|my goal is(?: to learn)?|i want to learn(?: about)?|"
-                    r'track|follow)\b[ :—-]+',re.I)
+INTENT = re.compile(r'^(?:(?:меня|мне|я) )?(?:(?:давно|очень|снова|опять|часто|особенно|сейчас|всегда) )*'
+                    r'(?:интересу(?:ет|ют|юсь)|интерес(?:ен|на|но|ны)|нрав(?:ится|ятся)|увлекаюсь|занимаюсь|'
+                    r'предпочитаю|люблю|обожаю|играю в|изучаю|моя цель|мой (?:любимый )?проект|'
+                    r'по-прежнему интересуюсь|слежу за|хочу вернуться к|вернулся к|вернулась к|'
+                    r'хочу (?:изучить|освоить|узнать про|разобраться в|следить за)|следи за|'
+                    r"i(?: am|['’]m) (?:really |still |again )?(?:interested in|into|learning)|"
+                    r'i (?:really )?(?:like|love|enjoy|prefer|play)|my project is|my goal is(?: to learn)?|i want to learn(?: about)?|'
+                    r'track|follow)\b[ :—-]+(?:играть в |освоить |изучить |использовать |игру |движок |'
+                    r'писать на |программировать на |работать с |playing |using |coding in )?',re.I)
 NO = (r'(?:меня |мне |я )?(?:уже |больше )?не ?интерес(?:ен|на|но|ны|ует|уют|уюсь)|'
       r'(?:я )?(?:больше )?не (?:следи за|отслеживай|показывай|предлагай|хочу видеть)(?: мне)?|'
+      r'(?:больше )?не сообщай(?: мне)?(?: больше)? (?:о|об|про)|останови наблюдение за|'
       r'забудь(?: про| о)?|перестань (?:следить за|показывать)|'
-      r"(?:i(?: am|['’]m) )?(?:not|no longer) interested in|(?:stop|quit) (?:tracking|following|showing(?: me)?)|"
+      r"(?:i(?: am|['’]m) )?(?:not|no longer) interested in|(?:stop|quit) (?:tracking|following|watching|showing(?: me)?)|"
       r"(?:i )?(?:do not|don['’]t) (?:track|follow|show me|want to (?:see|follow|hear about))|forget(?: about)?")
 REJECT = re.compile(r'^(?:'+NO+r') (?:больше )?(?:(?:новости|обновления) (?:про|о) |updates (?:on|about) )?(.+?)'
                     r'(?: anymore)?$|^(.+?) (?:'+NO+r'|no longer interests me)$',re.I)
@@ -39,13 +45,21 @@ SKIP = set('какие какой какая когда почему зачем 
            'работаю разрабатываю сделать настроить проект доступен вышел обновления '
            'what where when about please show tell find help with this that how why can could you and '
            'for the in on to is not want thanks hello good hi build using project available updates new me learn do does nice'.split())
-PROJECT = re.compile(r'\b(?:проект\w*|разрабатыва\w*|сделать|настро\w*|использу\w*|работаю|собираю|'
+PROJECT = re.compile(r'\b(?:проект\w*|разрабатыва\w*|сделать|настро\w*|использу\w*|работаю|собираю|делаю|пишу|играю|строю|'
                      r'верси\w*|релиз\w*|обновлени\w*|выш\w*|доступ\w*|project|build\w*|develop\w*|work\w*|'
                      r'using|use|configure|release\w*|updates?|versions?|available)\b',re.I)
 
 
 def setup(db):
+    db.create_function('interest_tag',1,tag,deterministic=True)
     db.executescript("""
+        CREATE TABLE IF NOT EXISTS interest_turns(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL, seq INTEGER NOT NULL,
+            created INTEGER NOT NULL, UNIQUE(chat,seq),
+            FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
+        CREATE TRIGGER IF NOT EXISTS interest_turn_added AFTER INSERT ON turns
+        BEGIN INSERT INTO interest_turns(chat,seq,created) VALUES(NEW.chat,NEW.seq,unixepoch()); END;
+        CREATE TABLE IF NOT EXISTS interest_declined(tag BLOB PRIMARY KEY, cutoff INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS interest_profile(
             id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, revision INTEGER NOT NULL);
         INSERT OR IGNORE INTO interest_profile VALUES(1,0,0);
@@ -70,7 +84,7 @@ def setup(db):
 
 
 def expire(db,now):
-    if db.execute('DELETE FROM interest_signals WHERE seen<=?',(now-TTL,)).rowcount:
+    if db.execute('DELETE FROM interest_signals WHERE stated=0 AND seen<=?',(now-TTL,)).rowcount:
         db.execute('UPDATE interest_profile SET revision=revision+1')
 
 
@@ -80,42 +94,90 @@ def valid(topic):
             and not PRIVATE.search(topic) and any(c.isalpha() for c in topic))
 
 
-def compact(topic):
-    words = topic.split()
-    return (valid(topic) and len(words)<=2 and not LOCAL.search(topic)
-            and not any(w.casefold() in SKIP for w in words)
-            and all(re.fullmatch(r'[a-zA-Z]{2,18}|[а-яёА-ЯЁ]{3,18}',w) for w in words)
-            and (len(words)==1 or all(w.islower() for w in words)))
-
-
-def candidate(prompt):
-    if len(prompt)>512 or not prompt.isprintable() or PRIVATE.search(prompt):
-        return None
-    text = ' '.join(prompt.split())
-    clause = re.split(r'[.,;!?:—]',text,1)[0].strip()
-    refusal = REJECT.fullmatch(clause)
-    if refusal:
-        topic = refusal[1] or refusal[2]
-        if valid(topic) and len(topic.split())<=6:
-            return topic,-1,False
-    elif intent := INTENT.match(text):
-        topic = re.split(r'[.,;!?:—]',text[intent.end():],1)[0].strip()
-        if valid(topic) and len(topic.split())<=6:
-            return topic,1,compact(topic) and not LOCAL.search(text[intent.end():])
-    elif not LOCAL.search(text) and not re.search(r"\b(?:не|нет|not|never|stop|don['’]t)\b",text,re.I):
-        # A question about a named project is stronger than an arbitrary repeated noun.
-        words = re.findall(r'\b[^\W\d_]{3,}\b',text)
-        names = [w for w in words if w.casefold() not in SKIP and valid(w)]
-        if names:
-            labels = [w for w in names if w.isascii() and not w.islower()]
-            topic = labels[0] if labels else next((w for w in names[1:] if w[0].isupper()),names[0])
-            project = PROJECT.search(text) and len(set(labels))==1
-            return topic,0,bool(project and compact(topic))
+# Normalize variants independently of how a project was recognized.
+ALIASES = {'ss14':'Space Station 14','ss 14':'Space Station 14','space station 14':'Space Station 14',
+           'годот':'Godot','годоте':'Godot','годотом':'Godot','godot':'Godot','godot engine':'Godot','ue':'Unreal Engine',
+           'ue5':'Unreal Engine','unreal engine':'Unreal Engine','unreal engine 5':'Unreal Engine',
+           'c plus plus':'C++','с++':'C++','cpp':'C++','c++':'C++','си++':'C++','си плюс плюс':'C++'}
+FIELD = re.compile(r'[а-яё]{2,14}(?:логия|номия|графия|метрия|техника|физика|матика|химия)|'
+                   r'[a-z]{3,14}(?:ology|nomy|graphy|metry|physics|otics|matics|engineering)|'
+                   r'керамика|оптика|космос|машинное обучение|machine learning|computer vision|'
+                   r'искусственный интеллект|компьютерное зрение|нейросети|программирование')
+TECH = re.compile(r'[a-z](?:\+\+|#)|[a-z]{3,14}(?:db|sql|sdk|linux)|'
+                  r'[a-z]{3,16} (?:engine|studio|framework|sdk|linux)(?: [1-9]\d?)?')
+PROJECT_LABEL = re.compile(r'\b(?:проект(?:ом|а|е)?|project(?: called)?) +([a-zа-яё][a-zа-яё0-9+#-]{1,17})\b',re.I)
+# A technical phrase takes precedence over its individual words.
+TERM = re.compile(r'(?<![\w+#-])(?:space station 14|ss ?14|godot engine|машинн\w+ обучени\w+|'
+                  r'machine learning|computer vision|искусственный интеллект|компьютерное зрение|'
+                  r'[a-z]+ (?:engine|studio|framework|sdk|linux)(?: [1-9]\d?)?|'
+                  r'[a-zс](?:\+\+|#)|[a-z]{2,18}\d{0,2}|[а-яё]{3,18})(?![\w+#-])',re.I)
 
 
 def identity(topic):
-    # Match common feminine case endings: «интересует керамика», «про керамику».
-    return re.sub(r'ик(?:у|ой|е)$','ика',re.sub(r'и(?:ю|ей)$','ия',topic.casefold()))
+    value = ' '.join(topic.casefold().split())
+    if value in ALIASES:
+        return ALIASES[value].casefold()
+    if re.fullmatch(r'машинн(?:ое|ым|ом|ого|ому) обучени(?:е|ем|и|я|ю)',value):
+        return 'машинное обучение'
+    # «интересует керамика», «про керамику», «увлекаюсь керамикой».
+    return re.sub(r'ик(?:у|ой|е)$','ика',re.sub(r'и(?:ю|ей)$','ия',value))
+
+
+def compact(topic):
+    # Ordinary names (even lowercase pairs) are indistinguishable from private labels.
+    term = identity(topic)
+    return bool(valid(topic) and not LOCAL.search(topic) and
+                (term in ALIASES or FIELD.fullmatch(term) or TECH.fullmatch(term)))
+
+
+def refusal(text) -> str | None:
+    if type(text) is not str or len(text)>512 or not text.isprintable() or PRIVATE.search(text):
+        return None
+    text = re.sub(r'^(?:пожалуйста,? |please,? )','',' '.join(text.split()),flags=re.I)
+    match = REJECT.fullmatch(text.rstrip('!.'))
+    if match:
+        topic = match[1] or match[2]
+        if (valid(topic) and len(topic.split())<=6
+                and not re.search(r'\b(?:и|или|но|если|как|почему|and|or|but|if|how|why)\b',topic,re.I)):
+            return identity(topic)
+
+
+def decline(db,text) -> str | None:
+    topic = refusal(text)
+    if not topic or not db.execute('SELECT 1 FROM interest_profile WHERE enabled').fetchone():
+        return None
+    # The cutoff outlives rescans. Deleting a later opt-in restores the refusal.
+    db.execute('INSERT OR REPLACE INTO interest_declined SELECT ?,coalesce(max(id),0) FROM interest_turns',
+               (tag(topic),))
+    db.execute('UPDATE interest_profile SET revision=revision+1')
+    return topic
+
+
+def candidate(prompt):
+    if topic := refusal(prompt):
+        return topic,-1,False
+    if len(prompt)>512 or not prompt.isprintable() or PRIVATE.search(prompt):
+        return None
+    text = ' '.join(prompt.split())
+    if intent := INTENT.match(text):
+        if '?' in re.split(r'[.!;]',text,1)[0]:
+            return None
+        topic = re.split(r'[.,;!?:—]| (?:для|for|again)\b',text[intent.end():],1,flags=re.I)[0].strip()
+        if valid(topic) and len(topic.split())<=6:
+            return topic,1,compact(topic) and not LOCAL.search(text[intent.end():])
+    elif not LOCAL.search(text) and not re.search(r"\b(?:не|нет|not|never|stop|don['’]t)\b",text,re.I):
+        names = [w for w in TERM.findall(text) if w.casefold() not in SKIP and valid(w)]
+        if names:
+            terms = {identity(w):w for w in names if compact(w)}
+            if len(terms)==1:
+                return next(iter(terms.values())),0,bool(PROJECT.search(text))
+            # Keep unfamiliar project labels local, even on repeated mentions.
+            label = PROJECT_LABEL.search(text)
+            if label and label[1] in names:
+                return label[1],0,False
+            topic = next((w for w in names if w.isascii() and not w.islower()),
+                         next((w for w in names[1:] if w[0].isupper()),names[0]))
+            return topic,0,False
 
 
 def tag(topic):
@@ -133,7 +195,7 @@ def record(db,chat,seq,prompt,now,updated,imported):
     origin = identity(name)
     row = db.execute('SELECT id,topic,priority FROM interest_signals WHERE origin=? OR fold(topic)=? LIMIT 1',
                      (origin,origin)).fetchone()
-    label = name if name.casefold()==origin else origin
+    label = ALIASES.get(origin,name if name.casefold()==origin else origin)
     key,topic,priority = row or (secrets.token_urlsafe(18),label,'normal')
     db.execute('INSERT INTO interest_signals VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                (key,topic,priority,stated,now,updated,chat,seq,origin,imported,eligible))
@@ -181,9 +243,9 @@ def advance(db):
         return False
     now = int(time.time())
     # Count skipped rows too. Newer refusals are seen first, and live turns cannot move the cursor.
-    rows = db.execute("""SELECT t.rowid,t.chat,t.seq,CAST(c.updated AS INTEGER),
+    rows = db.execute("""SELECT t.rowid,t.chat,t.seq,coalesce(m.created,0),
                          CASE WHEN n.chat IS NULL AND (s.chat IS NULL OR s.origin='') THEN t.text END,s.origin
-                         FROM turns t JOIN chats c ON c.id=t.chat
+                         FROM turns t LEFT JOIN interest_turns m USING(chat,seq)
                          LEFT JOIN watch_notices n ON n.chat=t.chat AND n.seq=t.seq
                          LEFT JOIN interest_signals s ON s.chat=t.chat AND s.seq=t.seq
                          WHERE t.rowid<=? ORDER BY t.rowid DESC LIMIT 128""",(scan[0],)).fetchall()
@@ -193,8 +255,8 @@ def advance(db):
             value = candidate(prompt)
             if value:
                 name,stated,eligible = value
-                db.execute('UPDATE interest_signals SET origin=?,eligible=?,stated=? WHERE chat=? AND seq=?',
-                           (identity(name),eligible,stated,chat,seq))
+                db.execute('UPDATE interest_signals SET origin=?,eligible=?,stated=?,updated=? WHERE chat=? AND seq=?',
+                           (identity(name),eligible,stated,updated,chat,seq))
         elif prompt:
             record(db,chat,seq,prompt,now,min(now,updated),True)
     if db.total_changes!=before:
@@ -210,16 +272,22 @@ def advance(db):
 
 
 def groups(db,now,network):
-    # Only a later explicit statement can undo a veto. Turn order survives tied chat timestamps.
+    # A saved veto follows its source; a local command has no turn and fences off earlier imports.
     return db.execute("""WITH evidence AS (
-        SELECT s.*,t.rowid AS turn,
-            max(CASE WHEN stated<0 THEN t.rowid ELSE 0 END) OVER (PARTITION BY id) AS veto
-        FROM interest_signals s JOIN turns t USING(chat,seq) WHERE seen>?)
-        SELECT id,topic,priority,max(updated),max(stated),count(DISTINCT chat)
-        FROM evidence WHERE turn>veto AND (NOT ? OR (eligible AND origin=fold(topic)))
-        GROUP BY id HAVING max(stated)=1 OR (max(veto)=0 AND
-            CASE WHEN ? THEN count(DISTINCT chat) ELSE count(*) END>=2)
-        ORDER BY priority,max(updated) DESC,max(turn) DESC""",(now-TTL,network,network))
+        SELECT s.*,t.rowid AS turn,coalesce(m.created,0) AS stamp,m.id AS serial,d.cutoff,
+            max(CASE WHEN stated<0 THEN t.rowid ELSE 0 END) OVER (PARTITION BY s.id) AS veto
+        FROM interest_signals s JOIN turns t USING(chat,seq)
+        LEFT JOIN interest_turns m USING(chat,seq)
+        LEFT JOIN interest_declined d ON d.tag=interest_tag(s.origin)
+        WHERE stated<>0 OR seen>:since)
+        SELECT id,topic,priority,max(stamp),max(stated),count(DISTINCT chat)
+        FROM evidence WHERE turn>veto AND (cutoff IS NULL OR serial>cutoff)
+            AND (NOT :network OR (eligible AND origin=fold(topic) AND (stated=1 OR stamp>:since)))
+        GROUP BY id HAVING (NOT :network OR max(stamp)>:since) AND
+            (max(stated)=1 OR (max(veto)=0 AND max(cutoff) IS NULL AND
+            CASE WHEN :network THEN count(DISTINCT chat) ELSE count(*) END>=2))
+        ORDER BY priority,max(stamp) DESC,max(turn) DESC""",
+                      dict(since=now-TTL,network=network))
 
 
 def items(db):
@@ -258,6 +326,7 @@ def handle(db,op,data):
                 db.execute('DELETE FROM interest_signals')
                 db.execute('DELETE FROM interest_scan')
                 db.execute('DELETE FROM interest_forgotten')
+                db.execute('DELETE FROM interest_declined')
         else:
             key = data['id']
             require(type(key) is str and enabled and any(i['id']==key for i in items(db)),'stale_review')
@@ -272,7 +341,6 @@ def handle(db,op,data):
                 topic = topic.strip()
                 require(not db.execute('SELECT 1 FROM interest_signals WHERE id<>? AND (origin=? OR fold(topic)=?)',
                                        (key,identity(topic),topic.casefold())).fetchone(),'profile_duplicate')
-                db.execute('UPDATE interest_signals SET topic=?,priority=?,updated=? WHERE id=?',
-                           (topic,priority,now,key))
+                db.execute('UPDATE interest_signals SET topic=?,priority=? WHERE id=?',(topic,priority,key))
         db.execute('UPDATE interest_profile SET enabled=?,revision=revision+1',(enabled,))
         return dict(enabled=bool(enabled),revision=revision+1,items=items(db))

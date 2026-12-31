@@ -14,13 +14,14 @@ from checkpoints import pause, recover, resume
 from extensions import require
 from team import code
 from sessions import deliver
-from plans import Plans, advance, prepare_turn
+from plans import Plans, advance, join_checked, prepare_turn
+from job_archive import TERMINAL, archive, reserve
 from plan_tools import tool_stage, verify_terminal
 from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
-TERMINAL = ('done', 'cancelled', 'failed', 'blocked')
-READ_ONLY = ('watch.focus','watch.interests','watch.list','watch.badge','jobs.badge', 'jobs.list', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
+READ_ONLY = ('watch.focus','watch.interests','watch.list','watch.badge',
+             'jobs.badge', 'jobs.list', 'jobs.archive', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 
@@ -52,13 +53,18 @@ class Jobs:
                 unread INTEGER NOT NULL, tokens INTEGER NOT NULL, error TEXT, updated INTEGER NOT NULL,
                 task TEXT NOT NULL, progress TEXT NOT NULL, expires INTEGER, phase TEXT);
         """)
+        if 'archive' not in {r[1] for r in db.execute('PRAGMA table_info(agent_jobs)')}:
+            db.execute('ALTER TABLE agent_jobs ADD COLUMN archive INTEGER NOT NULL DEFAULT 0')
+        db.execute('CREATE INDEX IF NOT EXISTS job_pages ON agent_jobs(archive)')
+        db.execute('CREATE INDEX IF NOT EXISTS job_unread ON agent_jobs(unread)')
+        db.execute('CREATE INDEX IF NOT EXISTS job_status ON agent_jobs(status)')
         self.specialists = Specialists(db)
         self.plans = Plans(self.specialists,self.extensions)
         self.autonomy = Autonomy(db,self.extensions.project)
         self.watches = Watches(db,self.wake,core,self.autonomy)
         self.wave = set()
         # An interrupted tool turn stays terminal, even between two model calls.
-        for row in db.execute("SELECT * FROM agent_jobs WHERE status='running'").fetchall():
+        for row in db.execute("SELECT * FROM agent_jobs WHERE archive=0 AND status='running'").fetchall():
             if row['phase']=='stopping':
                 self.finish(row,'cancelled')
             else:
@@ -79,13 +85,14 @@ class Jobs:
     def active(self):
         return self.current is not None
 
-    def rows(self):
-        assignments = dict(self.db.execute('SELECT job,metadata FROM assignments'))
-        rows = [summary(row) for row in self.db.execute(
-            f"SELECT {SUMMARY},json_extract(task,'$.research') AS is_research FROM agent_jobs ORDER BY rowid DESC")]
-        for row in rows:
-            meta = assignments.get(row['id'])
-            row['specialist'] = json.loads(meta) if meta else None
+    def rows(self, page=0):
+        rows = []
+        for row in self.db.execute(f"""SELECT {SUMMARY},json_extract(task,'$.research') AS is_research,metadata
+                FROM agent_jobs j LEFT JOIN assignments ON job=id WHERE archive=? ORDER BY j.rowid DESC""",(page,)):
+            value = summary(row)
+            meta = value.pop('metadata')
+            value['specialist'] = json.loads(meta) if meta else None
+            rows.append(value)
         return rows
 
     def get(self, identity):
@@ -119,11 +126,12 @@ class Jobs:
 
     def enqueue(self, entries, chat=None):
         with self.db:
-            existing = {row[0] for row in self.db.execute('SELECT id FROM agent_jobs')}
-            require(len(existing)+len(entries)<=64, 'queue_full')
+            reserve(self.db,len(entries))
             now = int(time.time())
             for identity, task, at, after, assignment in entries:
-                require(set(after)<=existing, 'invalid_dependency')
+                for parent in after:
+                    require(self.db.execute('SELECT 1 FROM agent_jobs WHERE id=?',(parent,)).fetchone(),
+                            'invalid_dependency')
                 initial = {'stage':assignment[1]['stage'],'tokens':0} if assignment and assignment[0].get('plan') else {}
                 if task.get('research'):
                     initial = dict(stage='read',sources=[],tokens=0)
@@ -135,7 +143,6 @@ class Jobs:
                     (identity,task['goal'],at,json.dumps(after),now,encoded(task).decode(),json.dumps(initial)))
                 if assignment:
                     self.specialists.attach(identity,*assignment)
-                existing.add(identity)
             if chat:
                 # Commit the chat turn last: creation and queue insertion share one transaction.
                 meta = chat()
@@ -167,7 +174,7 @@ class Jobs:
         with self.db:
             changed = self.db.execute("""UPDATE agent_jobs SET status='running',revision=revision+1,
                 updated=?,unread=0,expires=coalesce(expires,?),phase='prepare',progress=?
-                WHERE id=? AND revision=? AND (expires IS NULL OR expires>?)""",
+                WHERE id=? AND revision=? AND status IN ('queued','review','share') AND (expires IS NULL OR expires>?)""",
                 (now,now+900,encoded(progress).decode() if progress else row['progress'],row['id'],row['revision'],now))
             require(changed.rowcount==1, 'stale_review')
         self.current = row['id']
@@ -186,19 +193,19 @@ class Jobs:
             self.wake.clear()
             now = int(time.time())
             delay = 60  # Recheck wall-clock changes, including while idle.
-            for row in self.db.execute("SELECT id,expires FROM agent_jobs WHERE status IN ('review','share')").fetchall():
+            for row in self.db.execute("SELECT id,expires FROM agent_jobs WHERE archive=0 AND status IN ('review','share')").fetchall():
                 if row['expires'] <= now:
                     self.finish(self.get(row['id']),'failed','agent_expired')
                 else:
                     delay = min(delay,row['expires']-now)
             if not self.active() and not self.watches.busy():
-                states = dict(self.db.execute('SELECT id,status FROM agent_jobs'))
                 # FIFO within each ready lane, round robin between specialists and ordinary work.
                 ready = {}
                 queued = self.db.execute("""SELECT j.*,a.specialist,a.metadata FROM agent_jobs j
-                    LEFT JOIN assignments a ON a.job=j.id WHERE status='queued' ORDER BY at,j.rowid""")
+                    LEFT JOIN assignments a ON a.job=j.id WHERE archive=0 AND status='queued' ORDER BY at,j.rowid""")
                 for row in queued.fetchall():
-                    parents = [states[i] for i in json.loads(row['parents'])]
+                    parents = [self.db.execute('SELECT status FROM agent_jobs WHERE id=?',(key,)).fetchone()[0]
+                               for key in json.loads(row['parents'])]
                     if any(s in ('failed','cancelled','blocked') for s in parents):
                         self.finish(row,'blocked','dependency_failed')
                         continue
@@ -310,7 +317,10 @@ class Jobs:
                 self.finish(row,'cancelled',progress=progress)
                 continue
             try:
-                status = advance(progress,reply)
+                if progress['stage']=='join':
+                    status = join_checked(progress,reply,row,self.get)
+                else:
+                    status = advance(progress,reply)
             except ValueError as exc:
                 reason = str(exc) if str(exc) in ('revision_failed','missing_evidence') else code(exc)
                 self.finish(row,'failed',reason,progress)
@@ -444,6 +454,8 @@ class Jobs:
             return self.enqueue(self.specialists.prepare(data,config,self.get))
         if op=='jobs.add':
             return await self.add(data, owner_core)
+        if op=='jobs.archive':
+            return archive(self.db,self.rows,data)
         if op in ('jobs.list','jobs.badge'):
             require(not data,'invalid_request')
             if op=='jobs.badge':
@@ -456,7 +468,7 @@ class Jobs:
             current(row,data)
             if op=='jobs.evidence':
                 require(set(data)==REFERENCE,'invalid_request')
-                return evidence(row,self.specialists.details(row,self.get),self.rows)
+                return evidence(row,self.specialists.details(row,self.get),lambda:self.rows(row['archive']))
             return await reflect(owner_core,data,status)
         if op=='jobs.open':
             require(set(data)=={'id'},'invalid_request')
@@ -464,7 +476,7 @@ class Jobs:
             progress = json.loads(row['progress'])
             progress.pop('draft',None)
             return {'events':[],'answer':'',**json.loads(row['task']),**progress,
-                    **summary(meta),**self.specialists.details(row,self.get)}
+                    **summary(meta),**self.specialists.details(row,self.get),'archive':row['archive']}
         if op=='jobs.resume':
             progress, at = resume(row,data)
             self.finish(row,'queued',progress=progress,at=at)
@@ -483,7 +495,8 @@ class Jobs:
             require(status in TERMINAL,'stale_review')
             require(not self.db.execute('SELECT 1 FROM chat_work,json_each(jobs) WHERE value=?',(row['id'],)).fetchone(),
                     'job_referenced')
-            require(not any(row['id'] in item['after'] for item in self.rows()), 'job_referenced')
+            require(not self.db.execute('SELECT 1 FROM agent_jobs,json_each(parents) WHERE value=?',
+                                        (row['id'],)).fetchone(),'job_referenced')
             with self.db:
                 self.db.execute('DELETE FROM agent_jobs WHERE id=?',(row['id'],))
         elif op in ('jobs.cancel','jobs.reject'):

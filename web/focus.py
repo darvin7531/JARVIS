@@ -2,6 +2,8 @@
 import json
 import re
 import secrets
+import time
+from collections import Counter
 from urllib.parse import urlsplit
 
 import initiative
@@ -18,9 +20,20 @@ def setup(db):
         CREATE TABLE IF NOT EXISTS focus_topics(
             interest TEXT PRIMARY KEY, watch TEXT UNIQUE REFERENCES watches(id) ON DELETE SET NULL,
             seen TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS focus_stops(tag BLOB PRIMARY KEY, interest TEXT NOT NULL, paused INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS focus_saved(
+            interest TEXT PRIMARY KEY, watch TEXT UNIQUE, rule TEXT, revision INTEGER, due INTEGER,
+            checked INTEGER, snapshot TEXT, error TEXT, seen TEXT, until INTEGER, feedback TEXT,
+            misses INTEGER, notes TEXT, pending TEXT, deliver_at INTEGER, investigation TEXT, last_alert INTEGER);
         CREATE TRIGGER IF NOT EXISTS forget_focus_headlines AFTER UPDATE OF watch ON focus_topics
         WHEN NEW.watch IS NULL BEGIN UPDATE focus_topics SET seen='[]' WHERE interest=NEW.interest; END;
     """)
+    # Older versions left the random interest id behind after a manual deletion.
+    with db:
+        db.execute("""INSERT OR IGNORE INTO focus_stops
+                      SELECT interest_tag(coalesce(nullif(s.origin,''),s.topic)),f.interest,0 FROM focus_topics f
+                      JOIN interest_signals s ON s.id=f.interest WHERE f.watch IS NULL
+                      AND interest_tag(s.origin) NOT IN (SELECT tag FROM interest_declined)""")
 
 
 def get(db):
@@ -34,13 +47,31 @@ def store(db,prefs):
     return prefs
 
 
+def suppress(db,key,paused=False):
+    row = db.execute('SELECT interest,rule FROM focus_topics JOIN watches ON watch=id WHERE watch=?',(key,)).fetchone()
+    if row:
+        db.execute('INSERT OR REPLACE INTO focus_stops VALUES(?,?,?)',
+                   (interests.tag(json.loads(row['rule'])['topic']),row['interest'],paused))
+
+
+def forget(db,interest_id):
+    db.execute('DELETE FROM watches WHERE id=(SELECT watch FROM focus_topics WHERE interest=?)',(interest_id,))
+    db.execute('DELETE FROM focus_topics WHERE interest=?',(interest_id,))
+    db.execute('DELETE FROM focus_saved WHERE interest=?',(interest_id,))
+    db.execute("""DELETE FROM focus_stops WHERE interest=? OR tag IN
+                  (SELECT interest_tag(origin) FROM interest_signals WHERE id=?)""",(interest_id,interest_id))
+
+
 def clear(db,forget=False):
-    # Deletion sets watch=NULL. Retain tombstones for owner-stopped topics only.
-    if not forget:
-        db.execute('DELETE FROM watches WHERE due IS NULL AND id IN (SELECT watch FROM focus_topics)')
-    keys = [r[0] for r in db.execute('SELECT watch FROM focus_topics WHERE watch IS NOT NULL')]
-    db.execute('DELETE FROM focus_topics WHERE watch IS NOT NULL OR ?', (forget,))
-    db.executemany('DELETE FROM watches WHERE id=?',((key,) for key in keys))
+    if forget:
+        db.execute('DELETE FROM focus_stops')
+    else:
+        for row in tracked(db):
+            if row['due'] is None and row['watch']:
+                suppress(db,row['watch'],row['until']>int(time.time()))
+    db.execute('DELETE FROM focus_saved')
+    db.execute('DELETE FROM watches WHERE id IN (SELECT watch FROM focus_topics)')
+    db.execute('DELETE FROM focus_topics')
 
 
 def revoke(db,forget=False):
@@ -86,14 +117,16 @@ def save(db,data,policy):
                     interests.handle(db,'watch.learn',dict(enabled=True,revision=profile['revision']))
             interests.history(db,prefs['history'])
         if endpoint:
+            now = int(time.time())
             for row in tracked(db):
                 if not row['watch']:
                     continue
                 rule = json.loads(row['rule'])
                 rule['initiative']=plan(prefs,rule['topic'])
-                db.execute('UPDATE watches SET revision=revision+1,rule=?,running=0 WHERE id=?',
+                # A schedule change does not invalidate a search or an already claimed assessment.
+                db.execute('UPDATE watches SET revision=revision+(running=0),rule=? WHERE id=?',
                            (encode(rule),row['watch']))
-                initiative.stop(db,row['watch'])
+                initiative.reschedule(db,row['watch'],rule['initiative'],now)
         return prefs
 
 
@@ -115,51 +148,104 @@ def current(db,key,topic,now):
     return bool(row and eligible(db,now).get(row[0],{}).get('topic')==topic)
 
 
+def park(db,key):
+    # Only eligible topics can be parked: the same bounded evidence set limits this table.
+    db.execute("""INSERT INTO focus_saved
+                  SELECT f.interest,w.id,w.rule,w.revision+1,w.due,w.checked,w.snapshot,w.error,f.seen,
+                         i.until,i.feedback,i.misses,i.notes,i.pending,i.deliver_at,
+                         CASE WHEN NOT i.claimed THEN i.investigation END,i.last_alert
+                  FROM focus_topics f JOIN watches w ON f.watch=w.id JOIN initiatives i ON i.id=w.id
+                  WHERE w.id=?""",(key,))
+    db.execute('DELETE FROM focus_topics WHERE watch=?',(key,))
+    db.execute('DELETE FROM watches WHERE id=?',(key,))
+
+
+def restore(db,row,prefs,now):
+    key = row['watch']
+    rule = json.loads(row['rule'])
+    schedule = plan(prefs,rule['topic'])
+    db.execute("""INSERT INTO watches(id,revision,rule,due,checked,snapshot,error)
+                  SELECT watch,revision,?,due,checked,snapshot,error FROM focus_saved WHERE watch=?""",
+               (encode(dict(rule,initiative=schedule)),key))
+    db.execute("""INSERT INTO initiatives(id,until,feedback,misses,notes,pending,deliver_at,investigation,last_alert)
+                  SELECT watch,until,feedback,misses,notes,pending,deliver_at,investigation,last_alert
+                  FROM focus_saved WHERE watch=?""",(key,))
+    db.execute('INSERT INTO focus_topics SELECT interest,watch,seen FROM focus_saved WHERE watch=?',(key,))
+    db.execute('DELETE FROM focus_saved WHERE watch=?',(key,))
+    if rule['initiative']!=schedule:
+        initiative.reschedule(db,key,schedule,now)
+
+
 def reconcile(db,prefs,now):
-    """Keep the best three live topics. A manual stop must survive the next idle tick."""
+    """Rotate only live, eligible topics. A stop follows the topic, not the originating chat."""
+    if not prefs['endpoint']:
+        return
     topics = eligible(db,now)
-    rows = tracked(db)
-    paused = set()
-    active = {}
-    for row in rows:
+    active,saved = {},{}
+    paused = 0
+    for row in tracked(db):
+        identity,key = row['interest'],row['watch']
+        item = topics.get(identity)
+        if not key:
+            db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
+        elif not item or item['topic']!=json.loads(row['rule'])['topic']:
+            if row['due'] is None:
+                suppress(db,key,row['until']>now)
+            db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
+            db.execute('DELETE FROM watches WHERE id=?',(key,))
+        elif row['due'] is None or row['until']<=now:
+            paused += 1
+            del topics[identity]
+        else:
+            active[identity] = row
+    for row in db.execute('SELECT interest,watch,rule,feedback FROM focus_saved').fetchall():
         identity = row['interest']
         item = topics.get(identity)
-        key = row['watch']
-        if not item or (key and item['topic']!=json.loads(row['rule'])['topic']):
-            db.execute('DELETE FROM watches WHERE id=?',(key,))
-            db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
-        elif key is None or row['due'] is None or row['until']<=now:
-            paused.add(identity)
+        if not item or item['topic']!=json.loads(row['rule'])['topic']:
+            db.execute('DELETE FROM focus_saved WHERE interest=?',(identity,))
         else:
-            active[identity] = key
-            if row['feedback']=='less':
-                item['score'] -= 40
-            elif row['feedback']=='more':
-                item['score'] += 40
+            saved[identity] = row
+    for identity,row in (active|saved).items():
+        topics[identity]['score'] += {'less':-40,'more':40}.get(row['feedback'],0)
     manual = [json.loads(row[0]) for row in db.execute(
         'SELECT rule FROM watches WHERE id NOT IN (SELECT watch FROM focus_topics WHERE watch IS NOT NULL)')]
-    reserved = {value.casefold() for rule in manual for value in (rule['topic'],rule['query'])}
-    slots = max(0,min(3,24-len(manual)-sum(bool(r['watch']) and r['interest'] in paused for r in rows)))
+    reserved = {interests.tag(value) for rule in manual for value in (rule['topic'],rule['query']) if value}
+    stops = dict(db.execute('SELECT tag,paused FROM focus_stops'))
+    slots = max(0,24-len(manual)-paused)
     ordered = sorted(topics.values(),key=lambda i:(i['score'],i['updated'],i['id'] in active),reverse=True)
-    choices = [i for i in ordered if i['id'] not in paused and i['topic'].casefold() not in reserved][:slots]
+    choices,resumable = [],[]
+    for item in ordered:
+        tag = interests.tag(item['topic'])
+        if tag in reserved:
+            continue
+        reserved.add(tag)
+        if tag not in stops and len(choices)<min(3,slots):
+            choices.append(item)
+        elif stops.get(tag):
+            resumable.append(item)
     selected = {i['id'] for i in choices}
-    for identity,key in active.items():
+    for identity,row in active.items():
         if identity not in selected:
-            db.execute('DELETE FROM watches WHERE id=?',(key,))
-            db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
-    for item in choices:
-        if item['id'] in active:
+            park(db,row['watch'])
+    for item in choices+resumable[:slots-len(choices)]:
+        identity,topic = item['id'],item['topic']
+        if identity in saved:
+            restore(db,saved[identity],prefs,now)
+            active[identity] = saved[identity]
+        if identity in active:
             # Extend a live topic on new evidence, not merely because the scheduler woke up.
-            db.execute('UPDATE initiatives SET until=max(until,?) WHERE id=? AND until<?',
-                       (item['updated']+30*initiative.DAY,active[item['id']],item['updated']+30*initiative.DAY))
+            until = item['updated']+30*initiative.DAY
+            db.execute('UPDATE initiatives SET until=? WHERE id=? AND until<?',(until,active[identity]['watch'],until))
             continue
         key = secrets.token_urlsafe(18)
-        topic = item['topic']
         rule = dict(topic=topic,query=topic,url=prefs['endpoint'],minutes=360,terms=[],automatic=True,
                     initiative=plan(prefs,topic))
-        db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,?)',(key,encode(rule),now))
+        due = now if identity in selected else None
+        if due is None:
+            db.execute('DELETE FROM focus_stops WHERE tag=?',(interests.tag(topic),))
+        db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,?)',(key,encode(rule),due))
         db.execute('INSERT INTO initiatives(id,until) VALUES(?,?)',(key,now+30*initiative.DAY))
-        db.execute('INSERT INTO focus_topics(interest,watch) VALUES(?,?)',(item['id'],key))
+        db.execute('INSERT INTO focus_topics(interest,watch) VALUES(?,?)',(identity,key))
 
 
 NOISE = re.compile(r'скидк|распродаж|промокод|розыгрыш|реклам|купить|спонсор|партнёрский|'
@@ -171,35 +257,63 @@ USEFUL = re.compile(r'релиз|обновлен|вышл|опубликова�
 
 
 def title_key(text):
-    return ' '.join(re.findall(r'\w+',text.casefold()))
+    # Retain language suffixes: C++23, C# and plain C are distinct.
+    return ' '.join(re.findall(r'\w+(?:\+\+|#)?',text.casefold()))
+
+
+def mentions(title,topic):
+    target = interests.identity(topic)
+    words = title.split()
+    for n in range(1,4):
+        if any(interests.identity(' '.join(words[i:i+n]))==target for i in range(len(words)-n+1)):
+            return True
+    return False
+
+
+GENERIC = interests.SKIP | set('интересует интересно интересуюсь изучить нравится предпочитаю '
+                               'interested would engine'.split())
 
 
 def context_terms(db,key,topic):
-    # Compare locally. No prompt, extracted keyword or score is attached to the request.
+    # Count distinct matching turns, never occurrences in a long prompt. Nothing leaves the server.
+    target = interests.identity(topic)
     rows = db.execute("""SELECT t.text FROM focus_topics f JOIN interest_signals s ON f.interest=s.id
                          JOIN turns t ON t.chat=s.chat AND t.seq=s.seq
-                         WHERE f.watch=? AND s.eligible=1 AND s.stated>=0 ORDER BY s.updated DESC LIMIT 8""",(key,))
-    words = {word for row in rows for word in title_key(row[0]).split() if len(word)>=5}
-    return words.difference(title_key(topic).split(),{'интересует','изучить','расскажи','покажи','сделать',
-                           'можно','почему','какой','какие','проект','interested','about','learn','please'})
+                         JOIN interest_turns m ON m.chat=s.chat AND m.seq=s.seq
+                         WHERE f.watch=? AND s.eligible=1 AND s.stated>=0 AND s.origin=?
+                           AND m.created>unixepoch()-?
+                           AND m.id>coalesce((SELECT cutoff FROM interest_declined WHERE tag=?),0)
+                           AND t.rowid>coalesce((SELECT max(v.rowid) FROM interest_signals x JOIN turns v USING(chat,seq)
+                                                 WHERE x.id=f.interest AND x.stated<0),0)
+                         ORDER BY m.id DESC LIMIT 8""",(key,target,interests.TTL,interests.tag(topic)))
+    terms = Counter()
+    excluded = GENERIC.union(title_key(topic).split())
+    for row in rows:
+        terms.update({word for word in title_key(row[0]).split() if len(word)>=4 and word.isalpha()
+                      and word not in excluded and interests.identity(word)!=target})
+    return terms
+
+
+def weight(text,context):
+    overlap = sum(context[word] for word in set(title_key(text).split()))
+    return bool(URGENT.search(text)),overlap,bool(USEFUL.search(text))
 
 
 def select(db,key,topic,items,updates,analysis):
     """Use exact URL history plus normalized headlines. Never promote a mirror or an ad."""
     previous = json.loads(db.execute('SELECT seen FROM focus_topics WHERE watch=?',(key,)).fetchone()[0])
     known = set(previous)
-    terms = set(title_key(topic).split())
-    context = context_terms(db,key,topic) if updates else set()
+    context = context_terms(db,key,topic) if updates else Counter()
     candidates = []
     for update in updates:
         text = update['text']
         title = title_key(text)
-        if title in known or NOISE.search(text) or not terms.issubset(title.split()):
+        if title in known or NOISE.search(text) or not mentions(title,topic):
             continue
         known.add(title)
-        weight = 3 if URGENT.search(text) else 2 if context.intersection(title.split()) else 1 if USEFUL.search(text) else 0
-        if weight or analysis:
-            candidates.append((weight,update))
+        score = weight(text,context)
+        if any(score) or analysis:
+            candidates.append((score,update))
     latest = list(dict.fromkeys([*(title_key(title) for title,_ in items),*previous]))[:256]
     db.execute('UPDATE focus_topics SET seen=? WHERE watch=?',(json.dumps(latest),key))
     candidates.sort(key=lambda pair:pair[0],reverse=True)
@@ -210,8 +324,7 @@ def decide(db,key,topic,result):
     # The model can narrow the selection. If unavailable, keep only high-signal headlines.
     if result['level'] is None:
         context = context_terms(db,key,topic)
-        updates = [u for u in result['updates'] if URGENT.search(u['text']) or USEFUL.search(u['text'])
-                   or context.intersection(title_key(u['text']).split())]
+        updates = [u for u in result['updates'] if any(weight(u['text'],context))]
         if not updates:
             return dict(result,level='skip',updates=[])
         if URGENT.search(updates[0]['text']):
