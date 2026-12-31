@@ -169,9 +169,10 @@ impl SqliteStore {
             .query_row(
                 "SELECT tokens FROM inference_budget_limit WHERE id=1",
                 [],
-                |r| r.get(0),
+                |r| r.get::<_, i64>(0),
             )
-            .optional()?)
+            .optional()?
+            .map(|limit| limit as u64))
     }
 
     pub fn center_usage(&self) -> Result<Value, StorageError> {
