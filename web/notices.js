@@ -13,20 +13,29 @@ export function observe(view,saved,ui,display,busy){
     await ui.api('session.seen',saved.key());
     ui.sidebar.load();
   }
-  view.watchUpdate=async()=>{
+  if(saved.watch)view.watchKey=saved.key;
+  view.watchUpdate=async(unread)=>{
     if(busy()||document.hidden||!view.isConnected)return;
     const {id,revision}=saved.key();
     const next=await ui.api('session.open',{id});
     if(!view.isConnected||busy()||saved.key().revision!==revision)return;
     if(next.revision!==revision){
       const added=next.turns.slice(saved.count());
-      if(!added.length||added.some(turn=>!turn.source))return;
+      // Withdrawals change existing notices, not the unread count or the draft.
+      const bubbles=view.querySelectorAll('.watch-notice .bubble');
+      let index=0;
+      for(const turn of next.turns.slice(0,saved.count())){
+        if(!turn.source)continue;
+        const bubble=bubbles[index++];
+        if(bubble&&bubble.textContent!==turn.reply)bubble.textContent=turn.reply;
+      }
+      if(added.some(turn=>!turn.source))return;
       const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
       for(const item of added)display(item);
       saved.commit(next);
-      if(bottom)window.scrollTo(0,document.body.scrollHeight);
+      if(added.length&&bottom)window.scrollTo(0,document.body.scrollHeight);
     }
-    await seen();
+    if(unread)await seen();
   };
   if(saved.watch&&!document.hidden)seen().catch(()=>{});
 }
@@ -37,11 +46,14 @@ export function alerts({api,toast},sidebar){
     if(!sidebar.aside.isConnected)return;
     try{
       if(!document.hidden){
-        const pending=await api('watch.badge');
-        const token=JSON.stringify(pending);
         const view=document.getElementById('content');
+        const key=view?.watchKey?.();
+        const badge=await api('watch.badge',key?{chat:key.id}:{});
+        const pending=key?badge.pending:badge;
+        const token=JSON.stringify(pending);
         const active=document.querySelector('#conversations [aria-current="page"]')?.dataset.id;
-        if(pending.some(item=>item.chat===active))await view?.watchUpdate?.();
+        const unread=pending.some(item=>item.chat===active);
+        if(unread||(key&&badge.revision>key.revision))await view?.watchUpdate?.(unread);
         else if(pending.length&&token!==previous){
           await sidebar.load();
           toast('JARVIS нашёл обновления. Откройте чат «Наблюдение».');

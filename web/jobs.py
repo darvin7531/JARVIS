@@ -431,8 +431,14 @@ class Jobs:
 
     async def handle(self, op, data, owner_core, session=None):
         if op=='watch.badge':
-            require(not data,'invalid_request')
-            return [dict(row) for row in self.db.execute('SELECT chat,max(seq) AS seq FROM watch_notices WHERE unread=1 GROUP BY chat')]
+            require(not data or (set(data)=={'chat'} and type(data['chat']) is str and len(data['chat'])<=64),
+                    'invalid_request')
+            pending = [dict(row) for row in self.db.execute(
+                'SELECT chat,max(seq) AS seq FROM watch_notices WHERE unread=1 GROUP BY chat')]
+            if not data:
+                return pending
+            active = self.db.execute('SELECT revision FROM chats WHERE id=?',(data['chat'],)).fetchone()
+            return dict(pending=pending,revision=active[0] if active else None)
         if op.startswith('watch.'):
             if (op=='watch.add' and 'initiative' in data) or (op=='watch.focus.save' and data.get('endpoint')):
                 require(not self.autonomy.stale(await owner_core('provider',{})),'stale_review')

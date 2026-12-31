@@ -9,7 +9,8 @@ import r44_browser
 
 ENDPOINT='https://cloud.example/auto/search'
 TOPIC='Godot'
-questions=['Как сделать освещение в Godot?', 'Разрабатываю игру на Godot', 'Мне больше не интересен Godot']
+questions=['Как сделать освещение в Godot?', 'Разрабатываю игру на Godot',
+           'Завтра нужно подготовить демонстрацию проекта Vega', 'Мне больше не интересен Godot']
 queries=[]
 version=0
 
@@ -64,7 +65,8 @@ def exercise(page,ok,post,state,restart,login,origin):
     def say(text):
         reply=post('chat',**{'class':'public','tier':'t2','text':text,'destination':dest,
                              'session':dict(id=None,revision=0,context=False)})
-        assert reply.ok and 'ok' in json.loads(reply.text().splitlines()[-1])
+        assert reply.ok
+        return json.loads(reply.text().splitlines()[-1])['ok']['session']
     for text in questions[:2]:
         say(text)
     before=ok('session.list')
@@ -179,7 +181,41 @@ def exercise(page,ok,post,state,restart,login,origin):
         time.sleep(.1)
     assert not ok('watch.list') and queries==[TOPIC]*7
     assert not post('watch.focus.save',**enable).ok
+
+    # Withdraw an already read note without appending a turn or reopening the composer.
+    page.goto(origin)
+    current=page.locator(f'#conversations [data-id="{chat["id"]}"]')
+    current.click()
+    bubbles=page.locator('.watch-notice .bubble')
+    expect(bubbles).to_have_text([alert['reply']])
+    with page.expect_response(lambda r:r.url==origin+'/api' and r.request.post_data_json['op']=='session.seen'
+                              and r.request.post_data_json['data']['id']==chat['id']
+                              and r.request.post_data_json['data']['revision']>chat['revision']) as seen:
+        goal=say(questions[2])
+        expect(bubbles.last).to_contain_text('Vega',timeout=14000)
+    assert seen.value.ok
+    expect(bubbles).to_have_count(2)
+    draft.fill('Сохранить черновик')
+    requests=[]
+    def record(request):
+        if request.url==origin+'/api' and request.post_data_json['op'].startswith('session.'):
+            requests.append(request.post_data_json['op'])
+    page.on('request',record)
     ok('watch.focus.save',**dict(active,policy=policy,history=False,endpoint='',public=False,analysis=None))
+    expect(bubbles).to_have_text([alert['reply'],'Записка отозвана.'],timeout=14000)
+    # Two consecutive polls bound one complete idle cycle, including response handling.
+    def badge(request):
+        return request.url==origin+'/api' and request.post_data_json['op']=='watch.badge'
+    page.wait_for_event('request',predicate=badge)
+    assert requests.count('session.open')<=1,requests
+    requests.clear()
+    page.wait_for_event('request',predicate=badge)
+    page.remove_listener('request',record)
+    assert not requests,requests
+    expect(current).to_have_attribute('aria-current','page')
+    expect(draft).to_have_value('Сохранить черновик')
+    page.goto('about:blank')
+    ok('session.delete',id=goal['id'],revision=goal['revision'])
     assert not ok('watch.focus')['history']
     ok('watch.learn',enabled=False,revision=ok('watch.interests')['revision'])
     print('R42: old chats to self-started searches, noise and mirror suppression, urgent news while away, natural opt-out OK')
