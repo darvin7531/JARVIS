@@ -25,6 +25,7 @@ def reviewed_length(db,data,recall):
 
 async def start(agent, conversations, core, session, data, *, review=False):
     recall = data.pop('recall',None)
+    prepared = data.pop('prepared',None)
     autonomous = data.pop('autonomous',False)
     require(type(autonomous) is bool,'invalid_request')
     require(set(data)=={'text','tier','destination','session','selected','class'},'invalid_request')
@@ -43,6 +44,9 @@ async def start(agent, conversations, core, session, data, *, review=False):
     config = await core('provider',{})
     require(config['kind']==dest['kind'],'provider_changed')
     owner_length = reviewed_length(conversations.db,data,recall)
+    if prepared is not None:
+        require(recall is None,'invalid_request')
+        owner_length = conversations.prepared.reviewed(data,prepared,config)
     task = dict(goal=data['text'],destination=dest,tier=data['tier'],max_output=config['max_output'],
                 steps=4,selected=selected,grants=[])
     task['class'] = 'public'
@@ -52,8 +56,10 @@ async def start(agent, conversations, core, session, data, *, review=False):
     if autonomous and not review:
         agent.state['read_public'] = True
 
+    # Snapshot consent at submission, not after a permission change in a second tab.
+    commit = conversations.begin(data,selection,owner_length=owner_length)
     def save(answer,tokens):
-        return conversations.begin(data,selection,owner_length=owner_length)(answer,tokens)
+        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not agent.state['events'])
 
     agent.save_turn = save
     return agent.launch(core)
@@ -61,6 +67,7 @@ async def start(agent, conversations, core, session, data, *, review=False):
 
 async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None):
     recall = data.pop('recall',None)
+    prepared = data.pop('prepared',None)
     require(set(data)=={'text','tier','destination','session','selected','class','background','revision'}
             and data['background'] is True and data['class']=='public'
             and type(data['revision']) is int and type(data['session']) is dict
@@ -74,6 +81,9 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None):
     lead = target(config,dict(tier=data['tier'],max_output=config['max_output']))
     require(lead['destination']==data['destination'],'provider_changed')
     owner_length = reviewed_length(conversations.db,data,recall)
+    if prepared is not None:
+        require(recall is None and not on_turn and quote is None,'invalid_request')
+        owner_length = conversations.prepared.reviewed(data,prepared,config)
     if quote is not None:
         # Only the channel can supply a verified quote, never a jobs.cloud JSON field.
         require(on_turn and recall is None and type(quote) is str and quote,'invalid_request')

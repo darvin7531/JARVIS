@@ -1,6 +1,7 @@
 """Exercise durable chat through the real owner gateway, provider and a panel restart."""
 from panel_nav import settings
 import http.server
+import r49_long_chat
 import json
 import os
 from pathlib import Path
@@ -205,6 +206,7 @@ def exercise(state, peer, start, stop):
         assert summary['used']==16 and summary['compacted']
         assert sent[0]['content']=='Другой разговор' and sent[2]['content']=='Срок сдачи: пятница'
         assert sent[-3]['content']=='Пункт 15' and len(sent)==33
+        r49_long_chat.exercise(page,ok,post,dest)
         assert not errors,errors
         assert not any(b'temporary-reply' in f.read_bytes() or b'provisional-only' in f.read_bytes()
                        for f in state.glob('sessions.sqlite3*'))

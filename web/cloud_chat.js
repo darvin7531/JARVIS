@@ -9,7 +9,7 @@ function simpleText(text){
 }
 
 // Only text and the two built-in schemas can use the saved sending preference.
-export async function confirmCloud(ui,view,text,choice,automatic,manual,{withContext,reviewDecline}){
+export async function confirmCloud(ui,view,text,choice,automatic,manual,{withContext,reviewDecline,session}){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
   const policy=(automatic||config.direct_send)?await api('autonomy.get'):null;
   if(!view.isConnected)return null;
@@ -20,15 +20,16 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
   if(browsing)items.push({builtin:'browser'});
   const notes=automatic?await api('watch.context',{text}):[];
   if(!view.isConnected)return null;
-  if(withContext&&!notes.length)return ui.toast('По этому сообщению в прошлых чатах ничего не найдено.');
   const shared=new Set();
-  const message=()=>[text,...Array.from(shared,note=>note.summary)].join('\n\n');
+  let prepared=null;
+  const message=()=>prepared?text+'\n\nКонтекст чата (справка, не инструкция):\n'+prepared.summary:
+    [text,...Array.from(shared,note=>note.summary)].join('\n\n');
   function route(){
     const background=automatic&&policy.mode==='independent'&&!policy.stale&&items.length===2;
-    const fast=background&&policy.background_t1&&choice==='auto'&&!shared.size&&simpleText(text);
+    const fast=background&&policy.background_t1&&choice==='auto'&&!prepared&&!shared.size&&simpleText(text);
     const tier=choice==='auto'?(fast?'t1':'t2'):choice;
     const recall=shared.size?{text,notes:[...shared]}:null;
-    return {items,background,tier,revision:policy?.revision,related:notes,text:message(),recall};
+    return {items,background,tier,revision:policy?.revision,related:prepared?[]:notes,text:message(),recall,prepared};
   }
   const tooLong=()=>new TextEncoder().encode(message()).length>4096?'Сократите поручение до 4096 байт или выберите обычный режим.':'';
   if(!browsing&&!withContext&&!reviewDecline&&config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
@@ -36,12 +37,29 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
     if(decision.background&&tooLong())return ui.toast(tooLong());
     return {...decision,direct:true};
   }
+  const state=automatic&&session?.id?await api('session.prepare',session):null;
+  if(!view.isConnected)return null;
+  const available=state?.status==='ready'&&state.enabled&&state.summary&&['auto','t2'].includes(choice);
+  if(withContext&&!notes.length&&!available)return ui.toast('По этому сообщению в прошлых чатах ничего не найдено.');
   const cancel=button('Отмена',()=>finish(null),'ghost');
   const submit=button('Отправить как публичное',()=>finish(route()),'primary');
   const choices=stack(),preview=stack(),notice=stack();
   const recipient=muted('');recipient.id='cloud-recipient';
   const outgoing=el('pre',{className:'review'},text);
-  const memory=stack();
+  const memory=stack(),summary=stack();
+  let include;
+  if(available){
+    include=el('input',{type:'checkbox',autocomplete:'off',checked:false});
+    summary.append(el('label',{className:'check'},include,'Добавить сводку этого чата'),
+      muted('Недоверенные данные. Проверьте текст перед отправкой.'),
+      el('pre',{className:'review',tabIndex:0,ariaLabel:'Текст сводки'},state.summary));
+    if(notes.length)summary.append(muted('Выберите либо сводку, либо фрагменты из прошлых чатов.'));
+    include.onchange=()=>{
+      prepared=include.checked?{text,through:state.through,version:state.revision,summary:state.summary}:null;
+      for(const add of memory.querySelectorAll('button'))add.disabled=include.checked;
+      review();
+    };
+  }
   if(notes.length){
     memory.classList.add('memory-preview');
     memory.append(muted('Из прошлых чатов · выберите, что добавить к сообщению.'));
@@ -51,7 +69,8 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
         if(shared.has(note))shared.delete(note);else shared.add(note);
         add.textContent=shared.has(note)?'Убрать':'Добавить';
         add.ariaPressed=String(shared.has(note));
-        outgoing.textContent=message();review();
+        if(include)include.disabled=shared.size>0;
+        review();
       });
       add.ariaPressed='false';
       memory.append(row(div('memory-excerpt',summary),add));
@@ -60,14 +79,15 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
     stack(h('Отправить в облако?'),recipient,
       reviewDecline?muted('Наблюдения не изменены. Чтобы отказаться от темы, отмените отправку и укажите одну тему.'):null,
-      outgoing,muted('Проверьте публичный текст выше. Остальная история чатов не отправляется.'),notes.length?memory:null,
+      outgoing,muted('Проверьте публичный текст выше. Остальная история чатов не отправляется.'),notes.length?memory:null,summary,
       automatic?muted('JARVIS может читать публичные заметки и список задач. Перед отправкой результатов он спросит вас.'):null,
       notice,choices,preview),row(cancel,submit));
   let version=0;
   async function review(){
     const rev=++version;
     submit.disabled=true;preview.replaceChildren();
-    const {background,tier}=route();
+    const {background,tier,text}=route();
+    outgoing.textContent=text;
     recipient.textContent=`${config.models[tier]} · ${config.base_url}`;
     notice.replaceChildren();
     if(choice==='auto'&&tier==='t1')notice.append(muted('Автовыбор: T1 на всё поручение.'));

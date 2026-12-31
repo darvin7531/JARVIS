@@ -8,6 +8,7 @@ import stat
 import time
 
 import interests
+import prepared_context
 from extensions import require
 
 
@@ -30,7 +31,7 @@ def excerpt(text, budget):
     return raw[:half].decode(errors='ignore') + mark + raw[-half:].decode(errors='ignore')
 
 
-def project(pairs, question):
+def project(pairs, question, summary=None):
     """Keep exact recent turns first; under pressure include the goal and relevant extracts."""
     if len(pairs) <= MAX_PAIRS and sum(map(size, pairs)) <= MAX_HISTORY:
         return pairs, False
@@ -42,6 +43,8 @@ def project(pairs, question):
 
     last = len(pairs) - 1
     order = [last, 0, *range(last-1, max(0, last-4), -1)]
+    if summary is not None:
+        order.append(summary)
     order.extend(sorted(range(1, last-3), key=relevance, reverse=True))
     remaining = MAX_HISTORY
     packed = {}
@@ -101,6 +104,8 @@ class Sessions:
         ''')
         if 'watch_id' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
             self.db.execute('ALTER TABLE watch_notices ADD COLUMN watch_id TEXT')
+
+        self.prepared = prepared_context.Prepared(self)
 
     async def close(self, app):
         self.db.close()
@@ -199,11 +204,23 @@ class Sessions:
                 and chat['count'] < 512, 'sessions_full')
         pairs, compacted = [], False
         if context and chat['count']:
-            rows = self.db.execute('SELECT text,reply FROM turns t WHERE chat=? AND NOT EXISTS (SELECT 1 FROM watch_notices n WHERE n.chat=t.chat AND n.seq=t.seq) ORDER BY seq', (identity,))
-            pairs, compacted = project([dict(row) for row in rows], prompt)
-            data['history'] = pairs
+            with self.db:
+                prefix,brief = prepared_context.local(self.db,identity,chat['count'])
+            # Keep goal and relevant original exchanges even when a summary is available.
+            rows = self.db.execute("""SELECT seq,text,reply FROM turns t WHERE chat=? AND NOT EXISTS
+                (SELECT 1 FROM watch_notices n WHERE n.chat=t.chat AND n.seq=t.seq) ORDER BY seq""",(identity,)).fetchall()
+            original = [dict(text=r['text'],reply=r['reply']) for r in rows]
+            marker = None
+            if brief and (len(original)>MAX_PAIRS or sum(map(size,original))>MAX_HISTORY):
+                marker = sum(r['seq']<=prefix for r in rows)
+                original.insert(marker,dict(text=prepared_context.LABEL,reply=brief))
+            pairs, compacted = project(original, prompt,marker)
+            if pairs:
+                data['history'] = pairs
 
-        def commit(reply, tokens, jobs=None, *, on_turn=None):
+        grant = self.prepared.grant(identity,data) if owner_length is None else None
+
+        def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True):
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
@@ -224,6 +241,11 @@ class Sessions:
                 if on_turn:
                     # A channel must acknowledge its inbound event in this same transaction.
                     on_turn(chat['id'],chat['count']+1)
+                if not jobs:
+                    prepared_context.record(self.db,chat['id'],chat['count']+1,
+                                            grant if plain and not on_turn else None,input_tokens)
+                elif grant is not None and not on_turn:
+                    self.db.execute('INSERT INTO prepared_jobs VALUES(?,?,?)',(chat['id'],chat['count']+1,grant))
                 meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
             if not data.get('attachments') and not data.get('files'):
                 interests.observe(self.db,chat['id'],chat['count']+1,owner_text)
@@ -287,4 +309,11 @@ def deliver(db, job):
                (reply,sum(r['tokens'] for r in rows),work['chat'],work['seq']))
     db.execute('UPDATE chats SET bytes=bytes-262144+?,revision=revision+1,updated=? WHERE id=?',
                (len(reply.encode()),time.time(),work['chat']))
+    pending = db.execute('SELECT revision FROM prepared_jobs WHERE chat=?',(work['chat'],)).fetchone()
+    grant = None
+    if pending and all(r['status']=='done' for r in rows):
+        reports = [json.loads(r['progress']) for r in rows]
+        if all(not r.get('events') and 'findings' not in r and 'sources' not in r for r in reports):
+            grant = pending[0]
     db.execute('DELETE FROM chat_work WHERE chat=?',(work['chat'],))
+    prepared_context.record(db,work['chat'],work['seq'],grant)

@@ -155,14 +155,18 @@ fn one_fragmented_proposal_or_text_only_after_metered_completion() {
     ]);
     assert_eq!(
         result,
-        [json!({"ok":{"tokens":15,"proposal":{"name":"forecast","arguments":{"city":"Paris"}}}})]
+        [json!({"ok":{"tokens":15,"input_tokens":8,
+            "proposal":{"name":"forecast","arguments":{"city":"Paris"}}}})]
     );
     assert_eq!(lab.used(), 15);
     assert!(lab.peer.accept().is_err());
     let text = chunk(json!({"content":"Sunny"}), Some("stop"));
     assert_eq!(
         lab.reply(&[text, usage(2)]),
-        [json!({"delta":"Sunny"}), json!({"ok":{"tokens":10}})]
+        [
+            json!({"delta":"Sunny"}),
+            json!({"ok":{"tokens":10,"input_tokens":8}})
+        ]
     );
     assert_eq!(lab.used(), 25);
 }

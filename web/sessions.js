@@ -1,7 +1,9 @@
 export async function sessions({api,el,row,div,button,field,input,h,muted,toast,go,explain,config,sidebar},draft,tier,requested){
   const items=await sidebar.load();
   const id=requested===undefined?items[0]?.id:requested.id;
-  let current=id?await api('session.open',{id}):{id:null,revision:0,turns:[]};
+  const item=items.find(chat=>chat.id===id);
+  const operation=item?.watch||item?.count<=32?'session.open':'session.page';
+  let current=id?await api(operation,{id}):{id:null,revision:0,turns:[]};
   const key=()=>({id:current.id,revision:current.revision});
   const open=id=>go('chat',{id});
   const error=explain;
@@ -9,6 +11,32 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
   const context=el('fieldset',{className:'session-options stack',ariaLabel:'Контекст сообщения'});
   const action=(id,label,fn,cls='')=>Object.assign(button(label,fn,cls),{id:'session-'+id});
   const checkbox=id=>el('input',{id:'session-'+id,type:'checkbox',autocomplete:'off'});
+
+  function render(thread,display){
+    thread.replaceChildren();
+    for(const turn of current.turns)display(turn);
+    let before=current.before;
+    if(!before)return;
+    const older=action('older','Показать более ранние сообщения',async()=>{
+      if(older.disabled)return;
+      older.disabled=true;
+      const snapshot=current;
+      try{
+        const page=await api('session.page',{...key(),before});
+        if(!older.isConnected||snapshot!==current)return;
+        if(page.id!==current.id||page.revision!==current.revision)throw Error('session_stale');
+        const fragment=document.createDocumentFragment();
+        for(const turn of page.turns)display(turn,fragment);
+        const anchor=older.nextElementSibling,top=anchor.getBoundingClientRect().top;
+        older.after(fragment);
+        before=page.before;
+        if(!before)older.remove();
+        window.scrollBy(0,anchor.getBoundingClientRect().top-top);
+      }catch(e){if(older.isConnected&&snapshot===current)toast(error(e))}
+      finally{older.disabled=false}
+    },'ghost');
+    thread.prepend(older);
+  }
 
   function dialog(title,...children){
     const close=button('Закрыть',()=>box.close(),'ghost');
@@ -96,7 +124,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
   }
   if(draft){
     if(local){modelChanged();tier.addEventListener('change',modelChanged)}
-    context.append(div('row spread',local?consent:muted('История чата в облако не отправляется.'),
+    context.append(div('row spread',local?consent:muted('Сводки T2 — по отдельному согласию.'),
       action('memory','Вставить заметку',memory)),report);
   }
   function update(){
@@ -123,5 +151,5 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       `Последний запрос · пар из истории: ${meta.used}${meta.compacted?' · контекст сокращён':''}`:'';
   }
   function busy(value){bar.disabled=context.disabled=value}
-  return {bar,turns:current.turns,watch:current.watch,count:()=>current.count,context,temporary,request,commit,busy,key};
+  return {bar,render,turns:current.turns,watch:current.watch,count:()=>current.count,context,temporary,request,commit,busy,key};
 }

@@ -27,7 +27,8 @@ class Preparation(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.sessions.db.close)
 
     def add(self,text,**extra):
-        data = dict(text=text,destination=DEST,tier='t2',**extra)
+        data = dict(text=text,destination=DEST,tier='t2')
+        data.update(extra)
         data['class'] = 'public'
         commit = self.sessions.begin(data,dict(self.key,context=False))
         meta = commit('Ответ на '+text,17)
@@ -50,6 +51,138 @@ class Preparation(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(state['through'],0)
         self.assertLess(state['through'],24)
         self.assertEqual(len(self.sessions.handle('session.open',{'id':self.key['id']})['turns']),24)
+
+
+    def setting(self,enabled=True):
+        p = self.sessions.prepared
+        version = p.describe(self.key,CONFIG)['revision']
+        return p.change(dict(self.key,version=version,enabled=enabled,target=DEST if enabled else None),CONFIG)
+
+    def fill(self):
+        self.add('old-private')
+        self.setting()
+        self.add('other-tier',tier='t1')
+        for n in range(16):
+            self.add(f'public-{n:02d}')
+
+    async def core(self,op,data):
+        if op=='provider':
+            return CONFIG
+        if op=='ctl.inbox':
+            return dict(paused=False)
+        if op=='panel.online':
+            return True
+        self.assertEqual(op,'panel.batch')
+        call, = data['calls']
+        self.assertEqual(call['destination'],DEST)
+        self.assertNotIn('tools',call)
+        self.calls.append(call['text'])
+        return [dict(text='Согласовано: запуск в июне.',tokens=21,input_tokens=17)]
+
+    async def test_append_during_generation_and_no_replay(self):
+        self.fill()
+        p = self.sessions.prepared
+        arrived,release = asyncio.Event(),asyncio.Event()
+        async def hold(op,data):
+            if op=='panel.batch':
+                arrived.set()
+                await release.wait()
+            return await self.core(op,data)
+        worker = asyncio.create_task(p.run(hold))
+        await asyncio.wait_for(arrived.wait(),3)
+        self.add('new-tail')
+        self.assertFalse(p.pending())
+        release.set()
+        await worker
+        self.assertEqual(len(self.calls),1)
+        self.assertIn('public-00',self.calls[0])
+        for denied in ('old-private','other-tier','public-15','new-tail'):
+            self.assertNotIn(denied,self.calls[0])
+        state = p.describe(self.key,CONFIG)
+        self.assertEqual((state['status'],state['tokens']),('ready',21))
+        self.assertIn('июне',state['summary'])
+        self.sessions.db.close()
+        self.open()
+        p = self.sessions.prepared
+        self.assertEqual(state,p.describe(self.key,CONFIG))
+        self.assertFalse(p.pending())
+        self.assertEqual(self.sessions.handle('session.open',{'id':self.key['id']})['turns'][-1]['text'],'new-tail')
+
+    async def test_revocation_at_preflight_and_after_dispatch(self):
+        for stage in ('provider','panel.batch'):
+            self.key = dict(id=None,revision=0)
+            self.fill()
+            async def stop(op,data):
+                if op==stage:
+                    self.setting(False)
+                return await self.core(op,data)
+            await self.sessions.prepared.run(stop)
+            state = self.sessions.prepared.describe(self.key,CONFIG)
+            self.assertFalse(state['enabled'])
+            self.assertNotIn('июне',state['summary'])
+            self.assertEqual(len(self.calls),int(stage=='panel.batch'))
+
+    async def test_ambiguous_dispatch_is_not_replayed(self):
+        self.fill()
+        async def interrupted(op,data):
+            if op=='panel.batch':
+                raise asyncio.CancelledError()
+            return await self.core(op,data)
+        with self.assertRaises(asyncio.CancelledError):
+            await self.sessions.prepared.run(interrupted)
+        self.sessions.db.close()
+        self.open()
+        p = self.sessions.prepared
+        self.assertFalse(p.pending())
+        self.assertEqual(p.describe(self.key,CONFIG)['status'],'failed')
+
+    async def test_second_slice_reuses_first_without_resending_old_pairs(self):
+        self.fill()
+        p = self.sessions.prepared
+        await p.run(self.core)
+        for n in range(10):
+            self.add(f'next-{n:02d}')
+        await p.run(self.core)
+        self.assertEqual(len(self.calls),2)
+        self.assertIn('июне',self.calls[1])
+        self.assertNotIn('public-00',self.calls[1])
+        self.assertIn('public-15',self.calls[1])
+        self.assertNotIn('next-09',self.calls[1])
+        state = p.describe(self.key,CONFIG)
+        self.assertEqual(state['tokens'],42)
+        self.assertFalse(p.pending())
+
+    async def test_wrong_recipient_and_paused_workspace_never_dispatch(self):
+        self.fill()
+        p = self.sessions.prepared
+        async def paused(op,data):
+            if op=='ctl.inbox':
+                return {'paused':True}
+            return await self.core(op,data)
+        await p.run(paused)
+        self.assertTrue(p.pending())
+        async def drift(op,data):
+            if op=='provider':
+                return dict(CONFIG,models={'t2':'different'})
+            return await self.core(op,data)
+        await p.run(drift)
+        self.assertEqual(self.calls,[])
+        self.assertFalse(p.pending())
+        self.assertEqual(p.describe(self.key,CONFIG)['status'],'stale')
+
+    async def test_mutated_source_invalidates_grant_and_result(self):
+        self.fill()
+        async def edit(op,data):
+            if op=='panel.batch':
+                with self.sessions.db as db:
+                    db.execute("UPDATE turns SET reply='changed' WHERE chat=? AND seq=3",(self.key['id'],))
+            return await self.core(op,data)
+        await self.sessions.prepared.run(edit)
+        state = self.sessions.prepared.describe(self.key,CONFIG)
+        self.assertNotEqual(state['status'],'ready')
+        self.assertFalse(self.sessions.prepared.pending())
+        self.sessions.handle('session.delete',self.key)
+        self.assertFalse(self.sessions.db.execute('SELECT 1 FROM prepared_context').fetchone())
 
 
 if __name__=='__main__':

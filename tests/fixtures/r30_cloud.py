@@ -1,6 +1,9 @@
 """Hosted only: Chromium → owner gateway → Core → isolated TLS peer (r30_cloud.sh)."""
 import http.server
 import r33_cloud
+import r49_tls
+import r49_controls
+import r49_cloud_preview
 import r34_watch
 import r34_browser
 import r35_route
@@ -69,6 +72,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if r49_tls.MARK in body['messages'][0]['content']:
+            return self.respond(*r49_tls.respond(body))
         if any(q in body['messages'][0]['content'] for q in (r46_telegram.GOAL,r46_telegram.QUESTION,WEB_GOAL)):
             assert body['stream'] is True and len(body['messages']) == 1
             return self.respond(*r33_cloud.respond(body, EXCERPT, r46_telegram.ANSWERS | {WEB_GOAL:WEB_RESULT}))
@@ -318,6 +323,9 @@ def exercise(page, state):
         r47_panel.exercise(ok,post,Peer,WEB_GOAL,WEB_RESULT,DEST,SELECTED,usage)
     r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel)
     r47_presence.exercise(page)
+    r49_tls.exercise(page,ok,post,DEST,Peer,restart,chat)
+    r49_controls.exercise(page)
+    r49_cloud_preview.exercise(page)
     assert not errors
 
 
