@@ -60,9 +60,14 @@ def reschedule(jobs,hour):
 async def handle(op,data,jobs,telegram,tickets,core,session):
     config=await core('provider',{})
     if op=='guide.local':
-        require(set(data)=={'text','session'} and type(data['text']) is str,'invalid_request')
+        require(set(data)-{'clarify'}=={'text','session'} and type(data['text']) is str and type(data['session']) is dict,'invalid_request')
         text=data['text'].strip()
-        local=commands.local(text,jobs.db,tickets,session)
+        follow=None
+        if 'clarify' in data:
+            require(type(data['clarify']) is str,'invalid_request')
+            chat,follow=tickets.take(session,'guide.city',{'ticket':data['clarify']})
+            require(chat==data['session'],'stale_review')
+        local=commands.local(text,jobs.db,tickets,session,chat=data['session'],follow=follow)
         if local:return local
         if text.casefold() in ('покажи очередь','мои задания','что в очереди?'):
             entries=jobs.rows()

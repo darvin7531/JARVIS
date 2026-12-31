@@ -102,6 +102,47 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.assertIn('+7°',answer['reply']);self.assertNotIn('+19',answer['reply'])
             self.assertEqual(read.await_count,2)
 
+    async def test_bound_telegram_clarification_uses_only_reviewed_query(self):
+        self.search_endpoint()
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                self.charges+=1
+                return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',return_value='{"results":[]}') as post:
+            for i,text in enumerate(('так глянь на яндексе погоду','МОСКВУ'),41):
+                await self.bot.receive(r46_gateway.update(i,text))
+            self.assertIn('Москва',self.send.await_args.args[2])
+            post.assert_not_awaited()
+            event=r46_gateway.update(43,'Подтверждаю поиск')
+            await self.bot.receive(event)
+            await self.bot.receive(event)
+            post.assert_awaited_once()
+            self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Москва site:yandex.ru')
+            self.assertEqual(self.charges,1)
+            cloud.assert_not_awaited()
+        self.assertFalse(self.jobs.rows())
+
+    async def test_read_budget_and_preference_changes_stop_followups(self):
+        import focus
+        self.search_endpoint()
+        rows=[dict(title='Расписание музея',url=f'https://site{i}.example/') for i in range(10)]
+        async def revoke(url,limit):
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint=''))
+            return url,'text/plain','Расписание музея: с 10 часов.'
+        with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=ValueError()) as read:
+            first=await self.local('Найди в интернете расписание музея')
+            result=await self.call('lookup',ticket=first['lookup'])
+            self.assertEqual(read.await_count,3)
+            self.assertEqual(self.charges,4)
+            self.assertIn('подтвердить',result['reply'])
+            read.side_effect=revoke
+            second=await self.local('Найди в интернете расписание музея')
+            with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('lookup',ticket=second['lookup'])
+            self.assertEqual(read.await_count,4)
+
     async def test_weather_failure_is_not_module_permission(self):
         self.batches=self.charges=0
         self.assertIn('город',(await self.local('Узнай погоду'))['reply'])

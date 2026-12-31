@@ -39,7 +39,7 @@ async def charge(core):
     require(await core('panel.charge',{}),'tool_budget')
 
 
-async def search(core, data, *, recent=False, discover=False):
+async def search(core, data, *, recent=False, discover=False, general=False):
     require(set(data)=={'query','endpoint','class'} and data['class']=='public','public_required')
     endpoint = address(data['endpoint'])
     require(urlsplit(endpoint).path.endswith('/search'),'invalid_source')
@@ -47,6 +47,7 @@ async def search(core, data, *, recent=False, discover=False):
     await charge(core)
     try:
         fields = dict(q=query,format='json')
+        if general:fields['categories']='general'
         if recent:
             fields['time_range'] = 'week'
         raw = await post(endpoint,fields,{'Accept':'application/json'},512*1024)

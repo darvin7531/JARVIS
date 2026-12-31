@@ -6,6 +6,7 @@ from urllib.parse import quote_plus
 import basic_tools
 import interests
 import focus
+import web_discovery as web
 import mcp_remote
 import research
 from extensions import require
@@ -25,8 +26,6 @@ LOCAL = {
     'stats':r'статистика текста:\s*(.+)',
     'json':r'форматируй json:\s*(.+)',
 }
-WEATHER = re.compile(r'(?:(?:покажи|скажи|узнай|проверь|какая) (?:мне )?)?(?:сейчас )?погод[ау]'
-                     r'(?: сейчас| сегодня)?(?: (?:в |во )?(.+?))?(?: сейчас| сегодня)?[?!.]*',re.I)
 
 
 def transform(text):
@@ -48,19 +47,7 @@ def modules(db):
     return dict(db.execute('SELECT name,steps FROM owner_modules ORDER BY name'))
 
 
-def weather(text):
-    explicit=text.casefold().endswith(' через wttr.in')
-    m=WEATHER.fullmatch(text[:-len(' через wttr.in')] if explicit else text)
-    if not m:return None
-    city=m[1] or ''
-    if (not re.fullmatch(r'[а-яёa-z]{2,30}(?:[ -][а-яёa-z]{1,25}){0,3}',city,re.I)
-            or interests.PRIVATE.search(city) or interests.LOCAL.search(city)
-            or re.search(r'завтра|недел|послезавтра|выходн|сегодня|сейчас|здесь|улице|у меня',city,re.I)):
-        city=''
-    return city,explicit
-
-
-def local(text,db,tickets,session):
+def local(text,db,tickets,session,*,chat=None,follow=None):
     if match:=transform(text):
         return dict(reply=run([match[0]],match[1]))
     if m:=MODULE.fullmatch(text):
@@ -80,20 +67,15 @@ def local(text,db,tickets,session):
     if text.casefold().startswith(('/модул','/запусти','/удали модуль')):
         return dict(reply='Команды: /модули · /запусти имя: данные · /модуль имя: описание · /удали модуль имя')
 
-    if request:=weather(text):
-        city,_=request
-        if not city:return dict(reply='Для текущей погоды укажите город, например «Погода в Казани».')
-        return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
-                    lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
-    if m:=re.fullmatch(r'(?:найди|поищи) в интернете(?:[: ]+(.+))?',text,re.I|re.S):
-        query=(m[1] or '').strip()
-        if (not query.isprintable() or not 1<=len(query.encode())<=512 or interests.PRIVATE.search(query)
-                or interests.LOCAL.search(query)):
-            return dict(reply='Укажите короткий публичный запрос без личных данных.')
-        prefs=focus.get(db)
-        if not prefs['endpoint']:return dict(reply='Укажите поисковик в разделе «Наблюдение».')
-        return dict(reply=f"Отправить «{query}» на {prefs['endpoint']}? Один вызов инструмента, без истории и модели.",
-                    lookup=tickets.issue(session,'guide.lookup',('search',query,prefs)))
+    if request:=web.question(text,follow):
+        query,city,host=request
+        if city=='':
+            return dict(reply=web.preview(db,request)[0],clarify=tickets.issue(session,'guide.city',(chat,host)))
+        if city and (host=='wttr.in' or (not host and not focus.get(db)['endpoint'])):
+            return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
+                        lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
+        reply,lookup=web.preview(db,request)
+        return dict(reply=reply,lookup=tickets.issue(session,'guide.lookup',lookup)) if lookup else dict(reply=reply)
 
 
 async def forecast(city):
@@ -108,19 +90,7 @@ async def forecast(city):
 
 
 async def lookup(core,db,kind,query,prefs):
-    if kind=='search':
-        def current():require(focus.get(db)==prefs,'stale_review')
-        async def guarded(op,args):
-            current()
-            result=await core(op,args)
-            current()
-            return result
-        require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
-        hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':query,'class':'public'},discover=True)
-        current()
-        links=[h['title']+'\n'+h['url'] for h in focus.diverse(hits)[:5]]
-        return dict(reply='Результаты поиска · страницы не проверены.\n\n'+'\n\n'.join(links) if links
-                    else 'По этому запросу ничего не нашлось.')
+    if kind=='search':return dict(reply=await web.answer(core,db,query,prefs))
     return dict(reply=await current_weather(core,query))
 
 

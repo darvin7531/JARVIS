@@ -6,6 +6,8 @@ import time
 
 import cloud_chat
 import chat_news
+import web_discovery as web
+import focus
 import owner_commands as commands
 from extensions import require
 from owner import atomic
@@ -22,6 +24,7 @@ class Telegram:
         self.sessions, self.jobs, self.core = sessions, jobs, core
         self.db = sessions.db
         self.file = state/'telegram-token.json'
+        self.search_review = None
         self.pair = Pairing()
         self.tasks = []
         self.started = False
@@ -95,6 +98,7 @@ class Telegram:
             if reset or any(new[k]!=old[k] for k in ('replies','notices','tasks','notice_text','task_text','feedback')):
                 thread.clear(self.db)
         self.panel.offer = None
+        self.search_review = None
         self.settings = new
         self.error = None
         if self.jobs.current in ids and self.jobs.runner and self.jobs.runner.state:
@@ -250,12 +254,18 @@ class Telegram:
             require(await checked('panel.online',{}),'local_only')
             request = None if quote else chat_news.intent(source[2])
             simple = None if quote else commands.transform(source[2].strip())
-            weather = None if quote else commands.weather(source[2].strip())
-            if request or simple or weather:
+            text=source[2].strip()
+            review,self.search_review=self.search_review,None
+            if quote or request or simple or not review or review[0]<time.monotonic() or review[1]!=channel['offset']:
+                review=None
+            confirm=not quote and text.casefold()=='подтверждаю поиск'
+            follow=review[2] if review else None
+            query=None if quote or request or simple or confirm else web.question(text,follow)
+            if request or simple or query or confirm:
                 config = await checked('provider',{})
                 require(self.status(config)['ready'],'stale_review')
                 require(self.channel()['offset']<=uid,'stale_review')
-                if simple or weather or request[0] in ('news','sources','filtered','saved','refresh'):
+                if simple or query or confirm or request[0] in ('news','sources','filtered','saved','refresh'):
                     # No chat transcript, tool output or quote goes to a model for a headline lookup.
                     def claim():
                         require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
@@ -264,16 +274,29 @@ class Telegram:
                     if simple:
                         answer = commands.run([simple[0]],simple[1])
                         if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
-                    elif weather:
-                        city,explicit=weather
-                        if city and explicit:
-                            claim()
-                            try:
-                                answer=await commands.current_weather(checked,city)
-                            except ValueError:
-                                answer='Погода недоступна. Проверьте подключение и лимит инструментов.'
+                    elif query or confirm:
+                        claim()
+                        if confirm:
+                            answer='Запрос устарел. Повторите поиск.'
+                            if review and review[3]:
+                                try:
+                                    answer=(await commands.lookup(checked,self.db,*review[3]))['reply']
+                                except ValueError:
+                                    answer='Поиск остановлен. Проверьте разрешения и лимит инструментов.'
                         else:
-                            answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
+                            _,city,host=query
+                            if city and host=='wttr.in':
+                                try:
+                                    answer=await commands.current_weather(checked,city)
+                                except ValueError:
+                                    answer='Погода недоступна. Проверьте подключение и лимит инструментов.'
+                            elif city and not host and not focus.get(self.db)['endpoint']:
+                                answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
+                            else:
+                                answer,lookup=web.preview(self.db,query)
+                                if city=='' or lookup:
+                                    self.search_review=(time.monotonic()+300,uid+1,host if city=='' else None,lookup)
+                                if lookup:answer+=' Для разового доступа ответьте «Подтверждаю поиск».'
                     else:
                         answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):

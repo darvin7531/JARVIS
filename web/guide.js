@@ -2,10 +2,13 @@
 export async function guide(ui,thread,draft,saved){
   const {api,config,div,row,muted,button,go,sidebar,explain}=ui;
   const text=draft.value.trim();
+  const last=thread.lastElementChild;
+  const clarify=last?.cityTicket;
+  if(clarify)delete last.cityTicket;
   const moduleRequest=text.match(/^(\/модуль [а-яёa-z][а-яёa-z0-9_-]{1,30}:\s*.+)$/i);
   const ask=moduleRequest||text.match(/^\/(?:настрой|settings)\s+(.+)$/i)||
     text.match(/^((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)$/i);
-  if(!ask&&!/^(?:\/(?:модул|запусти|удали модуль)|посчитай|вычисли|сколько будет|переведи|конвертируй|отсортируй строки|убери дубли|статистика текста|форматируй json|покажи очередь|мои задания|что в очереди|мои задачи|покажи задачи|покажи лимиты|сколько осталось токенов|остаток токенов|найди в интернете|поищи в интернете)|погод[ау]|новост|источник|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
+  if(!clarify&&!ask&&!/^(?:\/(?:модул|запусти|удали модуль)|посчитай|вычисли|сколько будет|переведи|конвертируй|отсортируй строки|убери дубли|статистика текста|форматируй json|покажи очередь|мои задания|что в очереди|мои задачи|покажи задачи|покажи лимиты|сколько осталось токенов|остаток токенов|(?:(?:ну|так) )?(?:найди|поищи|посмотри|глянь|узнай|проверь|покажи) |(?:какой )?курс |сколько стоит |часы работы |расписание рейсов )|погод[ау]|новост|источник|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
   const area=div('reply guide-answer');area.setAttribute('role','status');
   for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
   const show=(...nodes)=>{
@@ -21,7 +24,7 @@ export async function guide(ui,thread,draft,saved){
   const open=page=>page==='watch'?sidebar.watch():page==='autonomy'?document.getElementById('autonomy').click():go(page);
   let local;
   if(!ask||moduleRequest){
-    local=await api('guide.local',{text,session:{...saved.key(),context:false}});
+    local=await api('guide.local',{text,clarify,session:{...saved.key(),context:false}});
     if(!local&&!moduleRequest)return false;
     if(local?.session)saved.commit(local.session);
   }
@@ -30,6 +33,7 @@ export async function guide(ui,thread,draft,saved){
   thread.querySelector('.empty')?.remove();
   thread.append(div('bubble mine',text),area);
   if(local){
+    if(local.clarify)area.cityTicket=local.clarify;
     if(!local.lookup&&!local.ticket){show(div('bubble',local.reply));return true}
     const confirm=button(local.lookup?'Подтвердить запрос':'Удалить модуль',async()=>{
       if(!fresh())return show(muted('Запрос устарел.'));
