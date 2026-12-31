@@ -126,6 +126,21 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.notices(),expected)
         self.assertEqual(self.queue(),(None,0,0))
 
+    def test_owner_cooldown_across_topics_and_restart(self):
+        now = 12*HOUR
+        self.record(now,'urgent','first')
+        self.deliver(now)
+        self.db.close()
+        self.open()
+        other = dict(self.rule,topic='Boreal')
+        with self.db:
+            self.db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('b',1,?,1)",(json.dumps(other),))
+            self.db.execute("INSERT INTO initiatives(id,until) VALUES('b',?)",(30*initiative.DAY,))
+            initiative.record(self.db,'b',other,dict(level='urgent',updates=[dict(text='next',url=URL+'next')]),now+1)
+        self.deliver(now+2)
+        self.assertEqual([n[0] for n in self.notices()],['Atlas'])
+        self.deliver(now+HOUR)
+        self.assertEqual([n[0] for n in self.notices()],['Atlas','Boreal'])
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -321,6 +321,49 @@ class Context(unittest.TestCase):
         self.assertFalse(memory.context(self.db,'Orion'))
         self.assertFalse(self.tick(self.now))
 
+    def test_explicit_decisions_survive_recent_window_and_restart(self):
+        source = self.say('Моя цель — перенести Atlas на SQLite')
+        self.say('Предпочитаю Python')
+        thread = self.say('Как настроить освещение в Godot?')
+        for _ in range(260):
+            self.say('Как настроить освещение в Godot?',thread)
+        self.learn()
+        self.db.close()
+        self.open()
+        self.assertIn('SQLite',str(memory.context(self.db,'Atlas')))
+        self.assertIn('Python',str(memory.context(self.db,'Python')))
+        self.say('Проект Atlas завершён')
+        self.say('Больше не предпочитаю Python')
+        self.refresh()
+        self.assertFalse(memory.context(self.db,'Atlas'))
+        self.assertFalse(memory.context(self.db,'Python'))
+        self.sessions.handle('session.delete',dict(id=source,revision=self.sessions.get(source)['revision']))
+        self.refresh()
+        self.assertFalse(memory.context(self.db,'Atlas'))
+
+    def test_recall_filters_by_intent(self):
+        self.say('Моя цель — перенести Atlas на SQLite')
+        self.say('Предпочитаю Python')
+        self.say('В проекте Boreal использую Vulkan')
+        self.say('Меня интересует Godot')
+        self.learn()
+        for question,expected in [('Какие у меня цели?','Atlas'),('What are my goals?','Atlas'),
+                                  ('Напомни мои предпочтения','Python'),('Какие у меня проекты?','Boreal')]:
+            with self.subTest(question=question):
+                self.assertEqual([x['topic'] for x in memory.context(self.db,question)],[expected])
+
+    def test_distinct_goals_under_same_project(self):
+        self.say('Моя цель в проекте Atlas — подготовить экспорт CSV')
+        self.say('Моя цель в проекте Atlas — проверить импорт JSON')
+        self.learn()
+        self.assertEqual(len(memory.context(self.db,'Atlas')),2)
+        self.say('Завершил экспорт CSV в проекте Atlas')
+        self.refresh()
+        self.assertIn('JSON',str(memory.context(self.db,'Atlas')))
+        self.assertNotIn('CSV',str(memory.context(self.db,'Atlas')))
+        self.say('Проект Atlas завершён')
+        self.refresh()
+        self.assertFalse(memory.context(self.db,'Atlas'))
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

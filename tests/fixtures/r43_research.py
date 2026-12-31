@@ -128,6 +128,14 @@ class Research(unittest.IsolatedAsyncioTestCase):
         result = await study.investigate(self.core,self.plan,items,watch.lines,lambda:None)
         self.assertEqual(result,dict(level=None,updates=items,error='analysis_failed'))
 
+    async def test_corroboration_cannot_be_reassigned_to_a_different_update(self):
+        items = [dict(text='Atlas '+version,url='https://news.example/'+version) for version in ('3.2','3.3')]
+        plan = dict(self.plan,verify='https://docs.example/notes')
+        with patch.object(study,'document',return_value=(plan['verify'],'text/plain','Atlas 3.2')):
+            result = await study.investigate(self.core,plan,items,watch.lines,lambda:None)
+        self.assertEqual(self.calls,[dict(goal='Atlas',updates=['Atlas 3.2'],excerpt='Atlas 3.2')])
+        self.assertEqual(result['updates'][0]['url'],items[0]['url'])
+        self.assertIn('Для сверки',result['updates'][0]['text'])
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -241,6 +241,20 @@ class Focus(unittest.TestCase):
                                 'Godot critical bug','Godot promo code'),
                          ['Godot critical bug','Godot освещение Vulkan','Godot Vulkan','Godot release'])
 
+    def test_feedback_survives_expiry_without_stale_watch_data(self):
+        self.say('Godot')
+        row = self.active()['Godot']
+        self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value='less'))
+        with self.db:
+            self.db.execute('UPDATE interest_turns SET created=created-?',(31*initiative.DAY,))
+        self.assertFalse(self.active())
+        self.db.close()
+        self.open()
+        self.say('Godot Engine')
+        current = self.active()['Godot']
+        self.assertNotEqual(row['id'],current['id'])
+        self.assertEqual(current['feedback'],'less')
+        self.assertFalse(current['pending'] or current['notes'])
 
 if __name__=='__main__':
     unittest.main(verbosity=2)
