@@ -63,8 +63,9 @@ assert post('provider') == default
 dest = dict(kind='local', base_url='http://127.0.0.1:11434/v1', model='jarvis-tools:latest')
 settings = post('save_provider', kind='local', base_url=dest['base_url'], max_output=64,
                 models=dict.fromkeys(('t1','t2','t3'), dest['model']), limit=100000, allow_public=True)
-assert not settings['has_key']
+assert not settings['has_key'] and settings['limit_locked'] is False
 first = chat('Marigold')
+assert post('provider') == dict(settings, limit_locked=True)
 start('stop')
 assert not subprocess.check_output(['docker','compose','--env-file','/dev/null','-f','compose.yaml',
                                     '--profile','ollama','ps','-q','ollama']).strip()
@@ -73,7 +74,7 @@ with client.open(origin+'/session', timeout=10) as response:
     session = json.load(response)
     assert not session['active'] and not session['setup']
 assert post('login',password=password)['active']
-assert post('provider') == settings
+assert post('provider') == dict(settings, limit_locked=True)
 turn, = post('session.open',id=first['session']['id'])['turns']
 assert 'Marigold' in turn['reply'] and turn['model']==dest['model']
 second = chat('Redwood')
