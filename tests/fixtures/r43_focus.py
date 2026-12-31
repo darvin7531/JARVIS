@@ -53,6 +53,14 @@ class Focus(unittest.TestCase):
             focus.reconcile(self.db,self.prefs,self.now)
         return {r['topic']:r for r in self.watches.handle('watch.list',{}) if r.get('automatic') and r['enabled']}
 
+    def test_explicit_monitoring_beats_repeated_incidental_mentions(self):
+        for _ in range(4):
+            for topic in ('Godot','Unreal Engine','Space Station 14'):
+                self.message('Разрабатываю игру на '+topic)
+        self.assertEqual(len(self.active()),3)
+        self.message('Можешь отслеживать теперь новости про ИИ, про ИИ технологии?')
+        self.assertIn('искусственный интеллект',self.active())
+
     def test_rotation(self):
         for name in ('Godot','C++','Unreal Engine','C++','Unreal Engine'):
             self.say(name)

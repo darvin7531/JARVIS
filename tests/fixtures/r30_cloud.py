@@ -382,6 +382,12 @@ def exercise(page, state):
     page.click('#send')
     expect(page.locator('.guide-answer').last).to_contain_text('Наблюдение')
     assert len(Peer.seen)==count
+    page.fill('#draft','Можешь отслеживать теперь новости про ИИ, про ИИ технологии?')
+    page.click('#send')
+    expect(page.locator('.guide-answer')).to_have_count(2)
+    assert len(Peer.seen)==count
+    assert any('Можешь отслеживать теперь' in ok('session.open',id=entry['id'])['turns'][-1]['text']
+               for entry in ok('session.list') if entry['count'])
     original=ok('watch.focus')
     page.fill('#draft','/настрой Перенеси мои сводки на 17 часов')
     page.click('#send')

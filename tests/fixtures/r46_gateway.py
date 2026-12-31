@@ -103,6 +103,41 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(watch['enabled'])
         self.assertEqual(self.jobs.autonomy.saved['revision'],1)
 
+    async def test_capability_is_not_consent_and_no_topics_from_quotes(self):
+        import chat_news
+        self.allow_search()
+        for query in ('Что ты умеешь?', 'Ты теперь можешь отслеживать новости про ИИ?',
+                      'Ты можешь отслеживать новости?'):
+            self.assertEqual(chat_news.intent(query),('help',''))
+        for query in ('НовосТИ про ИИ, токен: abc','Новости про мой проект', 'Новости про ИИ и Godot'):
+            self.assertEqual(chat_news.intent(query),('news',None))
+        await self.bot.receive(update(41,'Ты теперь можешь отслеживать новости про ИИ?'))
+        await self.bot.flush()
+        self.assertIn('фоне',self.send.await_args.args[2])
+        self.assertFalse(self.jobs.rows())
+        self.assertEqual(self.db.execute('SELECT count(*) FROM interest_signals').fetchone()[0],0)
+
+    async def test_mute_only_reviewed_channel_and_never_grant(self):
+        import guide
+        await self.api('save',enabled=True,notices=True,notice_text=True,tasks=True,task_text=True,
+                       feedback=True,replies=True,current=self.status['current'])
+        request=dict(text='Выключи уведомления о находках',destination=self.status['current'],public=True)
+        plan=dict(action='mute',value='notices')
+        async def core(op,data):
+            if op=='panel.batch':return [dict(text=json.dumps(plan),tokens=9)]
+            return await self.core(op,data)
+        async def call(op,data):
+            return await guide.handle('guide.'+op,data,self.jobs,self.bot,self.jobs.extensions,core,'session')
+        preview=await call('ask',request)
+        self.assertTrue(self.bot.settings['notices'])
+        await call('apply',dict(ticket=preview['ticket']))
+        self.assertFalse(any(self.bot.settings[k] for k in ('notices','notice_text','feedback')))
+        self.assertTrue(all(self.bot.settings[k] for k in ('tasks','task_text','replies','destination')))
+        for action,value in [('enable','notices'),('digest',True),('digest',24),('open','https://invalid')]:
+            plan.update(action=action,value=value)
+            with self.assertRaisesRegex(ValueError,'invalid_plan'):await call('ask',request)
+        self.assertFalse(self.bot.settings['notices'])
+
     def allow_search(self):
         import focus
         policy=self.jobs.autonomy.saved

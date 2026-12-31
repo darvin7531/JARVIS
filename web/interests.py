@@ -396,7 +396,8 @@ def ranked(db,now):
         if not compact(topic):
             continue
         age = max(0,now-updated)//86400
-        score = 45 + 20*stated + 10*min(chats-1,3) + 15*(priority=='high') - min(age,40)
+        # A fresh explicit request outranks even four incidental chats at equal priority.
+        score = 45 + 35*stated + 10*min(chats-1,3) + 15*(priority=='high') - min(age,40)
         result.append(dict(id=key,topic=topic,priority=priority,updated=updated,score=min(100,score)))
     return sorted(result,key=lambda r:-r['score'])
 

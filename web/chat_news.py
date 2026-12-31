@@ -1,6 +1,8 @@
 """Local owner requests. Never use a model, quoted message or page to build a query."""
 import re
 
+from aiohttp import ClientError
+
 import focus
 import interests
 import research
@@ -18,10 +20,10 @@ def intent(text):
     if len(text)>512 or not text.isprintable():
         return None
     clean = ' '.join(text.split())
-    if HELP.fullmatch(clean):
-        return 'help',''
     if topic:=interests.watch_topic(clean):
         return 'track',topic
+    if HELP.fullmatch(clean) or interests.ABILITY.match(clean):
+        return 'help',''
     if match:=NEWS.fullmatch(clean):
         # Reuse the same whole-topic privacy filter and canonical names as proactive search.
         return 'news',interests.watch_topic('Отслеживай '+match[1])
@@ -45,7 +47,8 @@ async def respond(request,jobs,core,config,*,claim=None):
         return describe(prefs,ready)
     if not topic:
         return 'Укажите одну публичную тему, например «Последние новости про ИИ». Для произвольного запроса откройте «Исследование».'
-    if not prefs['history'] or not prefs['endpoint'] or not ready:
+    if not prefs['history'] or not prefs['endpoint'] or not ready or not jobs.db.execute(
+            'SELECT 1 FROM interest_profile WHERE enabled').fetchone():
         return 'Поиск не запущен. Проверьте разделы «Наблюдение» и «Автономность» в настройках JARVIS.'
     if kind=='track':
         return (f'Запрос на наблюдение: «{topic}». Учитываю его при выборе до трёх активных тем. '
@@ -62,10 +65,12 @@ async def respond(request,jobs,core,config,*,claim=None):
         claim()  # A retry after a transport failure cannot repeat a charged request.
     try:
         hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':topic,'class':'public'},recent=True)
-    except (ValueError,OSError) as exc:
+    except (ValueError,OSError,ClientError) as exc:
         if str(exc)=='tool_budget':
             return 'Лимит инструментов исчерпан. Проверьте его в разделе «Система».'
         return 'Не удалось получить новости. Проверьте поиск в разделе «Наблюдение».'
+    if prefs!=focus.get(jobs.db) or policy.stale(config):
+        return 'Настройки поиска изменились. Результаты не показаны.'
     items=[]
     for hit in hits:
         title,url=hit['title'],hit['url']

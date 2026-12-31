@@ -6,6 +6,7 @@ export async function guide(ui,thread,draft,saved){
     text.match(/^((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)$/i);
   if(!ask&&!/новост|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
   const area=div('reply guide-answer');area.setAttribute('role','status');
+  for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
   const show=(...nodes)=>{area.replaceChildren(...nodes);area.scrollIntoView({block:'nearest'})};
   const cancel=button('Отмена',()=>show(muted('Настройки не изменены.')),'ghost');
   const fresh=()=>area.isConnected&&thread.querySelector('.guide-answer:last-child')===area;

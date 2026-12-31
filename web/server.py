@@ -292,7 +292,7 @@ async def api(request):
             admission = conversations.prepared.admission(data)
         except sqlite3.Error:
             return fail('session_storage',503)
-    if jobs.preparing and op in ('chat','agent.chat','agent.start','agent.approve','agent.share','team.start',
+    if jobs.preparing and op in ('chat','guide.ask','agent.chat','agent.start','agent.approve','agent.share','team.start',
                                  'jobs.approve','jobs.share'):
         # The ledger admits one wave. Let the owner submit while an older wave settles.
         jobs.owner_waiting = True

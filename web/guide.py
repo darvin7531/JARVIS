@@ -3,6 +3,7 @@ import json
 import time
 
 import chat_news
+import interests
 import focus
 import initiative
 from extensions import require
@@ -81,6 +82,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
         return dict(reply='Сохранено. '+summary)
     require(op=='guide.ask' and set(data)=={'text','destination','public'} and data['public'] is True
             and type(data['text']) is str and 0<len(data['text'].strip())<=512,'invalid_request')
+    require(not interests.PRIVATE.search(data['text']),'invalid_request')
     require(config['configured'] and config['allow_public'] and not config['blocked'],'invalid_provider')
     before=snapshot(jobs,telegram)
     call=turn(config,'t2',min(config['max_output'],256),prompt(INSTRUCTION,dict(pages=PAGES,request=data['text'])))

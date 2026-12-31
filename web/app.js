@@ -397,7 +397,7 @@ async function chat(view,requested){
     const match=text.trim().match(/^(?:\/watch|\/наблюдение|следи за|отслеживай|наблюдай за|мониторь)(?:\s+|$)([\s\S]*)/i);
     if(match){sidebar.watch(match[1]);return true}
     // Only the local parser decides whether this is a refusal.
-    const ru=/(?:^|\s)(?:не\s*интерес|не\s+(?:следи|отслеживай|показывай|предлагай|хочу\s+видеть|сообщай)|перестань\s+(?:следить|показывать)|останови\s+наблюдение|забудь\s+)/i;
+    const ru=/(?:^|\s)(?:не\s*интерес|не\s+(?:следи|отслеживай|наблюдай|мониторь|показывай|предлагай|хочу\s+видеть|сообщай)|перестань\s+(?:следить|отслеживать|показывать)|останови\s+наблюдение|забудь\s+)/i;
     const en=/\b(?:(?:not|no\s+longer)\s+interest|(?:stop|quit)\s+(?:track|follow|show|watch)|(?:do\s+not|don['’]t)\s+(?:track|follow|show|want\s+to\s+(?:see|follow|hear))|forget\s+)/i;
     if(!ru.test(text)&&!en.test(text))return false;
     pending=true;

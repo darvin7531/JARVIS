@@ -35,6 +35,7 @@ def exercise(page, ok, url):
     save.click()
     row = dialog.locator('.watch-item')
     expect(row).to_contain_text('Atlas')
+    expect(row).to_contain_text('Добавлено вручную')
     deadline = time.monotonic() + 30
     while True:
         watch, = ok('watch.list')

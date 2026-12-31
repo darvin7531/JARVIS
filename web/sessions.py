@@ -305,13 +305,13 @@ def deliver(db, job):
         first = json.loads(rows[0]['progress'])
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
+    elif any(r['error']=='usage_pending' for r in rows):
+        reply = ('Задание не завершено. Расход токенов не подтверждён. '
+                 'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
     elif any(r['error']=='memory_denied' for r in rows):
         reply = 'Не удалось прочитать заметки. Проверьте раздел «Память» и выбранный хост. Это не поиск в интернете.'
     elif any(r['error']=='uncertain_result' for r in rows):
         reply = 'Инструмент не подтвердил результат. Проверьте выполнение в очереди перед повтором действия.'
-    elif any(r['error']=='usage_pending' for r in rows):
-        reply = ('Задание не завершено. Расход токенов не подтверждён. '
-                 'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
     else:
         error = next((r['error'] for r in rows if r['status']=='failed'),None)
         reply = ('Задание не завершено: '+error+'. Проверьте ход работы в очереди.' if error
