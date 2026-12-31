@@ -159,7 +159,7 @@ class Extensions:
                 label += ' / '+item['host']
             elif action=='browser':
                 require(web_browser.validate(args['url'])==args['url'],'invalid_source')
-                label = 'Браузер / Чтение без входа'
+                label = 'Браузер / Чтение страницы'
         else:
             require(self.tool(item),'disabled')
             label = self.current(item)['url']+' / '+item['tool']
@@ -167,8 +167,10 @@ class Extensions:
         # Present exact bytes as text: browser numbers may round and Unicode can reorder labels.
         return dict(ticket=ticket,label=label,arguments=json.dumps(args,indent=2,ensure_ascii=True),plan=plan)
 
-    async def execute(self,core,session,data,*,purpose='ext.execute'):
+    async def execute(self,core,session,data,*,purpose='ext.execute',excerpt=None):
         item,args,plan = self.take(session,purpose,data)
+        if excerpt is not None:
+            require(purpose=='agent.approve' and item==dict(builtin='browser'),'stale_review')
         if 'project' in item:
             self.project.review(item,args)
             if network_tool(item['tool']):
@@ -188,7 +190,7 @@ class Extensions:
         if 'builtin' not in item:
             return await self.dispatch(server,dict(tool=spec,name=item['tool'],arguments=args))
         if item['builtin']=='browser':
-            return await web_browser.read(args['url'])
+            return excerpt if excerpt is not None else await web_browser.read(args['url'])
         if item['builtin']=='memory':
             result = await core('ctl.notes',dict(args,host=item['host']))
         elif item['builtin']=='tasks':

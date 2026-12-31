@@ -1,4 +1,4 @@
-"""Saved cloud chat: approve an anonymous read, then share only an edited excerpt."""
+"""Saved cloud chat: share an edited public read, then cancel a private Chromium excerpt."""
 import json
 import os
 import socket
@@ -123,3 +123,40 @@ def exercise(page, ok, work, restart, chat, draft, usage, peer, requests):
         assert reads == ['/page']
         usage(sent + 2, tools + 1)
         print('R45: confirmed interactive cloud turn, anonymous read, one charge and reviewed excerpt OK')
+
+        start = len(requests)
+        interactive()
+        submit.click()
+        expect(approve).to_have_text('Прочитать без входа', timeout=20000)
+        page.locator('summary', has_text='Из моей вкладки Chromium').click()
+        card = page.locator('[data-browser-request][data-browser-id]:visible')
+        expect(card).to_have_attribute('data-browser-request', URL)
+        review = ok('agent.status')
+        assert review['status'] == 'review' and review['chat'] == saved['id']
+        browser_id = card.get_attribute('data-browser-id')
+        assert browser_id.strip() and browser_id != review['ticket']
+        field = card.locator('textarea#browser-excerpt')
+        expect(field).to_be_visible()
+        expect(field).to_have_value('')
+        private = 'Atlas 3.2 — chromium-not-for-cloud'
+        field.fill(private)
+        usage(sent + 3, tools + 1)
+        use = page.locator('#browser-use')
+        use.scroll_into_view_if_needed()
+        expect(page.locator('#toast')).to_be_hidden(timeout=8000)
+        page.screenshot(path='target/r45-excerpt.png')
+        use.click()
+        expect(result).to_be_visible(timeout=20000)
+        expect(result).to_have_value(private)
+        expect(page.locator('#agent-public')).not_to_be_checked()
+        usage(sent + 3, tools + 2)
+        page.click('#agent-cancel')
+        expect(page.locator('#send')).to_be_enabled()
+        assert ok('agent.status')['status'] == 'cancelled'
+        turn, approval = requests[start:]
+        assert turn['op'] == 'agent.chat' and turn['data']['session'] == dict(data['session'], revision=opened['revision'])
+        assert approval == dict(op='agent.approve', data=dict(id=review['id'], ticket=review['ticket'], excerpt=private))
+        assert reads == ['/page'] and private not in str(peer.seen)
+        assert ok('session.open', id=saved['id'])['count'] == opened['count']
+        usage(sent + 3, tools + 2)
+        print('R45: Chromium excerpt, one charge, cancelled without another GET or model call OK')

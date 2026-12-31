@@ -243,6 +243,23 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
       card.append(muted('Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
         row(action('approve',event.name==='browser'?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject','Отклонить',request)));
+      if(event.name==='browser'&&state.ticket){
+        const source=el('textarea',{id:'browser-excerpt',rows:4,maxLength:8000,autocomplete:'off',spellcheck:false});
+        const use=action('approve','Использовать выдержку',()=>({ ...request(),excerpt:source.value.trim() }));
+        use.id='browser-use';
+        use.disabled=true;
+        source.oninput=()=>{
+          const text=source.value.trim();
+          use.disabled=!text||new TextEncoder().encode(text).length>16384;
+        };
+        const details=el('details',{},el('summary',{},'Из моей вкладки Chromium'),stack(
+          muted('Откройте расширение JARVIS здесь, затем на странице в другой вкладке. Выделите текст и нажмите «Вставить в JARVIS».'),
+          field('Выдержка из вкладки',source),
+          muted('Панель получит только этот текст и не будет загружать страницу. Передачу модели вы подтвердите отдельно.'),row(use)));
+        details.dataset.browserRequest=JSON.parse(event.arguments).url;
+        details.dataset.browserId=state.id+':'+events.length;
+        card.append(details);
+      }
     }else{
       const draft=el('textarea',{id:'agent-result',rows:6,value:event.result,autocomplete:'off',spellcheck:false});
       const consent=checkbox('agent-public');

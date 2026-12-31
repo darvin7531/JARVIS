@@ -133,7 +133,7 @@ class Agent:
         self.observations.append(row)
         event.update(shared=value, status='sent')
 
-    async def execute(self, core):
+    async def execute(self, core, excerpt=None):
         await self.check_provider(core)
         state = self.state
         event = state['events'][-1]
@@ -142,7 +142,7 @@ class Agent:
         try:
             async with asyncio.timeout(70):
                 result = await self.extensions.execute(core, self.session, {'ticket':state.pop('ticket')},
-                                                       purpose='agent.approve')
+                                                       purpose='agent.approve', excerpt=excerpt)
         except ToolReportedError:
             # Never forward the peer's diagnostics. A new request still needs its own grant.
             event['error'] = 'tool_reported_error'
@@ -169,11 +169,11 @@ class Agent:
         event['status'] = 'share'
         state.update(status='share', ticket=secrets.token_urlsafe(24))
 
-    async def run(self, core, approved):
+    async def run(self, core, approved, excerpt=None):
         state = self.state
         try:
             if approved:
-                await self.execute(core)
+                await self.execute(core, excerpt)
             while state['status'] == 'running':
                 self.check_time()
                 catalog = self.extensions.catalog(self.selected) if self.selected else {}
@@ -240,10 +240,10 @@ class Agent:
                 reason = str(error) if isinstance(error,ValueError) and str(error) in specific else 'agent_failed'
             self.finish('failed', reason)
 
-    def launch(self, core, approved=False):
+    def launch(self, core, approved=False, excerpt=None):
         self.state.update(status='running')
         self.state.pop('notice', None)
-        self.worker = asyncio.create_task(self.run(core, approved))
+        self.worker = asyncio.create_task(self.run(core, approved, excerpt))
         return self.state
 
     async def prepare(self, core, session, data, *, specialist=None, brief=None, config=None):
@@ -328,6 +328,12 @@ class Agent:
             self.observation(data['text'])
             self.invalidate()
             return self.launch(core)
+        if op=='agent.approve' and set(data)=={'id','ticket','excerpt'}:
+            require(state['status']=='review' and state['events'][-1]['name']=='browser','stale_review')
+            value = data['excerpt']
+            require(isinstance(value,str) and value.strip() and len(value)<=8000,'invalid_request')
+            require(len(value.encode())<=16384,'too_large')
+            return self.launch(core, approved=True, excerpt=value)
         require(state['status']=='review' and set(data)=={'id','ticket'}, 'stale_review')
         if op=='agent.reject':
             self.finish('cancelled')
