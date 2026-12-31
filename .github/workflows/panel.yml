@@ -59,7 +59,7 @@ jobs:
                        tests/fixtures/r46_{transport,pairing,delivery,gateway}.py \
                        tests/fixtures/r47_{thread,content,routing}.py \
                        tests/fixtures/r48_{origin,thread,content,feedback}.py \
-                       tests/fixtures/r49_{prepared,pages,summary,results}.py; do
+                       tests/fixtures/r49_{prepared,pages,summary,results,admission}.py; do
             /usr/bin/python3 -I "$suite" || failed=1
           done
           bash tests/fixtures/r30_cloud.sh

@@ -1,5 +1,6 @@
 """Prepared history never rewrites the transcript or grants disclosure by itself."""
 import asyncio
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -108,6 +109,35 @@ class Preparation(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(p.pending())
         self.assertEqual(self.sessions.handle('session.open',{'id':self.key['id']})['turns'][-1]['text'],'new-tail')
 
+    async def test_revocation_tracks_grant_even_if_chat_advanced(self):
+        self.fill()
+        p = self.sessions.prepared
+        old = dict(self.key,version=p.describe(self.key,CONFIG)['revision'],enabled=False,target=None)
+        self.add('later')
+        self.assertFalse(p.change(old,None)['enabled'])
+        self.assertFalse(p.pending())
+        self.setting()
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            p.change(old,None)
+
+    async def test_input_pressure_must_come_from_newly_eligible_turns(self):
+        self.add('start')
+        def large():
+            data = {'class':'public','text':'T2','destination':DEST,'tier':'t2'}
+            meta = self.sessions.begin(data,dict(self.key,context=False))('answer',9001,input_tokens=9000)
+            self.key['revision'] = meta['revision']
+        large()
+        self.setting()
+        p = self.sessions.prepared
+        for n in range(7):
+            self.add(f'small-{n}')
+        self.assertFalse(p.pending())
+        large()
+        self.assertTrue(p.pending())
+        await p.run(self.core)
+        self.add('next')
+        self.assertFalse(p.pending())
+
     async def test_revocation_at_preflight_and_after_dispatch(self):
         for stage in ('provider','panel.batch'):
             self.key = dict(id=None,revision=0)
@@ -145,7 +175,11 @@ class Preparation(unittest.IsolatedAsyncioTestCase):
         await p.run(self.core)
         self.assertEqual(len(self.calls),2)
         self.assertIn('июне',self.calls[1])
-        self.assertNotIn('public-00',self.calls[1])
+        # The previous summary retains the original goal; no old pair is replayed as a new record.
+        payload = json.loads(self.calls[1].split('\n',1)[1])
+        self.assertIn('public-00',payload['previous'])
+        self.assertNotIn('public-00',str(payload['pairs']))
+        self.assertNotIn('public-04',self.calls[1])
         self.assertIn('public-15',self.calls[1])
         self.assertNotIn('next-09',self.calls[1])
         state = p.describe(self.key,CONFIG)
