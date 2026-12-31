@@ -1,12 +1,16 @@
 """Exercise the saved chat path and the idle scan without a provider."""
+import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import sys
 import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
+import focus
 import interests
 from sessions import Sessions, notice
+from watch import Watches
 
 
 def start():
@@ -142,6 +146,47 @@ with TemporaryDirectory() as state:
     assert not db.execute('SELECT 1 FROM interest_signals').fetchone()
     db.close()
 print('R42: saved owner turns, history scope, restart, ranking, veto, deletion and forget OK')
+
+
+with TemporaryDirectory() as state:
+    start()
+    policy = dict(mode='independent',revision=1)
+    watches = Watches(db,asyncio.Event(),None,SimpleNamespace(saved=policy))
+    topic = 'искусственный интеллект'
+    request = 'Можешь отслеживать теперь новости про ИИ, про ИИ технологии?'
+    for text in (request,'Отслеживай новости про ИИ и технологии ИИ','Следи за AI','Отслеживай ИИ'):
+        assert interests.watch_topic(text)==topic,text
+        assert interests.candidate(text)==(topic,1,True),text
+    assert interests.watch_topic('Отслеживай новости про Godot')=='Godot'
+    for text in ('Ты умеешь отслеживать новости?', 'Ты можешь отслеживать новости?',
+                 'Ты теперь можешь отслеживать новости про ИИ и технологии ИИ?',
+                 'Покажи новости про ИИ', 'Что нового в AI?', 'Не отслеживай новости про ИИ',
+                 'Отслеживай новости про ИИ, про Godot', 'Отслеживай новости про мой проект',
+                 'Отслеживай новости про ИИ, токен: abc', 'Меня интересуют технологии искусственного интеллекта'):
+        assert interests.watch_topic(text) is None,text
+    send(request)
+    assert not ranked()
+    prefs = focus.save(db,dict(focus.get(db),history=True,public=True,policy=1,endpoint='https://cloud.example/search'),policy)
+    scan()
+    key = ranked()[topic]['id']
+    send('Меня интересуют технологии искусственного интеллекта')
+    send('Отслеживай новости про ИИ и технологии ИИ')
+    assert [(r['id'],r['topic']) for r in interests.items(db)]==[(key,topic)]
+    assert ranked()[topic]['score']>65
+    with db:
+        focus.reconcile(db,prefs,int(time.time()))
+    rule, = watches.handle('watch.list',{})
+    assert rule['automatic'] and rule['query']==rule['topic']==topic
+    for title in ('Новые технологии ИИ','AI update','Развитие искусственного интеллекта'):
+        assert focus.mentions(focus.title_key(title),topic)
+    send('Больше не отслеживай новости про AI')
+    send('Какие новости про ИИ?')
+    send('Меня интересует ИИ?')
+    assert not ranked() and not interests.items(db)
+    send('Меня интересуют технологии искусственного интеллекта')
+    assert ranked()[topic]['id']==key
+    db.close()
+print('R42: addressed monitoring requests, canonical public topic and alias veto OK')
 
 
 with TemporaryDirectory() as state:

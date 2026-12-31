@@ -68,6 +68,41 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.status['enabled'])
         await self.api('save',enabled=True,notices=False,current=self.status['current'])
 
+    async def test_digest_review_is_single_use_and_bound_to_all_rules(self):
+        import guide, focus, initiative
+        self.allow_search()
+        settings=focus.get(self.db)
+        plan=focus.plan(settings,'Godot')
+        item=self.jobs.watches.handle('watch.add',dict(topic='Godot',url='https://news.example/',query='',
+            minutes=360,terms=[],background=True,initiative=plan,**{'class':'public'}))
+        state=self.jobs.extensions
+        request=dict(text='Сводки на 17 часов',destination=self.status['current'],public=True)
+        async def core(op,data):
+            if op=='panel.batch':
+                call,=data['calls']
+                self.assertNotIn('Godot',call['text'])
+                self.assertNotIn('news.example',call['text'])
+                return [dict(text='{"action":"digest","value":17}',tokens=8)]
+            return await self.core(op,data)
+        async def ask():
+            out=await guide.handle('guide.ask',request,self.jobs,self.bot,state,core,'owner')
+            self.assertEqual(focus.get(self.db)['digest'],9)
+            return dict(ticket=out['ticket'])
+        async def apply(data,session='owner'):
+            return await guide.handle('guide.apply',data,self.jobs,self.bot,state,core,session)
+        stale=await ask()
+        self.jobs.watches.handle('watch.pause',dict(id=item['id'],revision=item['revision']))
+        with self.assertRaisesRegex(ValueError,'stale_review'):await apply(stale)
+        fresh=await ask()
+        with self.assertRaisesRegex(ValueError,'stale_review'):await apply(fresh,'other')
+        await apply(fresh)
+        with self.assertRaisesRegex(ValueError,'stale_review'):await apply(fresh)
+        self.assertEqual(focus.get(self.db)['digest'],17)
+        watch,=self.jobs.watches.handle('watch.list',{})
+        self.assertEqual(watch['initiative'],dict(plan,digest=17))
+        self.assertFalse(watch['enabled'])
+        self.assertEqual(self.jobs.autonomy.saved['revision'],1)
+
     def allow_search(self):
         import focus
         policy=self.jobs.autonomy.saved

@@ -19,6 +19,7 @@ import {renderVoice, micButton, speakButton} from './voice.js';
 
 const $ = id => document.getElementById(id);
 const pages = {
+  welcome:['Мастер настройки'],
   home:['Обзор','M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
   chat:['Чат','M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 4V6a2 2 0 0 1 2-2 M8 10h8 M8 14h5'],
   agent:['Агент','M12 3v4 M9 3h6 M4 8h16v12H4z M8 12v2 M16 12v2 M9 17h6 M2 13h2 M20 13h2'],
@@ -142,13 +143,16 @@ function login(){
     field(setup?'Новый пароль · от 12 символов':'Пароль',password),setup?null:field('Код 2FA, если включён',code),enter);
   form.onsubmit=async e=>{
     e.preventDefault();enter.disabled=true;
-    try{session=await api(setup?'setup':'login',{password:password.value,invite:$('invite')?.value.trim(),code:code.value.trim()});await mount()}
+    try{
+      session=await api(setup?'setup':'login',{password:password.value,invite:$('invite')?.value.trim(),code:code.value.trim()});
+      await mount(setup&&session.active);
+    }
     catch(e){toast(explain(e));enter.disabled=false}
   };
   $('root').replaceChildren(div('auth',form));
 }
 let sidebar;
-async function mount(){
+async function mount(firstRun=false){
   sidebar=navigation({el,div,button,icon,api,go,pages,explain});
   const {aside,menu,backdrop,dialog}=sidebar;
   const refreshContext=()=>$('chat-context')?.refresh();
@@ -157,7 +161,10 @@ async function mount(){
   const head=el('header',{className:'row spread'},row(menu,el('h1',{id:'title'})),el('span',{id:'mode',className:'pill'}));
   const view=div('stack');view.id='content';
   $('root').replaceChildren(el('div',{id:'shell'},aside,backdrop,el('main',{},head,view),dialog));
-  try{await go('chat')}
+  const start=button(pages.welcome[0],()=>go('welcome'),'ghost');
+  start.id='welcome-start';
+  dialog.querySelector('.settings-footer').prepend(start);
+  try{await go(firstRun?'welcome':'chat')}
   finally{sidebar.enable();alerts({api,toast},sidebar)}
 }
 function ready(){return config?.configured && !config.blocked && config.allow_public && (config.kind==='local'||config.has_key)}
@@ -173,7 +180,7 @@ async function go(key,link){
   window.scrollTo(0,0);
   try{
     const render={research:renderResearch,agent:renderAgent,team:renderTeam,specialists:renderSpecialists,plans:renderPlans,experience:renderExperience}[key];
-    if(key==='models'||(key==='chat'&&!switchingChat)||render){
+    if(key==='welcome'||key==='models'||(key==='chat'&&!switchingChat)||render){
       const current=await api('provider');
       if(!view.isConnected)return;
       config=current;
@@ -181,6 +188,7 @@ async function go(key,link){
     $('mode').classList.toggle('off',!ready());
     $('mode').replaceChildren(div('dot'),ready()?mode():'Модель не активна');
     if(key==='home')await home(view);
+    else if(key==='welcome')welcome(view,link);
     else if(key==='models')models(view);
     else if(key==='chat')await chat(view,link);
     else if(render){
@@ -215,7 +223,29 @@ async function go(key,link){
   }catch(e){view.replaceChildren(div('panel stack',div('failure',explain(e)),button('Повторить',()=>go(key))))}
   finally{view.removeAttribute('aria-busy')}
 }
-function models(view){
+function welcome(view,step){
+  const guide=el('section',{id:'welcome',className:'stack'});
+  view.append(guide);
+  if(step==='next'){
+    guide.append(panel(div('accent','Шаг 2 из 2 · По желанию'),h('Что настроить ещё?'),
+      muted('В «Автономности» выберите, когда JARVIS должен спрашивать разрешение. В Telegram можно подключить бота и выбрать уведомления.'),
+      row(button('Автономность',()=>$('autonomy').click()),button('Telegram',async()=>{
+        await go('security');$('telegram')?.scrollIntoView();
+      })),
+      row(button('Завершить и открыть чат',()=>go('chat'),'primary'))));
+    return;
+  }
+  const next=()=>go('welcome','next');
+  const connect=button(ready()?'Изменить подключение':'Подключить модель',()=>{
+    guide.replaceChildren(div('accent','Шаг 1 из 2 · Подключение'));
+    models(guide,next);
+    $('kind').focus();
+  },'primary');
+  guide.append(div('panel hero',orbit(),stack(div('accent','Шаг 1 из 2'),h('Добро пожаловать в JARVIS'),
+    muted('Для ответов в чате выберите основную модель T2 из каталога API или введите её ID. Подключение можно отложить до первого разговора.'),
+    row(connect,button('Пропустить',next)))));
+}
+function models(view,next){
   const c=config,kind=select('kind',{openai:'OpenAI-совместимый',anthropic:'Anthropic Messages',local:'Локальный сервер'});
   kind.value=c.kind;
   const url=input('endpoint','url',c.base_url),key=input('key','password');key.required=false;key.autocomplete='new-password';
@@ -296,22 +326,26 @@ function models(view){
     update();note.textContent='Для запущенной Ollama из комплекта JARVIS. Проверьте лимиты и сохраните настройки.';
   });
   ollama.id='ollama-preset';
-  const submit=el('button',{id:'save',className:'primary'},'Сохранить и открыть чат');
+  const submit=el('button',{id:'save',className:'primary'},next?'Сохранить и продолжить':'Сохранить и открыть чат');
+  const cancel=next?button('Пропустить без сохранения',next,'ghost'):button('Отменить изменения',()=>go('models'),'ghost');
   const form=el('form',{className:'stack models'},
     div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
     panel(div('row spread',h('Модели по уровню задачи'),load),muted('Запросит список по указанному адресу без отправки сообщений и сохранения настроек.'),status,div('three',...ids.map((node,i)=>div('',field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node),choices[i]))),muted('Если модель одна, заполните только T2. Для простых фоновых задач укажите другую модель в T1 и включите её в «Автономности».')),
     panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),
     el('label',{className:'check'},gentle,'Щадящий режим учёта токенов'),
     muted('Если связь оборвётся или API не пришлёт расход, в лимите останется весь резерв. Чат не заблокируется, запрос не повторится. Реальный расход может отличаться.'),consent,prompt,warning,
-    row(submit,button('Отменить изменения',()=>go('models'),'ghost'))));
+    row(submit,cancel)));
   form.onsubmit=async e=>{
-    e.preventDefault();submit.disabled=true;
+    e.preventDefault();submit.disabled=cancel.disabled=true;
     const data={kind:kind.value,base_url:url.value.trim(),models:Object.fromEntries(ids.map(i=>[i.id,i.value.trim()||(kind.value==='local'?'':ids[1].value.trim())])),limit:+limit.value,max_output:+out.value,allow_public:kind.value==='local'||allow.checked};
     if(gentle.checked)data.gentle=true;
     if(!ask.checked&&allow.checked&&kind.value!=='local')data.direct_send=true;
     if(key.value&&kind.value!=='local')data.key=key.value;
-    try{config=await api('save_provider',data);key.value='';await go('chat',{id:null})}
-    catch(e){toast(explain(e))}finally{submit.disabled=false}
+    try{
+      config=await api('save_provider',data);key.value='';
+      if(view.isConnected)await (next?next():go('chat',{id:null}));
+    }
+    catch(e){toast(explain(e))}finally{submit.disabled=cancel.disabled=false}
   };view.append(form);
 }
 async function chat(view,requested){

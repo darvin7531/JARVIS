@@ -87,6 +87,10 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if 'Перенеси мои сводки на 17 часов' in body['messages'][0]['content']:
+            assert len(body['messages'])==1 and 'tools' not in body
+            assert 'digest' in str(body) and 'R49-approved' not in str(body)
+            return self.respond(dict(content='{"action":"digest","value":17}'),'stop')
         if r49_tls.MARK in body['messages'][0]['content']:
             return self.respond(*r49_tls.respond(body))
         if any(q in body['messages'][0]['content'] for q in (r46_telegram.GOAL,r46_telegram.QUESTION,WEB_GOAL)):
@@ -204,6 +208,8 @@ def exercise(page, state):
     assert post('panel.received',tab='0'*32,ticket='x').status==401
     assert post('jobs.cloud').status==401
     assert post('agent.chat').status == 401
+    assert post('guide.apply').status==401
+    assert post('guide.ask').status==401
     assert post('provider_models').status==401
     password=secrets.token_urlsafe(24)
     ok('setup', invite=(state/'invite').read_text().strip(), password=password)
@@ -370,6 +376,24 @@ def exercise(page, state):
     r49_tls.exercise(page,ok,post,DEST,Peer,restart,chat)
     r49_controls.exercise(page)
     r49_cloud_preview.exercise(page)
+    count=len(Peer.seen)
+    chat()
+    page.fill('#draft','Что ты умеешь?')
+    page.click('#send')
+    expect(page.locator('.guide-answer').last).to_contain_text('Наблюдение')
+    assert len(Peer.seen)==count
+    original=ok('watch.focus')
+    page.fill('#draft','/настрой Перенеси мои сводки на 17 часов')
+    page.click('#send')
+    page.click('#guide-ask')
+    page.wait_for_selector('#guide-apply')
+    assert len(Peer.seen)==count+1 and ok('watch.focus')==original
+    page.click('#guide-apply')
+    expect(page.locator('.guide-answer').last).to_contain_text('Сохранено')
+    assert ok('watch.focus')['digest']==17
+    assert not post('guide.apply',ticket='fake').ok
+    page.screenshot(path='target/r16-guide.png')
+    print('Panel guide: local catalog, one reviewed model call, scoped confirmation and readback')
     assert not errors
 
 
