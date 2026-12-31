@@ -72,6 +72,15 @@ fn config(kind: &str, url: &str) -> Value {
 }
 
 #[test]
+fn catalog_respects_local_only_and_never_saves_a_draft_key() {
+    let lab = Lab::new("catalog");
+    fs::write(lab.0.join("local-only"), []).unwrap();
+    let draft = json!({"kind":"openai","base_url":"https://api.example.org/v1","key":KEY});
+    assert_eq!(lab.call("provider_models", &draft)["error"], "local_only");
+    assert_eq!(lab.call("provider", &json!({}))["ok"]["configured"], false);
+}
+
+#[test]
 fn cloud_keys_are_write_only_rotatable_and_bound_to_the_exact_endpoint() {
     let lab = Lab::new("rotation");
     let initial = lab.call("provider", &json!({}));

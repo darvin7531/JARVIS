@@ -49,12 +49,26 @@ UNSHARED = 'непереданный-маркер'
 
 class Peer(http.server.BaseHTTPRequestHandler):
     seen = []
+    catalog = 0
     key = secrets.token_urlsafe(24)
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        if self.path=='/v1/models':
+            assert self.headers['Host']=='cloud.example' and not self.headers.get('Content-Length')
+            assert self.headers['Accept']=='application/json'
+            if self.headers.get('Authorization')!='Bearer '+self.key:
+                self.send_error(401)
+                return
+            Peer.catalog += 1
+            self.send_response(200)
+            self.send_header('Content-Type','application/json')
+            self.end_headers()
+            ids=['lab/atlas:2','atlas-t1','atlas-t1','<bad>',self.key,'atlas-t3']
+            self.wfile.write(json.dumps({'data':[{'id':i} for i in ids]}).encode())
+            return
         if self.path=='/page':
             return r45_chat.serve(self)
         if self.path=='/notes':
@@ -190,11 +204,40 @@ def exercise(page, state):
     assert post('panel.received',tab='0'*32,ticket='x').status==401
     assert post('jobs.cloud').status==401
     assert post('agent.chat').status == 401
+    assert post('provider_models').status==401
     password=secrets.token_urlsafe(24)
     ok('setup', invite=(state/'invite').read_text().strip(), password=password)
+    from panel_nav import settings
+    page.goto(ORIGIN)
+    settings(page,'models')
+    page.fill('#endpoint',DEST['base_url'])
+    page.fill('#key',Peer.key)
+    page.fill('#t2','')
+    assert not Peer.catalog
+    page.click('#load-models')
+    for tier in ('t1','t2','t3'):
+        menu=page.locator('#'+tier+'-choices')
+        expect(menu).to_be_visible()
+        assert menu.locator('option').evaluate_all('xs=>xs.map(x=>x.value)')==['','atlas-t1','atlas-t3','lab/atlas:2']
+        assert page.input_value('#'+tier)==('' if tier=='t2' else 'gpt-4.1-nano' if tier=='t1' else 'gpt-4.1')
+        menu.select_option('lab/atlas:2')
+        expect(page.locator('#'+tier)).to_have_value('lab/atlas:2')
+    page.fill('#t1','manual')
+    page.fill('#key','wrong')
+    expect(page.locator('#t2-choices')).to_be_hidden()
+    page.click('#load-models')
+    expect(page.locator('#catalog-status')).to_contain_text('вручную')
+    expect(page.locator('#t1')).to_have_value('manual')
+    assert not ok('provider')['configured'] and Peer.catalog==1
+    usage(0,0)
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
+    query=dict(kind=DEST['kind'],base_url=DEST['base_url'])
+    assert ok('provider_models',**query)==['atlas-t1','atlas-t3','lab/atlas:2']
+    assert not post('provider_models',**dict(query,base_url='https://cloud.example/other')).ok
+    assert Peer.catalog==2 and not Peer.seen
+    print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
     # R47 reads a baseline and two revisions of the isolated watch source.
     ok('ctl.budget', kind='tool', expected=0, limit=63, offline=True)
     ok('ctl.register', host='web')
