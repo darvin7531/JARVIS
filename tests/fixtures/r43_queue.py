@@ -174,7 +174,7 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         original = 'Продолжим работу с Godot'
         notes = initiative_context.context(self.db,original)
         self.assertEqual(len(notes),2)
-        chosen, = [item for item in notes if 'тени' in item['summary']]
+        chosen, = [item for item in notes if 'настроить тени' in item['summary']]
         message = original+'\n\n'+chosen['summary']
         data = dict(text=message,session=session,selected=cloud_chat.PUBLIC_TOOLS,background=True,
                     revision=saved['revision'],tier='t2',destination=dict(kind='openai',model='lab',base_url=config['base_url']),
@@ -194,7 +194,7 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.sessions.handle('session.delete',dict(id=chosen['chat'],revision=self.sessions.get(chosen['chat'])['revision']))
         with self.db:
             initiative_context.refresh(self.db,int(time.time()))
-        self.assertFalse(any('тени' in item['summary'] for item in initiative_context.context(self.db,original)))
+        self.assertFalse(any('настроить тени' in item['summary'] for item in initiative_context.context(self.db,original)))
         with self.assertRaisesRegex(ValueError,'stale_review'):
             await cloud_chat.enqueue(self.jobs,self.sessions,provider,data.copy())
         self.assertEqual(len(await self.api('list')),len(queued['ids']))
