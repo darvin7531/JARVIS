@@ -110,6 +110,63 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             read.return_value=b'<html>Access denied</html>'
             with self.assertRaises(ValueError):await owner_commands.forecast('New York')
 
+    async def test_one_off_steps_keep_input_local_and_in_order(self):
+        self.batches=self.charges=0
+        for command,expected in (
+            ('Убери дубли и отсортируй строки: Я\nА\nЯ','А\nЯ'),
+            ('Отсортируй строки, затем удали повторы: Я\nА\nЯ','А\nЯ'),
+            ('Удали дубликаты и посчитай строки: Я\nА\nЯ','2'),
+            ('Убери дубли и отсортируй строки:\nЯ\n/модуль private-input: а\nЯ','/модуль private-input: а\nЯ'),
+        ):
+            self.assertEqual(await self.local(command),dict(reply=expected))
+        for malformed in ('Убери дубли и разошли: private-input','Убери дубли и отсортируй строки:'):
+            self.assertIn('Не удалось',(await self.local(malformed) or {}).get('reply',''))
+        self.assertIsNone(await self.local('Объясни, как убрать дубликаты'))
+        self.assertEqual((self.charges,self.batches),(0,0))
+        self.assertFalse(self.db.execute('SELECT 1 FROM owner_modules').fetchone())
+        self.assertFalse(self.jobs.rows())
+
+    async def test_known_steps_review_locally_and_reuse_without_drafting(self):
+        self.batches=0
+        self.plan=dict(steps=['dedupe','sort'])
+        text='/модуль список: убери дубли и отсортируй строки'
+        self.assertIn('Уже умею',(await self.local('/модуль порядок: отсортируй строки') or {}).get('reply',''))
+        first=await self.local(text)
+        self.assertIn('ticket',first or {})
+        self.assertFalse(self.db.execute('SELECT 1 FROM owner_modules').fetchone())
+        self.assertNotIn('ticket',await self.call('module',text=text,public=True,destination=self.status['current']))
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.call('remove',ticket=first['ticket'])
+        second=await self.local(text)
+        await self.call('apply',ticket=second['ticket'])
+        duplicate=await self.local(text.replace('список','копия'))
+        self.assertNotIn('ticket',duplicate)
+        self.assertIn('/запусти список',duplicate['reply'])
+        self.assertEqual(self.batches,0)
+
+    async def test_telegram_reuses_but_never_manages_local_steps(self):
+        with self.db:
+            self.db.execute('INSERT INTO owner_modules VALUES(?,?)',('список',json.dumps(['dedupe','sort'])))
+        with patch('telegram.cloud_chat.enqueue') as cloud:
+            for i,text in enumerate(('/модули','/запусти список: Я\nА\nЯ','Убери дубли и отсортируй строки: Б\nА\nБ',
+                                     '/запусти нет: private-input','/модуль новый: создай','/удали модуль список'),41):
+                event=r46_gateway.update(i,text)
+                await self.bot.receive(event)
+                await self.bot.receive(event)
+            before=self.send.await_count
+            await self.bot.receive(r46_gateway.update(50,'/модули',who=r46_gateway.USER+1))
+            await self.bot.receive(r46_gateway.update(51,'/start'))
+            self.assertEqual(self.send.await_count,before)
+            cloud.assert_not_awaited()
+        replies=[call.args[2] for call in self.send.await_args_list]
+        self.assertGreaterEqual(len(replies),4)
+        self.assertIn('список:',replies[0])
+        self.assertEqual(replies[1:3],['А\nЯ','А\nБ'])
+        self.assertIn('не найден',replies[3])
+        self.assertNotIn('private-input',str(replies))
+        self.assertEqual([r[0] for r in self.db.execute('SELECT name FROM owner_modules')],['список'])
+        self.assertFalse(self.jobs.rows())
+
     async def test_owner_only_local_pipeline_and_restart(self):
         self.batches=0
         self.assertEqual((await self.local('Посчитай (2+3)*4'))['reply'],'20')
