@@ -171,7 +171,7 @@ class Sessions:
                             (title.strip(), time.time(), chat['id']))
             return self.get(chat['id'])
 
-    def begin(self, data, selection):
+    def begin(self, data, selection, *, owner_length=None):
         require(type(selection) is dict and set(selection) == {'id','revision','context'}, 'invalid_request')
         context = selection['context']
         require(type(context) is bool and data.get('class') == 'public', 'invalid_request')
@@ -179,13 +179,14 @@ class Sessions:
         require(type(dest) is dict and (not context or dest.get('kind') == 'local'), 'invalid_request')
         prompt = data.get('text')
         require(isinstance(prompt, str) and prompt.strip() and len(prompt.encode()) <= 32768, 'invalid_prompt')
+        owner_text = prompt[:owner_length]
         identity = selection['id']
         rev = revision(selection['revision'])
         total, count = self.db.execute('SELECT coalesce(sum(bytes),0),count(*) FROM chats').fetchone()
         if identity is None:
             require(rev == 0, 'session_stale')
             require(count < 256, 'sessions_full')
-            chat = dict(id=secrets.token_urlsafe(18), title=' '.join(prompt.split())[:72],
+            chat = dict(id=secrets.token_urlsafe(18), title=' '.join(owner_text.split())[:72],
                         revision=0, count=0, bytes=0)
         else:
             chat = self.get(identity, rev)
@@ -211,12 +212,16 @@ class Sessions:
                 require(changed.rowcount == 1, 'session_stale')
                 self.db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',
                     (chat['id'],chat['count']+1,dest['model'],tokens,prompt,reply))
+                if owner_length is not None:
+                    # Preserve the reviewed message, but never learn its quoted material as a new decision.
+                    self.db.execute('UPDATE interest_turns SET owner_length=? WHERE chat=? AND seq=?',
+                                    (owner_length,chat['id'],chat['count']+1))
                 if jobs:
                     self.db.execute('INSERT INTO chat_work VALUES(?,?,?)',
                                     (chat['id'],chat['count']+1,json.dumps(jobs)))
                 meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
             if not data.get('attachments') and not data.get('files'):
-                interests.observe(self.db,chat['id'],chat['count']+1,prompt)
+                interests.observe(self.db,chat['id'],chat['count']+1,owner_text)
                 if self.changed:
                     self.changed()
             return meta

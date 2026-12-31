@@ -266,7 +266,8 @@ async def api(request):
         try:
             if op in ('chat','agent.chat','jobs.cloud') and 'direct_send' in data:
                 # A second tab may have restored confirmation since the draft was submitted.
-                require(data.pop('direct_send') is True and (await core('provider',{})).get('direct_send') is True,
+                require('recall' not in data and data.pop('direct_send') is True
+                        and (await core('provider',{})).get('direct_send') is True,
                         'stale_review')
                 if op=='chat':
                     require(not {'assistant','selected','autonomous'}.intersection(data),'invalid_grant')

@@ -80,6 +80,8 @@ def setup(db):
             db.execute("ALTER TABLE interest_signals ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
             db.execute('ALTER TABLE interest_signals ADD COLUMN imported INTEGER NOT NULL DEFAULT 0')
             db.execute('ALTER TABLE interest_signals ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0')
+        if 'owner_length' not in {r[1] for r in db.execute('PRAGMA table_info(interest_turns)')}:
+            db.execute('ALTER TABLE interest_turns ADD COLUMN owner_length INTEGER')
         # Backfill existing decisions before a chat or imported evidence can disappear.
         db.execute("""INSERT INTO interest_declined(tag,cutoff)
             SELECT interest_tag(origin),max(coalesce(m.id,0)) FROM interest_signals s
@@ -253,7 +255,9 @@ def advance(db):
     now = int(time.time())
     # Count skipped rows too. Newer refusals are seen first, and live turns cannot move the cursor.
     rows = db.execute("""SELECT t.rowid,t.chat,t.seq,coalesce(m.created,0),
-                         CASE WHEN n.chat IS NULL AND (s.chat IS NULL OR s.origin='') THEN t.text END,s.origin
+                         CASE WHEN n.chat IS NULL AND (s.chat IS NULL OR s.origin='') THEN
+                            CASE WHEN m.owner_length IS NULL THEN t.text ELSE substr(t.text,1,m.owner_length) END
+                         END,s.origin
                          FROM turns t LEFT JOIN interest_turns m USING(chat,seq)
                          LEFT JOIN watch_notices n ON n.chat=t.chat AND n.seq=t.seq
                          LEFT JOIN interest_signals s ON s.chat=t.chat AND s.seq=t.seq

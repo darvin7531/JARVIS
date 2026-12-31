@@ -9,23 +9,25 @@ function simpleText(text){
 }
 
 // Only text and the two built-in schemas can use the saved sending preference.
-export async function confirmCloud(ui,view,text,choice,automatic,manual){
+export async function confirmCloud(ui,view,text,choice,automatic,manual,withContext){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
   const policy=(automatic||config.direct_send)?await api('autonomy.get'):null;
   if(!view.isConnected)return null;
   const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
   const notes=automatic?await api('watch.context',{text}):[];
   if(!view.isConnected)return null;
+  if(withContext&&!notes.length)return ui.toast('По этому сообщению в прошлых чатах ничего не найдено.');
   const shared=new Set();
-  const message=()=>[text,...shared].join('\n\n');
+  const message=()=>[text,...Array.from(shared,note=>note.summary)].join('\n\n');
   function route(){
     const background=automatic&&policy.mode==='independent'&&!policy.stale&&items.length===2;
     const fast=background&&policy.background_t1&&choice==='auto'&&!shared.size&&simpleText(text);
     const tier=choice==='auto'?(fast?'t1':'t2'):choice;
-    return {items,background,tier,revision:policy?.revision,related:notes,text:message()};
+    const recall=shared.size?{text,notes:[...shared]}:null;
+    return {items,background,tier,revision:policy?.revision,related:notes,text:message(),recall};
   }
   const tooLong=()=>new TextEncoder().encode(message()).length>4096?'Сократите поручение до 4096 байт или выберите обычный режим.':'';
-  if(config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
+  if(!withContext&&config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
     const decision=route();
     if(decision.background&&tooLong())return ui.toast(tooLong());
     return {...decision,direct:true};
@@ -39,12 +41,15 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual){
   if(notes.length){
     memory.classList.add('memory-preview');
     memory.append(muted('Из прошлых чатов · выберите, что добавить к сообщению.'));
-    for(const {summary} of notes){
+    for(const {chat,topic,summary} of notes){
+      const note={chat,topic,summary};
       const add=button('Добавить',()=>{
-        if(shared.has(summary))shared.delete(summary);else shared.add(summary);
-        add.textContent=shared.has(summary)?'Убрать':'Добавить';
+        if(shared.has(note))shared.delete(note);else shared.add(note);
+        add.textContent=shared.has(note)?'Убрать':'Добавить';
+        add.ariaPressed=String(shared.has(note));
         outgoing.textContent=message();review();
       });
+      add.ariaPressed='false';
       memory.append(row(div('memory-excerpt',summary),add));
     }
   }

@@ -5,6 +5,7 @@ import re
 import research
 from autonomy import destination
 from extensions import require
+from context_language import NEGATIVE
 from mcp_remote import document, _unique
 from plans import prompt
 from team import turn
@@ -54,6 +55,12 @@ def public_text(value):
 
 GENERIC = re.compile(r'опубликован\w*|выш(?:ел|ла|ло|ли)|релиз\w*|верси\w*|обновлен\w*|нов(?:ый|ая|ое|ые)|'
                      r'год(?:а|у|ом|ы)?|для|это|что|как|released?|published|versions?|updates?|available|new|the|and|for|with')
+DENIAL = re.compile(r"\b(?:опровер\w*|отмен\w*|отозва\w*|недоступ\w*|\w+n['’]t|denied|denies|refuted|"
+                    r"cancelled|canceled|withdrawn|retracted|unavailable|unreleased)\b",re.I)
+
+
+def disputed(text):
+    return NEGATIVE.search(text) or DENIAL.search(text)
 
 
 def terms(value):
@@ -70,7 +77,8 @@ async def verify(core,url,goal,updates,lines):
     actual,mime,body = await document(url,768*1024)
     require(actual==url)
     keywords = terms(goal)
-    fresh = [(terms(update),versions(update)) for update in updates]
+    fresh = {i:(terms(title),versions(title)) for i,title in updates.items()}
+    conflicts = set()
     best,excerpt,index = 0,'',None
     for line in lines(body,mime):
         sample = cloud_sample(line,0,360)
@@ -78,7 +86,7 @@ async def verify(core,url,goal,updates,lines):
             continue  # Do not stitch together a quote across an omitted link.
         words = terms(sample)
         numbers = versions(sample)
-        for i,(update,releases) in enumerate(fresh):
+        for i,(update,releases) in fresh.items():
             shared = words.intersection(update)
             if not shared or (keywords.intersection(update) and keywords.isdisjoint(shared)):
                 continue
@@ -87,12 +95,19 @@ async def verify(core,url,goal,updates,lines):
                 continue
             if not releases and len(shared)<2:
                 continue
-            score = len(shared)+len(words.intersection(keywords))+len(numbers.intersection(releases))
+            # A matching denial elsewhere on the page vetoes even a higher-scoring excerpt.
+            if disputed(line):
+                conflicts.add(i)
+                continue
+            # With multiple versions the shared number may belong to a dependency.
+            if releases and (len(releases)>1 or len(numbers)>1):
+                continue
+            score = len(shared)+len(words.intersection(keywords))+len(releases)
             if score>best:
                 best,excerpt,index = score,sample,i
             elif score==best and index!=i:
                 index = None
-    require(index is not None)
+    require(index is not None and index not in conflicts and not disputed(updates[index]))
     return index,excerpt
 
 
@@ -130,13 +145,21 @@ async def investigate(core,plan,updates,lines,admit):
     try:
         require(all(terms(title) for title in context['updates']))
         if plan['verify']:
-            index,excerpt = await verify(core,plan['verify'],context['goal'],context['updates'],lines)
-            context['excerpt'] = excerpt
+            # A search result can point to the approved second page itself.
+            candidates = {i:context['updates'][i] for i,item in enumerate(updates) if item['url']!=plan['verify']}
+            require(candidates)
+            index,excerpt = await verify(core,plan['verify'],context['goal'],candidates,lines)
+            context.update(updates=[candidates[index]],excerpt=excerpt)
             extra = f"\nДля сверки: «{excerpt}»\n{plan['verify']}"
             result[index] = dict(updates[index],text=updates[index]['text']+extra)
         if plan['analysis']:
             error = 'analysis_failed'
-            level,index,advice = await assess(core,plan['analysis'],context,admit)
+            level,choice,advice = await assess(core,plan['analysis'],context,admit)
+            if not plan['verify']:
+                index = choice
+            elif level=='skip' and not plan.get('select_one') and len(result)>1:
+                result.pop(index)
+                return dict(level=None,updates=result)
             result[index] = dict(result[index],text=result[index]['text']+'\n'+advice)
             if plan.get('select_one'):
                 result = [result[index]]

@@ -119,7 +119,7 @@ class Watches:
         # Compute locally at display time: no copy in transcripts, plans or provider payloads.
         if 'jobs' in turn or 'source' in turn or not focus.get(self.db)['history']:
             return
-        notes = [item for item in initiative_context.context(self.db,turn['text']) if item['chat']!=chat]
+        notes = initiative_context.context(self.db,turn['text'],exclude=chat)
         if notes:
             turn['related'] = notes
 
@@ -225,6 +225,8 @@ class Watches:
                 if op=='watch.feedback':
                     require(plan,'invalid_request')
                     initiative.feedback(self.db,row,data['value'],now)
+                    if rule.get('automatic') and data['value'] in ('more','less'):
+                        focus.remember_feedback(self.db,key,data['value'])
                 elif op=='watch.delete':
                     self.db.execute('DELETE FROM watches WHERE id=?',(key,))
                 else:

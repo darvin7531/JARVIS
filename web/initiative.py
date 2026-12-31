@@ -22,7 +22,17 @@ def setup(db):
         CREATE TABLE IF NOT EXISTS attention(
             id INTEGER PRIMARY KEY CHECK(id=1), day INTEGER DEFAULT 0, calls INTEGER DEFAULT 0);
         INSERT OR IGNORE INTO attention(id) VALUES(1);
+        CREATE INDEX IF NOT EXISTS watch_notices_created ON watch_notices(created);
     """)
+    if 'last_alert' not in {r[1] for r in db.execute('PRAGMA table_info(attention)')}:
+        with db:
+            db.execute('BEGIN')
+            db.execute('ALTER TABLE attention ADD COLUMN last_alert INTEGER NOT NULL DEFAULT 0')
+            db.execute('UPDATE attention SET last_alert=coalesce((SELECT max(last_alert) FROM initiatives),0)')
+            # A rotated topic may hold the most recent interruption.
+            if 'last_alert' in {r[1] for r in db.execute('PRAGMA table_info(focus_saved)')}:
+                db.execute('''UPDATE attention SET last_alert=max(last_alert,
+                              coalesce((SELECT max(last_alert) FROM focus_saved),0))''')
     # The paid call may have succeeded. Recover only the source evidence, never its execution.
     with db:
         interrupted = db.execute('SELECT id,investigation,notes FROM initiatives WHERE claimed=1').fetchall()
@@ -87,6 +97,10 @@ def feedback(db,row,value,now):
             stop(db,key)
 
 
+def owner_alert(db):
+    return db.execute('SELECT last_alert FROM attention').fetchone()[0]
+
+
 def next_hour(plan,now,urgent,last=0):
     if urgent and last:
         now=max(now,last+3600)
@@ -104,6 +118,8 @@ def pending(row):
         # Older queues stored only the text, URL and a shared digest deadline.
         item.setdefault('urgent',False)
         item.setdefault('due',row['deliver_at'])
+        if item['urgent']:
+            item.setdefault('queued',item['due'])
     return items
 
 
@@ -116,8 +132,9 @@ def save_queue(db,key,items,last):
 def reschedule(db,key,plan,now):
     row=db.execute('SELECT * FROM initiatives WHERE id=?',(key,)).fetchone()
     items=pending(row)
+    last=max(row['last_alert'],owner_alert(db))
     for item in items:
-        item['due']=next_hour(plan,now,item['urgent'],row['last_alert'])
+        item['due']=next_hour(plan,now,item['urgent'],last)
     save_queue(db,key,items,row['last_alert'])
 
 
@@ -150,25 +167,37 @@ def record(db,key,rule,result,now):
     db.execute('UPDATE initiatives SET investigation=NULL,claimed=0,notes=? WHERE id=?',(json.dumps(notes),key))
     if level!='note':
         urgent=level=='urgent'
-        due=next_hour(plan,now,urgent,row['last_alert'])
+        due=next_hour(plan,now,urgent,max(row['last_alert'],owner_alert(db)))
         items=pending(row)
-        items.extend(dict(u,urgent=urgent,due=due) for u in updates)
+        items.extend(dict(u,urgent=urgent,due=due,queued=now) for u in updates)
         save_queue(db,key,items,row['last_alert'])
 
 
 def deliver(db,now):
     rows=db.execute("""SELECT i.*,w.rule FROM initiatives i JOIN watches w ON w.id=i.id
-                       WHERE i.deliver_at<=? AND i.until>? AND w.due IS NOT NULL ORDER BY i.deliver_at""",(now,now)).fetchall()
-    for row in rows:
+                       WHERE i.deliver_at<=? AND i.until>? AND w.due IS NOT NULL
+                       ORDER BY i.deliver_at,i.last_alert,i.rowid""",(now,now))
+    queues=[(row,pending(row)) for row in rows]
+    if not queues:
+        return
+    # Overlapping watches can report the same finding within one digest cycle.
+    recent=db.execute('''SELECT n.source,t.reply FROM watch_notices n JOIN turns t USING(chat,seq)
+                         WHERE n.created>=?''',(now-DAY,))
+    sent={(url,text) for url,reply in recent for text in reply.split('\n\n')}
+    # Quiet hours and cooldown can give distinct arrivals the same deadline.
+    queues.sort(key=lambda q:min((item['queued'] for item in q[1] if item['urgent']),default=now))
+    owner_last=owner_alert(db)
+    for row,items in queues:
         rule=json.loads(row['rule'])
         plan,last=rule['initiative'],row['last_alert']
-        items=pending(row)
         # deliver_at controls the first batch, not later digests in the same queue.
         first=min((item['due'] for item in items),default=None)
         alerts,digest,remaining={},{},[]
-        allowed=next_hour(plan,now,True,last)
+        allowed=next_hour(plan,now,True,max(last,owner_last))
         for item in items:
             url=item['url']
+            if (url,item['text']) in sent:
+                continue
             if item['urgent']:
                 if allowed>now or (url not in alerts and len(alerts)>=5):
                     item['due']=allowed if allowed>now else next_hour(plan,now,True,now)
@@ -180,10 +209,14 @@ def deliver(db,now):
             else:
                 remaining.append(item)
                 continue
+            sent.add((url,item['text']))
             pages.setdefault(url,[]).append(item['text'])
         for prefix,pages in (('',alerts),('Сводка · ',digest)):
             updates=[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()]
             for i in range(0,len(updates),5):
                 notice(db,prefix+rule['topic'],updates[i:i+5],now)
+        if alerts:
+            owner_last=now
+            db.execute('UPDATE attention SET last_alert=?',(now,))
         save_queue(db,row['id'],remaining,now if alerts else last)
         db.execute("UPDATE watches SET error=NULL WHERE id=? AND error='sessions_full'",(row['id'],))

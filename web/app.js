@@ -147,6 +147,9 @@ let sidebar;
 async function mount(){
   sidebar=navigation({el,div,button,icon,api,go,pages,explain});
   const {aside,menu,backdrop,dialog}=sidebar;
+  const refreshContext=()=>$('chat-context')?.refresh();
+  dialog.addEventListener('close',refreshContext);
+  window.addEventListener('focus',refreshContext);
   const head=el('header',{className:'row spread'},row(menu,el('h1',{id:'title'})),el('span',{id:'mode',className:'pill'}));
   const view=div('stack');view.id='content';
   $('root').replaceChildren(el('div',{id:'shell'},aside,backdrop,el('main',{},head,view),dialog));
@@ -267,14 +270,24 @@ async function chat(view,requested){
   const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config,sidebar};
   const thread=div('thread');
   // Private recall is a local answer, never a provider turn or an implicit draft.
-  async function recall(input,send){
+  async function recall(input,send,temporary){
     const text=input.value.trim();
-    if(!/^(?:что (?:ты )?помнишь|что (?:ты )?знаешь обо мне|на ч[её]м (?:мы )?остановились|какие у меня (?:цели|проекты|предпочтения)|напомни (?:мои|на ч[её]м)|what do you remember|where did we leave off|what are my goals)(?:\s|[?.!]|$)/i.test(text))return false;
+    const query=text.replace(/\s+/g,' ').replace(/^(?:пожалуйста|please),? /i,'')
+      .replace(/^какие мои /i,'мои ').replace(/^напомни мне /i,'напомни ')
+      .replace(/^(что (?:ты )?знаешь) про меня/i,'$1 обо мне')
+      .replace(/^remind me (?:of |about )?my /i,'my ')
+      .replace(/^what is next for /i,"what's next for ")
+      .replace(/^(что дальше|какой следующий шаг) (?:для|в) /i,'$1 по ');
+    const ru=/^(?:что (?:ты )?помнишь|что (?:ты )?знаешь (?:обо мне|о моих)|на ч[её]м (?:мы )?остановились|что мы (?:решили|обсуждали)|(?:какие у меня|мои) (?:цели|проекты|предпочтения|интересы)|напомни (?:мои|на ч[её]м|что мы))(?:\s|[?.!,]|$)/i;
+    const en=/^(?:what do you remember|what do you know about (?:me|my)|where did we leave off|what did we (?:decide|discuss)|(?:what are )?my (?:goals|preferences|projects|interests))\b/i;
+    const next=/^(?:что у меня (?:дальше|в работе)(?:[?.!]| |$)|(?:что дальше|какой следующий шаг) по \S|what['’]s next for \S)/i;
+    if(!ru.test(query)&&!en.test(query)&&!next.test(query))return false;
+    if(temporary?.checked){toast('Память недоступна во временном чате. Откройте сохранённый чат.');return true}
     pending=true;
     if(send)send.disabled=true;
     try{
-      const notes=await api('watch.context',{text});
-      if(!input.isConnected||input.value.trim()!==text)return true;
+      const notes=await api('watch.context',{text:query});
+      if(!input.isConnected||temporary?.checked||input.value.trim()!==text)return true;
       thread.querySelector('.empty')?.remove();
       const answer=div('reply',muted('JARVIS · Память на сервере'));
       if(notes.length)answer.append(recalled(notes));
@@ -358,6 +371,10 @@ async function chat(view,requested){
       return;
     }
     function draw(){
+      if(turn.failed&&turn.related===null){
+        mine.textContent=turn.text;
+        answer.querySelector('.memory-links')?.remove();
+      }
       reply.textContent=turn.reply||'…';
       if(turn.failed)reply.append(div('failure',turn.failed));
       else if(turn.tokens!=null)meta.append(muted(`${fmt(turn.tokens)} токенов`),speakButton(turn.reply,helpers));
@@ -366,7 +383,7 @@ async function chat(view,requested){
   }
   const empty=div('empty',orbit(),h('Чем помочь?'));
   if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
-  const send=button('',submit,'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
+  const send=button('',()=>submit(),'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
   const cloud=config.kind!=='local';
   if(cloud&&config.direct_send){
     draft.placeholder='Публичное сообщение в облако';
@@ -376,6 +393,7 @@ async function chat(view,requested){
   const plain=el('input',{id:'text-only',type:'checkbox',autocomplete:'off'});
   const basic=el('label',{className:'check'},plain,'Только текст, без инструментов');
   const {temporary}=saved;
+  const agentMode=()=>!temporary.checked&&!plain.checked&&!tools.selection().length;
   plain.onchange=()=>{tools.consume();tools.toggle.disabled=plain.checked};
   sidebar.tools.append(h('Текущий чат'),saved.bar,field('Модель',tier),basic,saved.context,tools.toggle,tools.sheet);
   let working=false,offer;
@@ -400,23 +418,28 @@ async function chat(view,requested){
   }
 
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
-  async function submit(){
-    if(pending||working||!draft.value.trim())return;
-    if(await watch(draft,send)||(!temporary.checked&&await recall(draft,send)))return;
-    const command=draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
+  async function submit(withContext=false){
+    if(pending||working||withContext&&!agentMode())return;
+    if(!draft.value.trim()){
+      if(withContext){draft.focus();toast('Напишите сообщение, чтобы найти похожие обсуждения.')}
+      return;
+    }
+    if(!withContext&&await watch(draft,send))return;
+    if(await recall(draft,send,temporary))return;
+    const command=!withContext&&draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
     if(command){
       const page=/research|исследование/i.test(command[1])?'research':/agent|агент/i.test(command[1])?'agent':'team';
       return go(page,draft.value.trim().slice(command[0].length));
     }
-    const link=intent(draft.value);if(link)return go('extensions',link);
+    const link=!withContext&&intent(draft.value);if(link)return go('extensions',link);
     if(!cloud&&/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     const text=draft.value;
     const selected=tools.selection(),choice=tier.value,isTemporary=temporary.checked,textOnly=plain.checked;
-    const useAgent=!textOnly&&!isTemporary&&!selected.length;
+    const useAgent=agentMode();
     let consent;
     if(cloud){
       pending=send.disabled=true;
-      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected)}
+      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected,withContext)}
       catch(e){return toast(explain(e))}
       finally{pending=send.disabled=false}
       if(!consent||!view.isConnected||draft.value!==text||tier.value!==choice||selected!==tools.selection()||
@@ -425,6 +448,7 @@ async function chat(view,requested){
     const selectedTier=cloud?consent.tier:tier.value;
     const turn={text:consent?.text??text,model:config.models[selectedTier],reply:'',related:consent?.related};
     const selection=saved.request(),manual=tools.consume();
+    if(selected.length)$('chat-context')?.refresh();
     const automatic=!cloud&&useAgent;
     const interactive=cloud&&useAgent;
     offer?.remove();
@@ -435,6 +459,7 @@ async function chat(view,requested){
       const request={tier:selectedTier,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
       if(consent?.direct)request.direct_send=true;
       if(interactive){
+        if(consent.recall)request.recall=consent.recall;
         const {items:selected,background,revision}=consent;
         if(background){
           const started=await api('jobs.cloud',{...request,session:selection,selected,background,revision});
@@ -476,12 +501,29 @@ async function chat(view,requested){
         window.scrollTo(0,document.body.scrollHeight);
       }
     }catch(e){
+      if(consent?.recall&&['stale_review','session_stale'].includes(e.message)){
+        turn.text=text;turn.related=null;
+        $('chat-context')?.refresh();
+      }
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
       if((interactive||['busy','usage_pending','session_stale','stale_review'].includes(e.message))&&!draft.value)draft.value=text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
   const composer=div('panel compose',draft,mic,send);
   view.append(div('chat',thread,composer));
+  if(cloud){
+    const context=button('Из прошлых чатов',()=>submit(true));
+    context.id='chat-context';context.ariaHasPopup='dialog';context.hidden=true;
+    context.prepend(icon('M3 4v6h6 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2'));
+    context.refresh=async()=>{
+      if(!agentMode()){context.hidden=true;return}
+      try{context.hidden=!(await api('watch.focus')).history||!agentMode()}
+      catch{context.hidden=true}
+    };
+    temporary.addEventListener('change',context.refresh);
+    draft.after(context);
+    context.refresh();
+  }
   if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
   else if(cloud){
     const state=await api('agent.status');

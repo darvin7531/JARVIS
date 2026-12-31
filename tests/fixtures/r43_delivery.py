@@ -126,6 +126,62 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.notices(),expected)
         self.assertEqual(self.queue(),(None,0,0))
 
+    def test_simultaneous_alerts_keep_queue_age_and_digest(self):
+        # All three alerts have the same morning deadline, in reverse watch order.
+        with self.db:
+            for key,topic,hour in [('b','Boreal',5),('c','Cirrus',4)]:
+                rule = dict(self.rule,topic=topic)
+                self.db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,1)',(key,json.dumps(rule)))
+                self.db.execute('INSERT INTO initiatives(id,until) VALUES(?,?)',(key,30*initiative.DAY))
+                item = dict(text=topic,url=URL+key)
+                initiative.record(self.db,key,rule,dict(level='urgent',updates=[item]),hour*HOUR)
+        self.record(6*HOUR,'urgent','latest')
+        self.record(8*HOUR,'digest','daily')
+        self.deliver(9*HOUR)
+        self.assertEqual([n[0] for n in self.notices()],['Cirrus','Сводка · Atlas'])
+        self.db.close()
+        self.open()
+        self.deliver(10*HOUR)
+        self.assertEqual(self.notices()[-1],('Boreal','Boreal',URL+'b'))
+        self.deliver(11*HOUR)
+        self.assertEqual([n[1] for n in self.notices()],['Cirrus','daily','Boreal','latest'])
+
+    def test_migrate_owner_cooldown_without_resetting_quota(self):
+        now = 12*HOUR
+        with self.db:
+            self.db.execute('ALTER TABLE attention DROP COLUMN last_alert')
+            self.db.execute('UPDATE attention SET day=1,calls=7')
+            self.db.execute('UPDATE initiatives SET last_alert=?',(now-HOUR,))
+            self.db.execute("INSERT INTO focus_saved(interest,last_alert) VALUES('parked',?)",(now,))
+        self.db.close()
+        self.open()
+        self.assertEqual(tuple(self.db.execute('SELECT day,calls,last_alert FROM attention').fetchone()),(1,7,now))
+        self.record(now+1,'urgent','new')
+        self.assertEqual(self.queue(),(now+HOUR,now-HOUR,1))
+        self.deliver(now+HOUR)
+        self.assertEqual(self.notices(),[('Atlas','new',URL+'new')])
+
+    def test_shared_finding_does_not_take_another_slot(self):
+        now = 12*HOUR
+        self.record(now,'urgent','shared')
+        self.deliver(now)
+        other = dict(self.rule,topic='Boreal')
+        shared = dict(text='shared',url=URL+'shared')
+        with self.db:
+            self.db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('b',1,?,1)",(json.dumps(other),))
+            self.db.execute("INSERT INTO initiatives(id,until) VALUES('b',?)",(30*initiative.DAY,))
+            initiative.record(self.db,'b',other,dict(level='urgent',updates=[shared]),now+1)
+        self.db.close()
+        self.open()
+        self.deliver(now+HOUR)
+        self.assertEqual(self.notices(),[('Atlas','shared',shared['url'])])
+        self.assertEqual(initiative.describe(self.db,'b')['pending'],0)
+        with self.db:
+            changed = dict(shared,text='correction')
+            initiative.record(self.db,'b',other,dict(level='urgent',updates=[changed]),now+HOUR+1)
+        self.deliver(now+HOUR+1)
+        self.assertEqual(self.notices()[-1],('Boreal','correction',shared['url']))
+
     def test_owner_cooldown_across_topics_and_restart(self):
         now = 12*HOUR
         self.record(now,'urgent','first')

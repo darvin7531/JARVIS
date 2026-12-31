@@ -35,6 +35,23 @@ def setup(db):
                       SELECT interest_tag(coalesce(nullif(s.origin,''),s.topic)),f.interest,0 FROM focus_topics f
                       JOIN interest_signals s ON s.id=f.interest WHERE f.watch IS NULL
                       AND interest_tag(s.origin) NOT IN (SELECT tag FROM interest_declined)""")
+        if db.execute('PRAGMA table_info(focus_feedback)').fetchone():
+            return
+        db.execute("""CREATE TABLE focus_feedback(
+                      tag BLOB PRIMARY KEY, feedback TEXT NOT NULL CHECK(feedback IN ('more','less')))""")
+        if get(db)['endpoint']:
+            # Backfill both live and rotated watches before reconciliation can discard them.
+            db.execute("""INSERT OR IGNORE INTO focus_feedback
+                          SELECT interest_tag(json_extract(rule,'$.topic')),feedback FROM focus_topics f
+                          JOIN watches w ON f.watch=w.id JOIN initiatives i ON i.id=w.id
+                          WHERE feedback IN ('more','less') UNION ALL
+                          SELECT interest_tag(json_extract(rule,'$.topic')),feedback FROM focus_saved
+                          WHERE feedback IN ('more','less')""")
+
+
+def remember_feedback(db,key,value):
+    db.execute("""INSERT OR REPLACE INTO focus_feedback
+                  SELECT interest_tag(json_extract(rule,'$.topic')),? FROM watches WHERE id=?""",(value,key))
 
 
 def get(db):
@@ -56,6 +73,9 @@ def suppress(db,key,paused=False):
 
 
 def forget(db,interest_id):
+    db.execute("""DELETE FROM focus_feedback WHERE tag IN (
+                  SELECT interest_tag(origin) FROM interest_signals WHERE id=?
+                  UNION SELECT interest_tag(topic) FROM interest_signals WHERE id=?)""",(interest_id,interest_id))
     db.execute('DELETE FROM watches WHERE id=(SELECT watch FROM focus_topics WHERE interest=?)',(interest_id,))
     db.execute('DELETE FROM focus_topics WHERE interest=?',(interest_id,))
     db.execute('DELETE FROM focus_saved WHERE interest=?',(interest_id,))
@@ -65,6 +85,7 @@ def forget(db,interest_id):
 
 def clear(db,forget=False):
     if forget:
+        db.execute('DELETE FROM focus_feedback')
         db.execute('DELETE FROM focus_stops')
     else:
         for row in tracked(db):
@@ -136,7 +157,7 @@ def encode(rule):
 
 
 def tracked(db):
-    return db.execute("""SELECT f.interest,f.watch,w.rule,w.due,i.feedback,i.until FROM focus_topics f
+    return db.execute("""SELECT f.interest,f.watch,w.rule,w.due,i.until FROM focus_topics f
                        LEFT JOIN watches w ON f.watch=w.id LEFT JOIN initiatives i ON i.id=w.id""").fetchall()
 
 
@@ -189,25 +210,28 @@ def reconcile(db,prefs,now):
         item = topics.get(identity)
         if not key:
             db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
-        elif not item or item['topic']!=json.loads(row['rule'])['topic']:
+        elif (not item or item['topic']!=json.loads(row['rule'])['topic']
+              or (row['due'] is not None and row['until']<=now)):
             if row['due'] is None:
                 suppress(db,key,row['until']>now)
             db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
             db.execute('DELETE FROM watches WHERE id=?',(key,))
-        elif row['due'] is None or row['until']<=now:
+        elif row['due'] is None:
             paused += 1
             del topics[identity]
         else:
             active[identity] = row
-    for row in db.execute('SELECT interest,watch,rule,feedback FROM focus_saved').fetchall():
+    for row in db.execute('SELECT interest,watch,rule,until FROM focus_saved').fetchall():
         identity = row['interest']
         item = topics.get(identity)
-        if not item or item['topic']!=json.loads(row['rule'])['topic']:
+        if not item or row['until']<=now or item['topic']!=json.loads(row['rule'])['topic']:
             db.execute('DELETE FROM focus_saved WHERE interest=?',(identity,))
         else:
             saved[identity] = row
-    for identity,row in (active|saved).items():
-        topics[identity]['score'] += {'less':-40,'more':40}.get(row['feedback'],0)
+    feedback = dict(db.execute('SELECT tag,feedback FROM focus_feedback'))
+    for item in topics.values():
+        item['feedback'] = feedback.get(interests.tag(item['topic']),'')
+        item['score'] += {'less':-40,'more':40}.get(item['feedback'],0)
     manual = [json.loads(row[0]) for row in db.execute(
         'SELECT rule FROM watches WHERE id NOT IN (SELECT watch FROM focus_topics WHERE watch IS NOT NULL)')]
     reserved = {interests.tag(value) for rule in manual for value in (rule['topic'],rule['query']) if value}
@@ -245,7 +269,8 @@ def reconcile(db,prefs,now):
         if due is None:
             db.execute('DELETE FROM focus_stops WHERE tag=?',(interests.tag(topic),))
         db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,?)',(key,encode(rule),due))
-        db.execute('INSERT INTO initiatives(id,until) VALUES(?,?)',(key,now+30*initiative.DAY))
+        db.execute('INSERT INTO initiatives(id,until,feedback) VALUES(?,?,?)',
+                   (key,now+30*initiative.DAY,item['feedback']))
         db.execute('INSERT INTO focus_topics(interest,watch) VALUES(?,?)',(identity,key))
 
 
@@ -300,7 +325,8 @@ def project_terms(db,topic):
 def context_terms(db,key,topic):
     # Count distinct matching turns, never occurrences in a long prompt. Nothing leaves the server.
     target = interests.identity(topic)
-    rows = db.execute("""SELECT t.text FROM focus_topics f JOIN interest_signals s ON f.interest=s.id
+    rows = db.execute("""SELECT CASE WHEN m.owner_length IS NULL THEN t.text ELSE substr(t.text,1,m.owner_length) END
+                         FROM focus_topics f JOIN interest_signals s ON f.interest=s.id
                          JOIN turns t ON t.chat=s.chat AND t.seq=s.seq
                          JOIN interest_turns m ON m.chat=s.chat AND m.seq=s.seq
                          WHERE f.watch=? AND s.eligible=1 AND s.stated>=0 AND s.origin=?

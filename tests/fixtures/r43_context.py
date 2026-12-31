@@ -411,6 +411,13 @@ class Context(unittest.TestCase):
         self.refresh()
         self.assertIn('SQLite',str(memory.context(self.db,'Boreal')))
         self.assertIn('Python',str(memory.context(self.db,'Atlas')))
+    def test_completed_work_does_not_reopen_after_another_result(self):
+        self.say('Нужно подготовить экспорт CSV в проекте Atlas')
+        self.say('Подготовил экспорт CSV в проекте Atlas')
+        self.say('Подготовил импорт JSON в проекте Atlas')
+        self.learn()
+        self.assertFalse(memory.context(self.db,'Мои цели'))
+        self.assertFalse(memory.context(self.db,'Что дальше по Atlas?'))
 
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -116,6 +116,72 @@ class Focus(unittest.TestCase):
         self.assertFalse(self.db.execute('SELECT 1 FROM focus_saved').fetchone())
         self.assertFalse(self.db.execute('SELECT 1 FROM watches').fetchone())
 
+    def test_feedback_follows_topic_until_forgotten(self):
+        chat = self.say('Godot')
+        row = self.active()['Godot']
+        self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value='more'))
+        self.remove(chat)
+        self.assertFalse(self.active())
+        self.db.close()
+        self.open()
+        self.say('Godot Engine')
+        for topic in ('C++','SS14','Unreal Engine'):
+            self.say(topic)
+            self.say(topic)
+        rows = self.active()
+        self.assertEqual(rows.pop('Godot')['feedback'],'more')
+        row = next(iter(rows.values()))
+        self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value='less'))
+        profile = self.watches.handle('watch.interests',{})
+        key = next(i['id'] for i in profile['items'] if i['topic']=='Godot')
+        self.watches.handle('watch.forget',dict(id=key,revision=profile['revision']))
+        self.assertEqual(dict(self.db.execute('SELECT * FROM focus_feedback')),{interests.tag(row['topic']):'less'})
+        self.save(history=False,endpoint='',public=False)
+        self.assertFalse(self.db.execute('SELECT 1 FROM focus_feedback').fetchone())
+
+    def test_migrate_live_and_rotated_feedback(self):
+        self.say('Godot')
+        self.say('C++')
+        for topic,row in self.active().items():
+            value = 'less' if topic=='Godot' else 'more'
+            self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value=value))
+        self.say('SS14')
+        self.say('Unreal Engine')
+        self.assertNotIn('Godot',self.active())
+        with self.db:
+            self.db.execute('DROP TABLE focus_feedback')
+            self.db.execute('UPDATE interest_turns SET created=created-?',(31*initiative.DAY,))
+        self.db.close()
+        self.open()
+        self.assertFalse(self.active())
+        self.assertEqual(dict(self.db.execute('SELECT * FROM focus_feedback')),
+                         {interests.tag('Godot'):'less',interests.tag('C++'):'more'})
+
+    def test_renewal_before_first_tick_after_expiry(self):
+        feedback = {'Godot':'less','C++':'more'}
+        for topic in feedback:
+            self.say(topic)
+        old = self.active()
+        for topic,row in old.items():
+            self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value=feedback[topic]))
+            item = dict(text=topic+' patch',url='https://news.example/patch')
+            with self.db:
+                initiative.record(self.db,row['id'],row,dict(level='digest',updates=[item]),self.now)
+        chats = [self.say(topic) for topic in ('SS14','Unreal Engine')]
+        self.assertNotIn('Godot',self.active())
+        for chat in chats:
+            self.remove(chat)
+        with self.db:
+            self.db.execute('UPDATE interest_turns SET created=created-?',(30*initiative.DAY,))
+            self.db.execute('UPDATE initiatives SET until=?',(self.now,))
+            self.db.execute('UPDATE focus_saved SET until=?',(self.now,))
+        for topic in feedback:
+            self.say(topic)
+        rows = self.active()
+        for topic,value in feedback.items():
+            self.assertNotEqual(rows[topic]['id'],old[topic]['id'])
+            self.assertEqual((rows[topic]['feedback'],rows[topic]['notes'],rows[topic]['pending']),(value,[],0))
+
     def test_decline_and_reconsider(self):
         self.say('Godot. Освещение')
         key = self.active()['Godot']['id']
@@ -224,6 +290,16 @@ class Focus(unittest.TestCase):
         with self.db:
             self.assertFalse(initiative_context.refresh(self.db,self.now))
         self.assertEqual(focus.decide(self.db,key,'Godot',dict(level=None,updates=updates))['level'],'skip')
+
+    def test_context_ignores_attached_excerpt(self):
+        owner = 'Меня интересует Godot. Vulkan'
+        chat = self.message(owner+' Metal')
+        with self.db:
+            self.db.execute('UPDATE interest_turns SET owner_length=? WHERE chat=?',(len(owner),chat))
+        key = self.active()['Godot']['id']
+        terms = focus.context_terms(self.db,key,'Godot')
+        self.assertIn('vulkan',terms)
+        self.assertNotIn('metal',terms)
 
     def test_headlines(self):
         for topic in ('C++','Space Station 14','Godot. Освещение Vulkan Ориентир','Godot. Освещение'):

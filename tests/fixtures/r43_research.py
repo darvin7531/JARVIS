@@ -17,6 +17,7 @@ class Research(unittest.IsolatedAsyncioTestCase):
         grant = dict(current=study.destination(self.provider),tier='t1',public=True)
         self.plan = dict(goal='Atlas ?id=hidden',analysis=grant,verify='',select_one=True)
         self.calls = []
+        self.level = 'note'
         self.quote = None
 
     async def core(self,op,data):
@@ -29,7 +30,7 @@ class Research(unittest.IsolatedAsyncioTestCase):
         context = json.loads(call['text'].split('\n',1)[1])
         self.calls.append(context)
         quote = self.quote or context['updates'][-1]
-        return [dict(text=json.dumps(dict(level='note',quote=quote,advice='wait')))]
+        return [dict(text=json.dumps(dict(level=self.level,quote=quote,advice='wait')))]
 
     async def check_page(self,update,page):
         plan = dict(self.plan,verify='https://docs.example/notes')
@@ -87,6 +88,30 @@ class Research(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['error'],'verify_failed')
         self.assertEqual(self.calls,[])
 
+    async def test_search_hit_cannot_corroborate_itself(self):
+        update = dict(text='Atlas 3.2',url='https://docs.example/notes')
+        result = await self.check_page(update,'Atlas 3.2 опубликован')
+        self.assertEqual(result,dict(level=None,updates=[update],error='verify_failed'))
+        self.assertEqual(self.calls,[])
+
+        # A second hit with the same headline is still an independent source.
+        other = dict(update,url='https://news.example/3.2')
+        plan = dict(self.plan,verify=update['url'])
+        with patch.object(study,'document',return_value=(plan['verify'],'text/plain',update['text'])):
+            result = await study.investigate(self.core,plan,[update,other],watch.lines,lambda:None)
+        chosen, = result['updates']
+        self.assertEqual(chosen['url'],other['url'])
+        self.assertIn(plan['verify'],chosen['text'])
+
+    async def test_shared_dependency_version_is_not_the_release(self):
+        for title,page in (('Atlas 3.3 требует Beta 3.2','Atlas 3.2 опубликован'),
+                           ('Atlas 3.2 опубликован','Atlas 3.3 требует Beta 3.2')):
+            with self.subTest(title=title):
+                update = dict(text=title,url='https://news.example/release')
+                result = await self.check_page(update,page)
+                self.assertEqual(result,dict(level=None,updates=[update],error='verify_failed'))
+        self.assertEqual(self.calls,[])
+
     async def test_named_change_without_version(self):
         update = dict(text='Atlas меняет лицензию',url='https://news.example')
         result = await self.check_page(update,'Atlas меняет лицензию в январе')
@@ -127,6 +152,41 @@ class Research(unittest.IsolatedAsyncioTestCase):
         self.quote = 'Atlas 3.2'
         result = await study.investigate(self.core,self.plan,items,watch.lines,lambda:None)
         self.assertEqual(result,dict(level=None,updates=items,error='analysis_failed'))
+
+    async def test_denial_is_not_corroboration(self):
+        update = dict(text='Atlas 3.2 опубликован',url='https://news.example/3.2')
+        for page in ('Atlas 3.2 не опубликован','Atlas 3.2 has not been released',
+                     'Atlas 3.2 опубликован. Релиз Atlas 3.2 отменён'):
+            with self.subTest(page=page):
+                result = await self.check_page(update,page)
+                self.assertEqual(result,dict(level=None,updates=[update],error='verify_failed'))
+        denied = dict(update,text='Atlas 3.2 не опубликован')
+        result = await self.check_page(denied,update['text'])
+        self.assertEqual(result,dict(level=None,updates=[denied],error='verify_failed'))
+        self.assertEqual(self.calls,[])
+
+    async def test_manual_corroboration_keeps_other_sources(self):
+        first,second = items = [dict(text='Atlas '+v,url='https://news.example/'+v) for v in ('3.2','3.3')]
+        plan = dict(self.plan,verify='https://docs.example/notes',select_one=False)
+        excerpt = 'Atlas 3.3 опубликован'
+        page = 'Atlas 3.2 не опубликован\n'+excerpt
+
+        async def investigate():
+            with patch.object(study,'document',return_value=(plan['verify'],'text/plain',page)) as read:
+                result = await study.investigate(self.core,plan,items,watch.lines,lambda:None)
+            read.assert_awaited_once()
+            return result
+
+        result = await investigate()
+        self.assertEqual(self.calls,[dict(goal='Atlas',updates=['Atlas 3.3'],excerpt=excerpt)])
+        text = f"Atlas 3.3\nДля сверки: «{excerpt}»\n{plan['verify']}\n{study.ADVICE['wait']}"
+        self.assertEqual(result,dict(level='note',updates=[first,dict(second,text=text)]))
+
+        self.quote = first['text']
+        self.assertEqual(await investigate(),dict(level=None,updates=items,error='analysis_failed'))
+
+        self.quote,self.level = None,'skip'
+        self.assertEqual(await investigate(),dict(level=None,updates=[first]))
 
     async def test_corroboration_cannot_be_reassigned_to_a_different_update(self):
         items = [dict(text='Atlas '+version,url='https://news.example/'+version) for version in ('3.2','3.3')]

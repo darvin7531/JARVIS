@@ -5,6 +5,8 @@ import time
 from urllib.parse import parse_qs
 from playwright.sync_api import expect
 
+import r44_browser
+
 ENDPOINT='https://cloud.example/auto/search'
 TOPIC='Godot'
 questions=['Как сделать освещение в Godot?', 'Разрабатываю игру на Godot', 'Мне больше не интересен Godot']
@@ -101,6 +103,7 @@ def exercise(page,ok,post,state,restart,login,origin):
     page.screenshot(path='target/r43-context.png')
     page.keyboard.press('Escape')
     expect(draft).to_have_value('Продолжим работу с Godot')
+    r44_browser.exercise(page,ok,post,origin)
     page.goto('about:blank')
     assert ok('session.list')==before and not queries and ok('ctl.summary')['usage']==usage
     enable=dict(prefs,policy=policy,endpoint=ENDPOINT,public=True)
@@ -128,6 +131,8 @@ def exercise(page,ok,post,state,restart,login,origin):
     ok('logout')
     path=state/'sessions.sqlite3'
     with sqlite3.connect(path) as db:
+        # The previous scenario already sent an urgent alert. Advance past the shared cooldown.
+        db.execute('UPDATE attention SET last_alert=last_alert-3600 WHERE last_alert>0')
         db.execute('UPDATE watches SET due=1')
     restart(False)
     for _ in range(150):
