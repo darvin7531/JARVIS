@@ -59,7 +59,7 @@ async def start(agent, conversations, core, session, data, *, review=False):
     return agent.launch(core)
 
 
-async def enqueue(jobs, conversations, core, data):
+async def enqueue(jobs, conversations, core, data, *, on_turn=None):
     recall = data.pop('recall',None)
     require(set(data)=={'text','tier','destination','session','selected','class','background','revision'}
             and data['background'] is True and data['class']=='public'
@@ -94,5 +94,5 @@ async def enqueue(jobs, conversations, core, data):
         meta.update(autonomy=policy['revision'],cloud=True)
         if meta['id']=='assistant':
             brief['auto_reads'] = policy['limit']
-    session = jobs.enqueue(entries,chat=lambda:commit('',0,ids))
+    session = jobs.enqueue(entries,chat=lambda:commit('',0,ids,on_turn=on_turn))
     return dict(session=session,ids=ids)

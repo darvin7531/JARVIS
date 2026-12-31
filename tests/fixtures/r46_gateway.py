@@ -1,5 +1,4 @@
 """One bot, one owner, one durable turn. No external traffic or inference."""
-import asyncio
 import json
 from pathlib import Path
 import sys
@@ -120,6 +119,45 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         await self.bot.receive(update(41,'do not queue'))
         self.assertFalse(self.jobs.rows())
         self.send.assert_not_awaited()
+
+    async def test_notices_are_separate_and_never_include_contents(self):
+        from sessions import notice
+        def add():
+            with self.db:
+                notice(self.db,'private topic',[dict(text='sensitive',url='https://news.example/')],42)
+        add()
+        await self.api('save',enabled=False,notices=True,current=None)
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        await self.bot.receive(update(42,'not for cloud'))
+        self.assertFalse(self.jobs.rows())
+        add()
+        await self.bot.flush()
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        token,chat,text = self.send.await_args.args
+        self.assertEqual((token,chat),(TOKEN,USER))
+        self.assertNotRegex(text,'private|sensitive|news.example')
+
+    async def test_dropped_send_is_not_replayed(self):
+        await self.bot.receive(update(41,'question'))
+        for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+            self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='reply',tokens=7))
+        self.send.side_effect = ValueError('telegram_unavailable')
+        with self.assertRaisesRegex(ValueError,'telegram_unavailable'):
+            await self.bot.flush()
+        self.db.close()
+        self.open()
+        await self.bot.flush()
+        self.send.assert_awaited_once_with(TOKEN,USER,'reply')
+
+    async def test_disconnect_stops_polling(self):
+        self.bot.started = True
+        await self.api('disconnect')
+        try:
+            self.assertFalse(self.bot.tasks)
+        finally:
+            await self.bot.close(None)
 
     async def test_no_hidden_provider_change(self):
         self.config['models']['t2']='other'

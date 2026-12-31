@@ -7,11 +7,11 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
 # Rust resolves the absolute name; curl pins the undotted name and clears its environment.
-printf '127.0.0.1 localhost\n203.0.114.30 cloud.example cloud.example.\n' > "$work/hosts"
+printf '127.0.0.1 localhost\n203.0.114.30 cloud.example cloud.example. api.telegram.org api.telegram.org.\n' > "$work/hosts"
 key=(-newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes)
 openssl req -x509 "${key[@]}" -days 1 -subj /CN=R30-CA -keyout "$work/ca.key" -out "$work/ca.pem"
 openssl req -new "${key[@]}" -subj /CN=cloud.example -keyout "$work/peer.key" \
-    -addext subjectAltName=DNS:cloud.example |
+    -addext subjectAltName=DNS:cloud.example,DNS:api.telegram.org |
     openssl x509 -req -days 1 -copy_extensions copy -CA "$work/ca.pem" -CAkey "$work/ca.key" \
         -set_serial 2 -out "$work/peer.pem"
 

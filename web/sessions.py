@@ -201,7 +201,7 @@ class Sessions:
             pairs, compacted = project([dict(row) for row in rows], prompt)
             data['history'] = pairs
 
-        def commit(reply, tokens, jobs=None):
+        def commit(reply, tokens, jobs=None, *, on_turn=None):
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
@@ -219,6 +219,9 @@ class Sessions:
                 if jobs:
                     self.db.execute('INSERT INTO chat_work VALUES(?,?,?)',
                                     (chat['id'],chat['count']+1,json.dumps(jobs)))
+                if on_turn:
+                    # A channel must acknowledge its inbound event in this same transaction.
+                    on_turn(chat['id'],chat['count']+1)
                 meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
             if not data.get('attachments') and not data.get('files'):
                 interests.observe(self.db,chat['id'],chat['count']+1,owner_text)

@@ -1,0 +1,62 @@
+"""Pair a disposable Telegram account through the owner panel, without visiting t.me."""
+from panel_nav import settings
+from playwright.sync_api import expect
+
+
+def exercise(page, token, claim):
+    settings(page, 'security')
+    panel = page.locator('#telegram')
+
+    def button(name):
+        return panel.get_by_role('button', name=name, exact=True)
+
+    secret = panel.get_by_label('Токен от @BotFather')
+    expect(secret).to_have_attribute('type', 'password')
+    secret.fill(token)
+    button('Подключить бота').click()
+    button('Создать ссылку').click()
+    expect(secret).to_have_count(0)
+    link = panel.get_by_role('link', name='Открыть в Telegram').get_attribute('href')
+    assert link.startswith('https://t.me/') and '?start=' in link
+    claim(link)
+    confirm = button('Подтвердить привязку')
+    expect(confirm).to_have_count(0)
+    button('Обновить').click()
+    expect(confirm).to_be_disabled()
+    panel.get_by_label('Я сверил ID 12345678', exact=False).check()
+    with page.expect_response(lambda r: r.url.endswith('/api') and r.request.post_data_json['op'] == 'telegram.confirm') as confirmed:
+        confirm.click()
+    current = confirmed.value.json()['ok']['current']
+
+    chat = panel.locator('#telegram-chat')
+    notices = panel.locator('#telegram-notices')
+    save = button('Сохранить')
+    expect(chat).to_be_enabled()
+    consent = panel.locator('label:has(#telegram-chat)')
+    expect(consent).to_contain_text(current['base_url'])
+    expect(consent).to_contain_text(current['model'])
+    expect(chat).not_to_be_checked()
+    expect(notices).not_to_be_checked()
+    expect(save).to_be_disabled()
+    notices.check()
+    expect(chat).not_to_be_checked()
+    expect(save).to_be_enabled()
+    chat.check()
+    save.click()
+    expect(panel.get_by_role('status')).to_have_text('Сохранено')
+    settings(page, 'security')
+    expect(panel).to_contain_text('ID 12345678')
+    expect(chat).to_be_checked()
+    expect(notices).to_be_checked()
+    expect(save).to_be_disabled()
+    desktop = page.viewport_size
+    for suffix, size in [('', desktop), ('-mobile', dict(width=390, height=844))]:
+        page.set_viewport_size(size)
+        panel.evaluate("p => p.scrollIntoView({block:'center'})")
+        assert panel.evaluate('p => p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth')
+        page.screenshot(path=f'target/r46-telegram{suffix}.png')
+    page.set_viewport_size(desktop)
+    if desktop['width'] <= 800:
+        page.click('header .menu')
+    page.click('#session-new')
+    page.wait_for_selector('#draft')

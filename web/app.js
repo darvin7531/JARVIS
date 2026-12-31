@@ -11,6 +11,7 @@ import {renderProject} from './project.js';
 import {sessions} from './sessions.js';
 import {renderAgent} from './agent.js';
 import {renderTeam} from './team.js';
+import {renderTelegram} from './telegram.js';
 import {extensionUI, intent} from './extensions.js';
 import {renderControls} from './controls.js';
 import {renderVoice, micButton, speakButton} from './voice.js';
@@ -207,7 +208,7 @@ async function go(key,link){
           link('Supertonic 3 · Open RAIL-M','https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE')),row(install)));
       }
     }
-    else if(key==='security')security(view);
+    else if(key==='security')await security(view);
     else await renderControls(key,view,helpers);
   }catch(e){view.replaceChildren(div('panel stack',div('failure',explain(e)),button('Повторить',()=>go(key))))}
   finally{view.removeAttribute('aria-busy')}
@@ -592,11 +593,14 @@ function security(view){
       }else{session=result;toast('Настройки безопасности сохранены');await go('security')}
     }catch(e){toast(explain(e))}
   });
+  const telegram=el('fieldset',{id:'telegram',className:'panel stack',ariaLabel:'Telegram'});
   view.append(panel(h('Защита аккаунта'),muted('Владелец · один активный сеанс. Повторный вход завершит предыдущий.'),
     field('Текущий пароль',pass),session.twofactor?field('Код приложения',code):null,
     row(div('pill',session.twofactor?'2FA включена':'2FA выключена'),session.twofactor?action('Отключить 2FA','otp.disable'):action('Настроить 2FA','otp.begin')),box,
     field('Новый пароль · от 12 символов',next),row(action('Сменить пароль','password'))),
+    telegram,
     panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Сохранённые чаты, фоновые задания и их результаты хранятся на сервере. История передаётся только локальной модели с вашего согласия. В режиме JARVIS она также видит доступные инструменты, имена специалистов и навыков.'),row(button('Настроить отправку',()=>go('models')))));
+  return renderTelegram(telegram,{api,el,div,row,button,field,input,muted});
 }
 try{session=await (await fetch('/session')).json();if(session.active)await mount();else login()}
 catch{ $('root').replaceChildren(div('auth',panel(h('Нет связи с сервером'),button('Повторить',()=>location.reload())))) }

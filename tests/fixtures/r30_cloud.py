@@ -12,6 +12,7 @@ import r42_browser
 import r43_gateway
 import r43_browser
 import r45_chat
+import r46_telegram
 import r37_browser
 import r37_research
 import json
@@ -54,6 +55,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         r34_watch.serve(self)
 
     def do_POST(self):
+        if self.headers['Host'] == 'api.telegram.org':
+            return r46_telegram.serve(self)
         if self.path=='/auto/search':
             return r42_focus.serve(self)
         if self.path=='/search':
@@ -63,6 +66,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if r46_telegram.GOAL in body['messages'][0]['content']:
+            assert body['stream'] is True and len(body['messages']) == 1
+            return self.respond(*r33_cloud.respond(body, EXCERPT, {r46_telegram.GOAL:r46_telegram.ANSWER}))
         if r45_chat.GOAL in body['messages'][0]['content']:
             return self.respond(*r45_chat.response(body))
         if r43_gateway.active:
@@ -301,6 +307,8 @@ def exercise(page, state):
     r43_gateway.exercise(page,ok,post,state,restart,login,ORIGIN,Peer)
     r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
     r45_chat.exercise(page,ok,work,restart,chat,draft,usage,Peer,requests)
+    page.set_viewport_size(dict(width=1360, height=920))
+    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST)
     assert not errors
 
 
@@ -320,10 +328,11 @@ assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.geteuid() 
 assert socket.if_nameindex() == [(1, 'lo')] and (work/'hosts').samefile('/etc/hosts')
 assert (work/'ca.pem').samefile('/etc/ssl/certs/ca-certificates.crt')
 assert socket.gethostbyname('cloud.example.') == '203.0.114.30'
+assert socket.gethostbyname('api.telegram.org') == '203.0.114.30'
 state = work/'panel'
 run = ['/usr/bin/python3','-I','web/server.py','--state',state,'--binary','target/debug/jarvis','--origin',ORIGIN]
 sp.run(run+['init'], check=True, stdout=sp.DEVNULL)
-with http.server.HTTPServer(('203.0.114.30',443), Peer) as peer, sync_playwright() as pw:
+with http.server.ThreadingHTTPServer(('203.0.114.30',443), Peer) as peer, sync_playwright() as pw:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(work/'peer.pem', work/'peer.key')
     peer.socket = tls.wrap_socket(peer.socket, server_side=True)

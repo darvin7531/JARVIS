@@ -29,6 +29,7 @@ from extensions import Extensions, require
 from team import Team
 from agent import Agent
 from sessions import Sessions
+from telegram import Telegram
 from jobs import Jobs, READ_ONLY
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
@@ -177,6 +178,7 @@ async def api(request):
         session_id = owner.token
         response = await owner.account(request, op, data)
         if session_id != owner.token:
+            telegram.pair.clear()
             jobs.plans.preview = None
             agent.forget()
             if team.active():
@@ -188,6 +190,19 @@ async def api(request):
         return fail('login_required', 401)
     if op not in READ_ONLY and op not in ('session.seen','session.list','session.open'):
         owner.seen = time.monotonic()
+    if op.startswith('telegram.'):
+        session_id = owner.token
+        def authorized():
+            return owner.token==session_id and owner.authorized(request)
+        try:
+            result = await telegram.handle(op,data,background_core,authorized)
+            if not authorized():
+                return fail('login_required',401)
+            return web.json_response({'ok':result})
+        except (ValueError,OSError,sqlite3.Error,TypeError) as error:
+            allowed = {'telegram_token','telegram_webhook','telegram_unavailable','telegram_rejected',
+                       'invalid_request','stale_review','local_only'}
+            return fail(str(error) if str(error) in allowed else 'telegram_unavailable',409)
     if op == 'speech.install':
         # No client-supplied URLs, executable names or installation paths.
         if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
@@ -388,13 +403,15 @@ def run():
     app.on_cleanup.append(team.close)
     app.on_cleanup.append(agent.close)
     app.on_startup.append(jobs.start)
+    app.on_startup.append(telegram.start)
+    app.on_cleanup.append(telegram.close)
     app.on_cleanup.append(jobs.close)
     app.on_cleanup.append(conversations.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
-    for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
+    for name in ['app.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
                  'autonomy.js', 'autonomy.css', 'watch.js', 'watch.css', 'notices.js', 'notices.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
@@ -453,5 +470,6 @@ if __name__ == '__main__':
         gate = asyncio.Lock()
         jobs = Jobs(conversations.db, extensions, background_core,
                     lambda: owner.profile and not (gate.locked() or agent.active() or team.active()))
+        telegram = Telegram(state,conversations,jobs,background_core)
         conversations.changed = jobs.wake.set
         run()
