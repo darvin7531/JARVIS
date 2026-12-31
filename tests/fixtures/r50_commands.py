@@ -143,6 +143,52 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('lookup',ticket=second['lookup'])
             self.assertEqual(read.await_count,4)
 
+    async def test_main_agent_can_propose_unprompted_search_but_not_approve_or_share(self):
+        import agent,cloud_chat,focus
+        self.search_endpoint()
+        selected=cloud_chat.public_tools(self.db)
+        self.assertEqual(selected[-1],dict(builtin='web_search'))
+        runner=agent.Agent(self.jobs.extensions)
+        calls=[]
+        async def core(op,args):
+            if op=='panel.batch':
+                call,=args['calls']
+                calls.append(call)
+                self.assertNotIn('index.example',str(call))
+                self.assertIn('web_search',[s['name'] for s in call['tools']])
+                if len(calls)==1:
+                    return [dict(tokens=3,proposal=dict(name='web_search',arguments=dict(query='открытие катка')))]
+                self.assertEqual(call['observations'][0]['result'],'в пятницу')
+                return [dict(tokens=2,text='В пятницу [1]')]
+            if op=='panel.charge':
+                self.charges+=1
+                return True
+            if op=='ctl.inbox':return dict(paused=False)
+            return await self.core(op,args)
+        request=dict(text='Успею покататься на новом городском катке к выходным?',tier='t2',selected=selected,
+                     session=dict(id=None,revision=0,context=False),autonomous=True,
+                     destination=dict(kind='openai',base_url=self.config['base_url'],model='lab'))
+        request['class']='public'
+        url='https://city.example/rink'
+        results=json.dumps(dict(results=[dict(title='Открытие катка',url=url)]))
+        with patch('research.post',return_value=results) as post,patch('research.document',return_value=(url,'text/plain','Открытие катка в пятницу.')) as get:
+            state=await cloud_chat.start(runner,self.sessions,core,'owner',request)
+            await runner.worker
+            self.assertEqual(state['status'],'review')
+            self.assertIn('index.example',state['events'][0]['label'])
+            post.assert_not_awaited();get.assert_not_awaited()
+            await runner.handle(core,'owner','agent.approve',dict(id=state['id'],ticket=state['ticket']))
+            await runner.worker
+            self.assertEqual(state['status'],'share')
+            self.assertIn(url,state['events'][0]['result'])
+            self.assertEqual((self.charges,len(calls)),(2,1))
+            await runner.handle(core,'owner','agent.share',{'id':state['id'],'ticket':state['ticket'],'class':'public','text':'в пятницу'})
+            await runner.worker
+            self.assertEqual(state['status'],'done')
+            self.assertEqual(len(calls),2)
+        with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint=''))
+        self.assertEqual(cloud_chat.public_tools(self.db),cloud_chat.PUBLIC_TOOLS)
+
     async def test_weather_failure_is_not_module_permission(self):
         self.batches=self.charges=0
         self.assertIn('город',(await self.local('Узнай погоду'))['reply'])
