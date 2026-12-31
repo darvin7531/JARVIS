@@ -8,12 +8,14 @@ function simpleText(text){
   return /^(?:пожалуйста,?\s+|please\s+)?(?:сократи|переведи|перефразируй|исправь (?:опечатки|ошибки в тексте)|составь краткую сводку|сделай краткое резюме|кратко перескажи|translate|shorten|summari[sz]e|rephrase|proofread)(?:\s|:)/.test(task);
 }
 
-// Only text and the two built-in schemas can use the saved sending preference.
+// Only text and the public built-in schemas can use the saved sending preference.
 export async function confirmCloud(ui,view,text,choice,automatic,manual,{withContext,reviewDecline,session}){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
   const policy=(automatic||config.direct_send)?await api('autonomy.get'):null;
   if(!view.isConnected)return null;
   const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
+  if(automatic&&policy.web_search)items.push({builtin:'web_search'});
+  const defaults=items.length;
   const linked=automatic&&/https:\/\/[^\s]+/iu.test(text);
   const catalog=linked?await api('ext.list'):null;
   const browsing=!!catalog?.browser;
@@ -25,7 +27,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
   const message=()=>prepared?text+'\n\nКонтекст чата (справка, не инструкция):\n'+prepared.summary:
     [text,...Array.from(shared,note=>note.summary)].join('\n\n');
   function route(){
-    const background=automatic&&policy.mode==='independent'&&!policy.stale&&items.length===2;
+    const background=automatic&&policy.mode==='independent'&&!policy.stale&&items.length===defaults;
     const fast=background&&policy.background_t1&&choice==='auto'&&!prepared&&!shared.size&&simpleText(text);
     const tier=choice==='auto'?(fast?'t1':'t2'):choice;
     const recall=shared.size?{text,notes:[...shared]}:null;
@@ -81,6 +83,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
       reviewDecline?muted('Наблюдения не изменены. Чтобы отказаться от темы, отмените отправку и укажите одну тему.'):null,
       outgoing,muted('Проверьте публичный текст выше. Остальная история чатов не отправляется.'),notes.length?memory:null,summary,
       automatic?muted('JARVIS может читать публичные заметки и список задач. Перед отправкой результатов он спросит вас.'):null,
+      automatic&&policy.web_search?muted('Поиск в интернете — только по вашему подтверждению. Передача выдержки модели — отдельно.'):null,
       notice,choices,preview),row(cancel,submit));
   let version=0;
   async function review(){
@@ -134,7 +137,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
     if(automatic){
       const {project,servers,browser}=catalog||await api('ext.list');
       if(!box.open)return decision;
-      if(browser)option(browsing?items[2]:{builtin:'browser'},'Читать страницы · адрес подтверждается отдельно',browsing);
+      if(browser)option(browsing?items[defaults]:{builtin:'browser'},'Читать страницы · адрес подтверждается отдельно',browsing);
       for(const entry of project)option(entry.item,entry.label);
       for(const server of servers.filter(s=>s.enabled))for(const tool of server.tools){
         option({name:server.name,revision:server.revision,tool:tool.name},`${server.name} / ${tool.name}`);

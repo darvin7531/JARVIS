@@ -229,7 +229,7 @@ class Telegram:
             await api.send(self.token,link['chat'],text)
             return
         room = channel['room']
-        data = dict(text=source[2],tier='t2',selected=cloud_chat.PUBLIC_TOOLS,background=True,
+        data = dict(text=source[2],tier='t2',selected=cloud_chat.public_tools(self.db),background=True,
                     destination=s['destination'],revision=self.jobs.autonomy.saved['revision'],
                     session=dict(id=room,revision=self.sessions.get(room)['revision'] if room else 0,context=False))
         data['class'] = 'public'

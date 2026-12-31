@@ -1,4 +1,5 @@
 """Explicit public cloud turns. Only jobs.cloud may outlive the session."""
+import focus
 import initiative_context
 from autonomy import MEMORY
 from extensions import require
@@ -6,6 +7,12 @@ from plans import target
 from team import text
 
 PUBLIC_TOOLS = [MEMORY,dict(builtin='tasks')]
+
+
+def public_tools(db):
+    if focus.get(db)['endpoint']:
+        return [*PUBLIC_TOOLS,dict(builtin='web_search')]
+    return PUBLIC_TOOLS
 
 
 def reviewed_length(db,data,recall):
@@ -40,8 +47,9 @@ async def start(agent, conversations, core, session, data, *, review=False, admi
     conversations.begin(data,selection)
     selected = data['selected']
     require(type(selected) is list and 1<=len(selected)<=32,'invalid_request')
+    available = public_tools(conversations.db)
     for item in selected:
-        require(type(item) is dict and (item in PUBLIC_TOOLS or item==dict(builtin='browser')
+        require(type(item) is dict and (item in available or item==dict(builtin='browser')
                 or set(item) in ({'project','tool'},{'name','revision','tool'})),'invalid_request')
     config = await core('provider',{})
     require(config['kind']==dest['kind'],'provider_changed')
@@ -76,7 +84,7 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None, 
             and type(data['revision']) is int and type(data['session']) is dict
             and data['session'].get('context') is False,'invalid_background')
     selected = data['selected']
-    require(selected==PUBLIC_TOOLS,'invalid_grant')
+    require(selected==PUBLIC_TOOLS or selected==public_tools(jobs.db),'invalid_grant')
     if admission is None:
         admission = conversations.prepared.admission(data)
     config = await core('provider',{})

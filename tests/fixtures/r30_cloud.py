@@ -69,6 +69,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
             ids=['lab/atlas:2','atlas-t1','atlas-t1','<bad>',self.key,'atlas-t3']
             self.wfile.write(json.dumps({'data':[{'id':i} for i in ids]}).encode())
             return
+        if self.path=='/current':
+            assert self.headers['Host']=='cloud.example' and not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
+            self.send_response(200)
+            self.send_header('Content-Type','text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write('<p>Москва, погода сейчас: облачно. Температура воздуха +6°.</p>'.encode())
+            return
         if self.path=='/page':
             return r45_chat.serve(self)
         if self.path=='/notes':
@@ -248,7 +255,7 @@ def exercise(page, state):
     assert Peer.catalog==2 and not Peer.seen
     print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
     # R47 reads a baseline and two revisions of the isolated watch source.
-    ok('ctl.budget', kind='tool', expected=0, limit=63, offline=True)
+    ok('ctl.budget', kind='tool', expected=0, limit=65, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,

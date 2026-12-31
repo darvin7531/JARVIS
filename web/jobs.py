@@ -40,6 +40,7 @@ class Jobs:
         self.db = db
         self.core = core
         self.idle = idle
+        extensions.search_db = db
         # A detached review never borrows or evicts the interactive owner's tickets.
         self.extensions = copy.copy(extensions)
         self.extensions.pending = {}

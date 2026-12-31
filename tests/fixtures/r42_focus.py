@@ -19,6 +19,14 @@ def serve(peer):
     assert not any(peer.headers.get(k) for k in ('Cookie','Authorization','Referer'))
     data=parse_qs(peer.rfile.read(int(peer.headers['Content-Length'])).decode())
     query,=data['q']
+    if data.get('categories'):
+        assert data==dict(q=['погода сейчас Москва'],format=['json'],categories=['general'])
+        results=[dict(title='Погода в Москве сейчас',url='https://cloud.example/current')]
+        peer.send_response(200)
+        peer.send_header('Content-Type','application/json')
+        peer.end_headers()
+        peer.wfile.write(json.dumps(dict(results=results)).encode())
+        return
     assert data==dict(q=[query],format=['json'])
     queries.append(query)
     results=[dict(title=query+' archive',url='https://news.example/old')]
@@ -195,6 +203,25 @@ def exercise(page,ok,post,state,restart,login,origin):
         expect(bubbles.last).to_contain_text('Vega',timeout=14000)
     assert seen.value.ok
     expect(bubbles).to_have_count(2)
+    before_search=ok('ctl.summary')['usage']
+    draft.fill('Какой сегодня репертуар у городского театра?')
+    draft.press('Enter')
+    expect(page.locator('#cloud-schemas summary')).to_contain_text('web_search')
+    expect(page.locator('#cloud-confirm')).to_contain_text('Поиск в интернете')
+    page.keyboard.press('Escape')
+    draft.fill('Какая сейчас погода в Москве?')
+    draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('погода сейчас Москва')
+    assert ok('ctl.summary')['usage']==before_search
+    page.click('#guide-lookup')
+    result=page.locator('.guide-answer').last
+    expect(result).to_contain_text('+6°')
+    expect(result).to_contain_text('https://cloud.example/current')
+    page.screenshot(path='target/r51-discovery.png')
+    after_search=ok('ctl.summary')['usage']
+    assert before_search['inference']==after_search['inference']
+    assert before_search['tool']['used']+2==after_search['tool']['used']
+    print('Discovery TLS: composer, agent schema, exact query, selected page, no inference')
     draft.fill('Сохранить черновик')
     requests=[]
     def record(request):

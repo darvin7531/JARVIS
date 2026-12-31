@@ -344,12 +344,15 @@ async def api(request):
                 if op=='chat':
                     require(not {'assistant','selected','autonomous'}.intersection(data),'invalid_grant')
                 else:
-                    require(data.get('selected')==cloud_chat.PUBLIC_TOOLS,'invalid_grant')
+                    require(data.get('selected') in (cloud_chat.PUBLIC_TOOLS,cloud_chat.public_tools(jobs.db)),'invalid_grant')
             if op in ('autonomy.get','autonomy.save'):
                 config = await core('provider',{})
                 if op=='autonomy.get':
                     require(not data,'invalid_request')
-                    return web.json_response({'ok':jobs.autonomy.describe(config)})
+                    policy=jobs.autonomy.describe(config)
+                    if cloud_chat.public_tools(jobs.db)!=cloud_chat.PUBLIC_TOOLS:
+                        policy['web_search']=True
+                    return web.json_response({'ok':policy})
                 result = jobs.autonomy.save(data,config,jobs)
                 if result['mode']=='review' and agent.state:
                     agent.state.pop('read_public',None)

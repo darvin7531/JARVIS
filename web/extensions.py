@@ -37,6 +37,8 @@ def schema(name, description, **properties):
 BUILTINS = {
     'memory': schema('memory','Search public notes on the selected host.',query='string'),
     'tasks': schema('tasks','List Core task IDs, titles and status.'),
+    'web_search': schema('web_search','For current or unfamiliar facts, propose a short public search query instead of guessing. '
+                         'The gateway chooses and reads relevant sites after owner approval. Never include private context.',query='string'),
     'browser': schema('browser','Request one HTTPS page without query or fragment. The owner can supply an excerpt for sign-in pages.',url='string'),
     'start': schema('start','Queue a previously prepared Core plan at the specified version.',id='string',revision='integer'),
 }
@@ -49,6 +51,7 @@ class Extensions:
         self.servers = json.loads(self.path.read_bytes()) if self.path.exists() else {}
         self.project = Project(state, schema)
         self.pending = {}
+        self.search_db = None
 
     def issue(self,session,op,value):
         now = time.monotonic()
@@ -157,6 +160,14 @@ class Extensions:
             if action=='memory':
                 require(type(args['query']) is str and 0<len(args['query'])<=256)
                 label += ' / '+item['host']
+            elif action=='web_search':
+                import web_discovery
+                require(purpose=='agent.approve' and self.search_db is not None,'invalid_grant')
+                require(type(args['query']) is str,'invalid_request')
+                label,review=web_discovery.preview(self.search_db,(args['query'],None,''))
+                require(review is not None,'stale_review')
+                _,_,prefs=review
+                plan=dict(revision=prefs['revision'],endpoint=prefs['endpoint'])
             elif action=='browser':
                 require(web_browser.validate(args['url'])==args['url'],'invalid_source')
                 label = 'Браузер / Чтение страницы'
@@ -171,6 +182,13 @@ class Extensions:
         item,args,plan = self.take(session,purpose,data)
         if excerpt is not None:
             require(purpose=='agent.approve' and item==dict(builtin='browser'),'stale_review')
+        if item.get('builtin')=='web_search':
+            import web_discovery
+            require(purpose=='agent.approve' and self.search_db is not None,'invalid_grant')
+            prefs=web_discovery.focus.get(self.search_db)
+            require(plan==dict(revision=prefs['revision'],endpoint=prefs['endpoint']),'stale_review')
+            # Search and each page charge separately, never also charge the wrapper.
+            return await web_discovery.answer(core,self.search_db,(args['query'],None,''),prefs)
         if 'project' in item:
             self.project.review(item,args)
             if network_tool(item['tool']):

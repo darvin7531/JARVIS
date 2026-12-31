@@ -299,7 +299,7 @@ function models(view,next){
   const gentle=el('input',{id:'gentle',type:'checkbox',autocomplete:'off',checked:!!c.gentle});
   const ask=el('input',{id:'confirm-cloud',type:'checkbox',autocomplete:'off',checked:!c.direct_send});
   const prompt=el('label',{className:'check'},ask,'Спрашивать перед отправкой в облако');
-  const warning=muted('Enter и кнопка отправки сразу передадут текст как публичный. Для агента добавятся описания поиска заметок и списка задач. Фоновые запросы могут быть платными. Перед отправкой результатов JARVIS спросит отдельно.');
+  const warning=muted('Enter и кнопка отправки сразу передадут текст как публичный. Для агента добавятся описания поиска заметок, списка задач и настроенного веб-поиска. Фоновые запросы могут быть платными. Перед отправкой результатов JARVIS спросит отдельно.');
   allow.onchange=ask.onchange=update;
   for(const node of [...ids,key])node.oninput=()=>{ask.checked=true;update()};
   const note=muted('');
