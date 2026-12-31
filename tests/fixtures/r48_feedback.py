@@ -157,6 +157,20 @@ class Feedback(unittest.IsolatedAsyncioTestCase):
         await self.react(42,target,'Прочитано')
         self.assertEqual(self.unread(),[0])
 
+    async def test_revision_is_bound_before_transport(self):
+        await self.allow()
+        key = self.add('one')
+        self.news(key,'one')
+        async def change_while_sending(*args):
+            self.jobs.watches.handle('watch.feedback',dict(id=key,revision=self.row(key)['revision'],value='less'))
+            return 901
+        self.send.side_effect = change_while_sending
+        target = await self.deliver()
+        self.send.side_effect = None
+        await self.react(41,target,'Больше такого')
+        self.assertEqual(self.row(key)['feedback'],'less')
+        self.assertEqual(self.unread(),[1])
+
     async def test_only_read_is_allowed_while_busy(self):
         await self.allow()
         key = self.add('one')

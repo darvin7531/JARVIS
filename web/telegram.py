@@ -214,7 +214,8 @@ class Telegram:
                     advance()
                 return
             try:
-                text = feedback.apply(self.jobs.watches,ids,choice,advance)
+                mid = message['reply_to_message']['message_id']
+                text = feedback.apply(self.jobs.watches,mid,ids,choice,advance)
             except ValueError:
                 with self.db:
                     advance()
@@ -276,10 +277,11 @@ class Telegram:
                 if item:
                     text = item[2]
         if text:
+            revision = feedback.revision(self.db,notices) if notices else None
             message_id = await api.send(self.token,s['linked']['chat'],text)
             if s is self.settings and (s['replies'] or notices):
                 with self.db:
-                    thread.remember(self.db,message_id,text,notices=notices)
+                    thread.remember(self.db,message_id,text,notices=notices,revision=revision)
 
     async def loop(self,poll):
         delay = 1

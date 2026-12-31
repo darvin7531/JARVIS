@@ -14,6 +14,8 @@ def init(db):
         message_id INTEGER PRIMARY KEY, digest BLOB NOT NULL, sent REAL NOT NULL)''')
     db.execute('''CREATE TABLE IF NOT EXISTS telegram_thread_notices(
         message_id INTEGER PRIMARY KEY, ids TEXT NOT NULL)''')
+    if 'revision' not in {r[1] for r in db.execute('PRAGMA table_info(telegram_thread_notices)')}:
+        db.execute('ALTER TABLE telegram_thread_notices ADD COLUMN revision INTEGER')
     db.execute('''CREATE TRIGGER IF NOT EXISTS telegram_thread_removed AFTER DELETE ON telegram_thread
         BEGIN DELETE FROM telegram_thread_notices WHERE message_id=OLD.message_id; END''')
 
@@ -38,7 +40,7 @@ def _valid_ids(ids):
             and len(set(ids)) == len(ids))
 
 
-def remember(db, message_id, text, *, notices=()):
+def remember(db, message_id, text, *, notices=(), revision=None):
     raw = _payload(message_id, text)
     if not raw:
         return
@@ -48,8 +50,8 @@ def remember(db, message_id, text, *, notices=()):
     db.execute('INSERT INTO telegram_thread VALUES(?,?,?)',
                (message_id, hashlib.sha256(raw).digest(), now))
     if _valid_ids(notices):
-        db.execute('INSERT INTO telegram_thread_notices VALUES(?,?)',
-                   (message_id, json.dumps(notices, separators=(',', ':'))))
+        db.execute('INSERT INTO telegram_thread_notices(message_id,ids,revision) VALUES(?,?,?)',
+                   (message_id, json.dumps(notices, separators=(',', ':')), revision))
     db.execute('''DELETE FROM telegram_thread WHERE message_id NOT IN (
         SELECT message_id FROM telegram_thread WHERE sent > ? AND sent <= ?
         ORDER BY sent DESC, message_id DESC LIMIT 64)''', (now - TTL, now))

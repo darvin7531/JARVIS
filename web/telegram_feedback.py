@@ -17,7 +17,13 @@ def action(text):
     return ACTIONS.get(' '.join(text.casefold().split()).rstrip('.!'))
 
 
-def apply(watches,ids,choice,advance):
+def revision(db,ids):
+    row = db.execute("""SELECT v.revision FROM telegram_notices n JOIN watch_notices w USING(chat,seq)
+                        JOIN watches v ON v.id=w.watch_id WHERE n.id=?""",(ids[0],)).fetchone()
+    return row[0] if row else None
+
+
+def apply(watches,mid,ids,choice,advance):
     db = watches.db
     keys = json.dumps(ids)
     rows = db.execute("""SELECT w.watch_id FROM telegram_notices n JOIN watch_notices w USING(chat,seq)
@@ -27,6 +33,9 @@ def apply(watches,ids,choice,advance):
     def commit():
         db.execute("""UPDATE watch_notices SET unread=0 WHERE (chat,seq) IN
                       (SELECT chat,seq FROM telegram_notices WHERE id IN (SELECT value FROM json_each(?)))""",(keys,))
+        if choice!='read':
+            # Only a change made through this receipt may refresh its own revision.
+            db.execute('UPDATE telegram_thread_notices SET revision=? WHERE message_id=?',(revision(db,ids),mid))
         advance()
 
     if choice=='read':
@@ -40,7 +49,9 @@ def apply(watches,ids,choice,advance):
         item = watches.describe(row)
         require(not item['running'] and not item.get('pending') and
                 ('until' not in item or item['until']>time.time()),'stale_review')
-        data = dict(id=item['id'],revision=item['revision'])
+        saved = db.execute('SELECT revision FROM telegram_thread_notices WHERE message_id=?',(mid,)).fetchone()
+        require(saved and saved[0]==item['revision'],'stale_review')
+        data = dict(id=item['id'],revision=saved[0])
         if choice=='pause':
             watches.handle('watch.pause',data,on_change=commit)
         else:
