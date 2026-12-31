@@ -8,7 +8,14 @@ export async function guide(ui,thread,draft,saved){
   if(!ask&&!/^(?:\/(?:модул|запусти|удали модуль)|посчитай|вычисли|сколько будет|переведи|конвертируй|отсортируй строки|убери дубли|статистика текста|форматируй json|покажи очередь|мои задания|что в очереди|мои задачи|покажи задачи|покажи лимиты|сколько осталось токенов|остаток токенов|найди в интернете|поищи в интернете)|погод[ау]|новост|источник|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
   const area=div('reply guide-answer');area.setAttribute('role','status');
   for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
-  const show=(...nodes)=>{area.replaceChildren(...nodes);area.scrollIntoView({block:'nearest'})};
+  const show=(...nodes)=>{
+    area.replaceChildren(...nodes);
+    if(!area.isConnected||thread.lastElementChild!==area)return;
+    const composer=draft.closest('.compose');
+    const space=innerHeight-(composer?.offsetHeight||0)-48;
+    if(area.offsetHeight>space)area.scrollIntoView({block:'start'});
+    else window.scrollTo(0,document.body.scrollHeight);
+  };
   const cancel=button('Отмена',()=>show(muted('Отменено. Изменений нет.')),'ghost');
   const fresh=()=>area.isConnected&&thread.querySelector('.guide-answer:last-child')===area;
   const open=page=>page==='watch'?sidebar.watch():page==='autonomy'?document.getElementById('autonomy').click():go(page);

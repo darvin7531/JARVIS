@@ -426,6 +426,8 @@ def exercise(page, state):
     command('/запусти чистка: В\nА\nВ')
     expect(page.locator('.guide-answer').last).to_have_text('А\nВ')
     assert len(Peer.seen)==count+1
+    reply=page.locator('.guide-answer').last.bounding_box()
+    assert reply['y']+reply['height']<=page.locator('.compose').bounding_box()['y']+1
     page.screenshot(path='target/r16-modules.png')
     print('Owner modules: cancelled weather lookup, explicit permission, review and local replay')
     assert not errors
