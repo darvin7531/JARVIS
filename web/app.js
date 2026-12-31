@@ -1,5 +1,6 @@
 import {alerts,notice,observe} from './notices.js';
 import {navigation} from './navigation.js';
+import {prepared} from './prepared.js';
 import {confirmCloud,followCloud} from './cloud_chat.js';
 import {proposal,monitor} from './assistant.js';
 import {renderResearch} from './research.js';
@@ -352,7 +353,8 @@ async function chat(view,requested){
     const saved=await sessions(ui,null,null,requested);
     if(!view.isConnected)return;
     sidebar.tools.append(h('Текущий чат'),saved.bar);view.append(thread);
-    for(const turn of saved.turns)display(turn);
+    prepared(ui,saved,view);
+    saved.render(thread,display);
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
     observe(view,saved,ui,display,()=>false);
@@ -368,12 +370,12 @@ async function chat(view,requested){
   tier.ariaLabel='Модель';tier.value=autoTier?'auto':'t2';
   const saved=await sessions(ui,draft,tier,requested);
   if(!view.isConnected)return;
-  function display(turn){
-    if(turn.source){thread.append(notice(ui,turn));return}
+  function display(turn,target=thread){
+    if(turn.source){target.append(notice(ui,turn));return}
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
     const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
     const answer=div('reply',info,reply);
-    thread.append(mine,answer);
+    target.append(mine,answer);
     if(turn.related?.length)answer.append(el('details',{className:'memory-links'},
       el('summary',{},'Из прошлых обсуждений'),recalled(turn.related)));
     if(turn.jobs){
@@ -392,7 +394,7 @@ async function chat(view,requested){
     draw();return draw;
   }
   const empty=div('empty',orbit(),h('Чем помочь?'));
-  if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
+  if(!saved.turns.length)thread.append(empty);else saved.render(thread,display);
   const send=button('',()=>submit(),'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
   const cloud=config.kind!=='local';
   if(cloud&&config.direct_send){
@@ -406,6 +408,7 @@ async function chat(view,requested){
   const agentMode=()=>!temporary.checked&&!plain.checked&&!tools.selection().length;
   plain.onchange=()=>{tools.consume();tools.toggle.disabled=plain.checked};
   sidebar.tools.append(h('Текущий чат'),saved.bar,field('Модель',tier),basic,saved.context,tools.toggle,tools.sheet);
+  prepared(ui,saved,view);
   let working=false,offer;
   observe(view,saved,ui,display,()=>pending||working||!!offer?.isConnected);
   function interactiveTurn(state,turn,draw){
@@ -417,11 +420,10 @@ async function chat(view,requested){
     const area=stack();thread.append(area);
     monitor(ui,area,ids,async()=>{
       if(!area.isConnected)return;
-      const chat=await api('session.open',{id:saved.key().id});
+      const chat=await api('session.page',{id:saved.key().id});
       if(!area.isConnected)return;
       saved.commit(chat);
-      thread.replaceChildren();
-      for(const turn of chat.turns)display(turn);
+      saved.render(thread,display);
       composer.hidden=working=send.disabled=false;
       thread.lastElementChild?.scrollIntoView({block:'nearest'});
     });
@@ -450,7 +452,7 @@ async function chat(view,requested){
     let consent;
     if(cloud){
       pending=send.disabled=true;
-      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected,{withContext,reviewDecline:watchResult==='review'})}
+      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected,{withContext,reviewDecline:watchResult==='review',session:saved.key()})}
       catch(e){return toast(explain(e))}
       finally{pending=send.disabled=false}
       if(!consent||!view.isConnected||draft.value!==text||tier.value!==choice||selected!==tools.selection()||
@@ -471,6 +473,7 @@ async function chat(view,requested){
       if(consent?.direct)request.direct_send=true;
       if(interactive){
         if(consent.recall)request.recall=consent.recall;
+        if(consent.prepared)request.prepared=consent.prepared;
         const {items:selected,background,revision}=consent;
         if(background){
           const started=await api('jobs.cloud',{...request,session:selection,selected,background,revision});
@@ -512,7 +515,7 @@ async function chat(view,requested){
         window.scrollTo(0,document.body.scrollHeight);
       }
     }catch(e){
-      if(consent?.recall&&['stale_review','session_stale'].includes(e.message)){
+      if((consent?.recall||consent?.prepared)&&['stale_review','session_stale'].includes(e.message)){
         turn.text=text;turn.related=null;
         $('chat-context')?.refresh();
       }

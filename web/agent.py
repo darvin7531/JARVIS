@@ -207,6 +207,7 @@ class Agent:
                     call['text'] += '\nINVALID_CITATIONS: correct the answer using only existing references [n].'
                 reply, = await core('panel.batch', {'calls':[call]})
                 state['tokens'] += reply.get('tokens', 0)
+                self.input_tokens = reply.get('input_tokens')
                 self.check_time()
                 if 'error' in reply:
                     raise ValueError(reply['error'])
@@ -306,6 +307,7 @@ class Agent:
         self.observations, self.seen, self.repair = [], set(), False
         self.deadline = time.monotonic()+900
         self.call = call
+        self.input_tokens = None
         self.state = dict(id=secrets.token_urlsafe(18), goal=goal, tier=data['tier'], steps=steps,
                           max_output=data['max_output'], destination=data['destination'], tokens=0,
                           events=[], answer='', stopping=False)

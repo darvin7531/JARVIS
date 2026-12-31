@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 
+import job_results
 import research
 from watch import Watches
 from agent import Agent, encoded
@@ -21,7 +22,7 @@ from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
 READ_ONLY = ('watch.focus','watch.interests','watch.list','watch.badge',
-             'jobs.badge', 'jobs.list', 'jobs.archive', 'jobs.open', 'jobs.profiles', 'jobs.evidence')
+             'jobs.badge', 'jobs.list', 'jobs.archive', 'jobs.open', 'jobs.result', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
 
@@ -45,6 +46,9 @@ class Jobs:
         self.wake = asyncio.Event()
         self.lanes = []
         self.last_lane = object()
+        self.prepared = self.preparing = None
+        self.prepare_after = 0
+        self.owner_waiting = False
         self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS agent_jobs(
@@ -192,6 +196,12 @@ class Jobs:
         self.worker = self.current = self.runner = None
         self.wake.set()
 
+    async def prepare_context(self):
+        try:
+            await self.prepared.run(self.core,yield_to_owner=lambda:self.owner_waiting)
+        finally:
+            self.preparing = None
+
     async def schedule(self):
         while True:
             self.wake.clear()
@@ -243,7 +253,17 @@ class Jobs:
                         self.claim(first)
                 elif ready:
                     delay = 1
-            delay = min(delay,self.watches.tick(now,not self.active() and self.idle()))
+            idle = not self.active() and self.idle()
+            delay = min(delay,self.watches.tick(now,idle))
+            if self.prepared and not self.watches.busy() and self.prepared.pending():
+                if idle and now>=self.prepare_after:
+                    # Share the existing background slot; a paused workspace must not spin.
+                    self.prepare_after = now+60
+                    self.owner_waiting = False
+                    self.watches.start(self.prepare_context())
+                    self.preparing = self.watches.worker
+                else:
+                    delay = min(delay,max(1,self.prepare_after-now))
             try:
                 await asyncio.wait_for(self.wake.wait(), delay)
             except TimeoutError:
@@ -480,11 +500,15 @@ class Jobs:
                 require(set(data)==REFERENCE,'invalid_request')
                 return evidence(row,self.specialists.details(row,self.get),lambda:self.rows(row['archive']))
             return await reflect(owner_core,data,status)
+        if op=='jobs.result':
+            return job_results.result(row,data)
         if op=='jobs.open':
             require(set(data)=={'id'},'invalid_request')
             meta = {k:row[k] for k in SUMMARY.split(',')}
             progress = json.loads(row['progress'])
             progress.pop('draft',None)
+            if status in TERMINAL:
+                job_results.preview(progress)
             return {'events':[],'answer':'',**json.loads(row['task']),**progress,
                     **summary(meta),**self.specialists.details(row,self.get),'archive':row['archive'],
                     'referenced':bool(row['archive']) and self.has_dependents(row['id'])}

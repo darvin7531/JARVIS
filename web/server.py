@@ -25,6 +25,7 @@ from owner import Owner, fail
 import speech
 import assistant
 import cloud_chat
+import history_pages
 from extensions import Extensions, require
 from team import Team
 from agent import Agent
@@ -140,7 +141,8 @@ async def invoke(request, op, data, review=None, save=None):
                     reply = ''.join(chunks)
                     if reply.strip():
                         try:
-                            result['ok']['session'] = save(reply, result['ok']['tokens'])
+                            result['ok']['session'] = save(reply,result['ok']['tokens'],
+                                input_tokens=result['ok'].get('input_tokens'))
                         except (sqlite3.Error, ValueError, OSError):
                             result['ok']['unsaved'] = True
                 if stream is None:
@@ -197,7 +199,7 @@ async def api(request):
             return fail('invalid_request',400)
         except sqlite3.Error:
             return fail('session_storage',503)
-    if op not in READ_ONLY and op not in ('session.seen','session.list','session.open'):
+    if op not in READ_ONLY and op not in ('session.seen','session.list','session.open','session.page','session.prepare','agent.status'):
         owner.seen = time.monotonic()
     if op.startswith('telegram.'):
         session_id = owner.token
@@ -248,11 +250,33 @@ async def api(request):
             return web.json_response({'ok':result})
         except ValueError:
             return fail('stale_review',409)
-    # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.
-    if op in ('session.list','session.open','session.seen'):
+    if op in ('session.prepare','session.prepare.save'):
+        # Revocation must work offline, even if a model call is still settling.
         try:
-            result = conversations.handle(op,data)
-            if op=='session.open' and result['turns']:
+            config = None
+            if op=='session.prepare' and 'refresh' in data:
+                require(data.pop('refresh') is True,'invalid_request')
+                result = conversations.prepared.describe(data,None,refresh=True)
+                result.pop('target')
+                return web.json_response({'ok':result})
+            if op=='session.prepare' or data.get('enabled') is True:
+                try:
+                    config = await background_core('provider',{})
+                except (ValueError,OSError):
+                    pass
+                if not owner.authorized(request):
+                    return fail('login_required',401)
+            method = conversations.prepared.describe if op=='session.prepare' else conversations.prepared.change
+            return web.json_response({'ok':method(data,config)})
+        except sqlite3.Error:
+            return fail('session_storage',503)
+        except ValueError as exc:
+            return fail('session_stale' if str(exc)=='session_stale' else 'stale_review',409)
+    # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.
+    if op in ('session.list','session.open','session.seen','session.page'):
+        try:
+            result = history_pages.page(conversations,data) if op=='session.page' else conversations.handle(op,data)
+            if (op=='session.open' or op=='session.page' and not data.get('before')) and result['turns']:
                 jobs.watches.relate(result['turns'][-1],data['id'])
             return web.json_response({'ok':result})
         except sqlite3.Error:
@@ -261,6 +285,19 @@ async def api(request):
             return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
     # Admission is symmetric: a foreground request must not race a metered watch.
     # Cloud jobs are queued, so those can still be submitted while a watch is active.
+    admission = None
+    if op in ('chat','agent.chat','jobs.cloud'):
+        try:
+            admission = conversations.prepared.admission(data)
+        except sqlite3.Error:
+            return fail('session_storage',503)
+    if jobs.preparing and op in ('chat','agent.chat','agent.start','agent.approve','agent.share','team.start',
+                                 'jobs.approve','jobs.share'):
+        # The ledger admits one wave. Let the owner submit while an older wave settles.
+        jobs.owner_waiting = True
+        await asyncio.shield(jobs.preparing)
+        if not owner.authorized(request):
+            return fail('login_required',401)
     if jobs.watches.busy() and op in (
             'chat','agent.start','agent.chat','agent.approve','agent.share','jobs.approve','jobs.share',
             'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
@@ -295,7 +332,7 @@ async def api(request):
         try:
             if op in ('chat','agent.chat','jobs.cloud') and 'direct_send' in data:
                 # A second tab may have restored confirmation since the draft was submitted.
-                require('recall' not in data and data.pop('direct_send') is True
+                require('recall' not in data and 'prepared' not in data and data.pop('direct_send') is True
                         and (await core('provider',{})).get('direct_send') is True,
                         'stale_review')
                 if op=='chat':
@@ -313,7 +350,7 @@ async def api(request):
                 return web.json_response({'ok':result})
             if op.startswith(('jobs.','watch.')):
                 if op=='jobs.cloud':
-                    result = await cloud_chat.enqueue(jobs,conversations,core,data)
+                    result = await cloud_chat.enqueue(jobs,conversations,core,data,admission=admission)
                 elif op=='jobs.start':
                     result = await assistant.launch(jobs,conversations,extensions,core,session_id,data)
                 else:
@@ -326,7 +363,7 @@ async def api(request):
             if op.startswith(('team.', 'agent.')):
                 runner = agent if op.startswith('agent.') else team
                 if op=='agent.chat':
-                    result = await cloud_chat.start(agent,conversations,core,session_id,data,
+                    result = await cloud_chat.start(agent,conversations,core,session_id,data,admission=admission,
                                                     review=jobs.autonomy.saved['mode']=='review')
                 else:
                     result = await runner.handle(core, session_id, op, data)
@@ -346,7 +383,7 @@ async def api(request):
                 require(not autonomous or data.pop('autonomous') is True,'invalid_request')
                 selection = data.pop('session')
                 request_data = data.copy()
-                save = conversations.begin(data,selection)
+                save = conversations.begin(data,selection,admission=admission)
                 context = await assistant.catalog(jobs,core,request_data,selection)
                 data['tools'] = context['schemas']
 
@@ -357,7 +394,7 @@ async def api(request):
                 return await invoke(request,op,data,delegate,save)
             if op == 'chat' and 'session' in data:
                 selection = data.pop('session')
-                save = conversations.begin(data, selection)
+                save = conversations.begin(data,selection,admission=admission)
             if op=='chat' and 'selected' in data:
                 catalog = extensions.catalog(data.pop('selected'))
                 data['tools'] = [spec for spec,_ in catalog.values()]
@@ -425,7 +462,7 @@ def run():
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
-    for name in ['app.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
+    for name in ['app.js', 'prepared.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
                  'autonomy.js', 'autonomy.css', 'watch.js', 'watch.css', 'notices.js', 'notices.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
@@ -485,5 +522,6 @@ if __name__ == '__main__':
         jobs = Jobs(conversations.db, extensions, background_core,
                     lambda: owner.profile and not (gate.locked() or agent.active() or team.active()))
         telegram = Telegram(state,conversations,jobs,background_core)
+        jobs.prepared = conversations.prepared
         conversations.changed = jobs.wake.set
         run()

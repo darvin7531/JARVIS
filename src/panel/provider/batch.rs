@@ -63,7 +63,7 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
         if reply.input > turn.input || reply.output > turn.max_output {
             return Err(BUDGET);
         }
-        let mut result = json!({"tokens":tokens});
+        let mut result = json!({"tokens":tokens,"input_tokens":reply.input});
         if let Some(proposal) = reply.content? {
             result["proposal"] = proposal;
         }

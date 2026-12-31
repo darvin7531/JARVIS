@@ -157,7 +157,7 @@ fn replay_pairs_native_calls_and_reserves_the_full_wire_body() {
     drop(peer);
     assert_eq!(
         finish(child),
-        json!({"ok":[{"text":"[1] [2]","tokens":12}]})
+        json!({"ok":[{"text":"[1] [2]","tokens":12,"input_tokens":8}]})
     );
     assert_eq!(lab.used(), 12);
     assert!(lab.pending().is_empty());

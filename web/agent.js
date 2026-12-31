@@ -31,12 +31,12 @@ export async function renderAgent(view,ui,goal='',inline=null){
   const ready=config?.configured&&!config.blocked&&config.allow_public&&(config.kind==='local'||config.has_key);
   const {check,checkbox,pre}=agentFields(el);
   const error=code=>agentError(code,explain);
-  let timer;
+  let timer,resume,generation=0;
   function action(op,title,data,cls=''){
     const control=button(title,async()=>{
       const args=data();
       if(!args)return;
-      clearTimeout(timer);root.disabled=true;
+      clearTimeout(timer);generation++;root.disabled=true;
       try{
         const next=await api(args.background?'jobs.add':'agent.'+op,args);
         if(!view.isConnected)return;
@@ -47,6 +47,10 @@ export async function renderAgent(view,ui,goal='',inline=null){
       }catch(e){
         if(!view.isConnected)return;
         toast(error(e.message));
+        if(inline){
+          resume();
+          if(e.message==='busy')return;
+        }
         if(op!=='start'&&!(op==='share'&&['invalid_request','too_large','busy'].includes(e.message))){
           control.disabled=true;
           control.after(button('Обновить статус',()=>go('agent',goal)));
@@ -209,20 +213,32 @@ export async function renderAgent(view,ui,goal='',inline=null){
     const [header,...rest]=agentPanels(ui,state,action,()=>({id,ticket}),controls,goal);
     root.replaceChildren(header,...rest);
     if(inline&&waiting)rest[0].scrollIntoView({block:'nearest'});
-    if(!running)return;
+    if(!running&&!inline)return;
+    const snapshot=running?JSON.stringify(state):null;
+    let failure;
+    resume=(delay=waiting?4000:600)=>{timer=setTimeout(poll,delay)};
     async function poll(){
       if(!header.isConnected)return;
+      if(waiting&&document.hidden)return resume();
+      const current=generation;
+      const stale=()=>!header.isConnected||current!==generation;
       try{
         const next=await api('agent.status',{});
-        if(!header.isConnected||root.disabled)return;
+        if(stale())return;
+        failure?.remove();
         if(!next)return inline?inline.finish(null):await setup();
-        if(JSON.stringify(next)===JSON.stringify(state))timer=setTimeout(poll,600);
+        // Keep edited excerpts and consent while the same decision is pending.
+        if(waiting?next.id===id&&next.status===status&&next.ticket===ticket:JSON.stringify(next)===snapshot)resume();
         else show(next);
       }catch(e){
-        if(header.isConnected&&!root.disabled)header.append(div('failure',error(e.message)),row(button('Обновить статус',()=>go('agent',goal))));
+        if(stale())return;
+        if(!inline)return header.append(div('failure',error(e.message)),row(button('Обновить статус',()=>go('agent',goal))));
+        if(!failure?.isConnected)header.append(failure=div('failure'));
+        failure.textContent=error(e.message);
+        resume(4000);
       }
     }
-    timer=setTimeout(poll,600);
+    resume();
   }
   const state=inline?inline.state:await api('agent.status',{});
   if(state)show(state);else await setup();

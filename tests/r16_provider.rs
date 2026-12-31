@@ -226,6 +226,9 @@ fn loopback_stream_is_incremental_and_charged_once_even_with_local_only() {
     assert_eq!(lab.call("save_provider", &c)["ok"]["has_key"], false);
     let data = json!({"tier":"t2","class":"public","text":"hello\n\"test\"",
         "destination":{"kind":"local","base_url":url,"model":"lab/two:1"}});
+    let mut forged = data.clone();
+    forged["input_tokens"] = 1.into();
+    assert_eq!(lab.call("chat", &forged)["error"], "invalid_prompt");
     let mut child = lab.start("chat", &data);
     let mut stream = request(&peer);
     let chunk = json!({"choices":[{"index":0,"delta":{"content":"Привет"}}]});
@@ -242,7 +245,7 @@ fn loopback_stream_is_incremental_and_charged_once_even_with_local_only() {
     stream.write_all(end.as_bytes()).unwrap();
     drop(stream);
     assert_eq!(next(), json!({"delta":"!"}));
-    assert_eq!(next(), json!({"ok":{"tokens":10}}));
+    assert_eq!(next(), json!({"ok":{"tokens":10,"input_tokens":8}}));
     assert!(child.wait().unwrap().success());
     assert_eq!(lab.usage(), json!({"used":10,"limit":100000}));
     let mut child = lab.start("chat", &data);

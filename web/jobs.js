@@ -162,6 +162,30 @@ export async function renderJobs(view,ui,id){
       progress.append(link);
     }
   }
+  function archivedOutput(job,index,archived){
+    const labels={result:'Исходный результат',shared:'Передано модели',both:'Результат целиком передан модели'};
+    const body=stack();
+    function render(full){
+      body.replaceChildren();
+      for(const [key,{text,size}] of Object.entries(archived)){
+        body.append(muted(`${labels[key]} · ${size.toLocaleString('ru-RU')} зн.`),
+          el('pre',{className:'review',tabIndex:0},full?full[key]:text+'…'));
+      }
+      toggle.textContent=full?'Свернуть результат':'Показать полный результат';
+      toggle.ariaExpanded=String(!!full);
+    }
+    const toggle=button('',async()=>{
+      if(toggle.ariaExpanded==='true')return render();
+      toggle.disabled=true;
+      try{
+        const full=await api('jobs.result',{id:job.id,revision:job.revision,index});
+        if(toggle.isConnected&&shown===job&&id===job.id)render(full);
+      }catch(e){if(toggle.isConnected)toast(explain(e))}
+      finally{toggle.disabled=false}
+    });
+    render();
+    return stack(row(toggle),body);
+  }
   function show(job,items){
     const request=()=>({id:job.id,revision:job.revision});
     ack=action('ack','Отметить прочитанным',request);
@@ -212,6 +236,10 @@ export async function renderJobs(view,ui,id){
     if(job.selected.length)settings.append(el('details',{},el('summary',{},'Инструменты и разрешения'),...jobPermissions(ui,job)));
     header.append(settings);
     detail.replaceChildren(header,...rest);
+    detail.querySelectorAll('.agent-event').forEach((card,index)=>{
+      const {archived}=job.events[index];
+      if(archived)card.append(archivedOutput(job,index,archived));
+    });
     shown=job;
   }
   function entry(job){

@@ -133,12 +133,12 @@ fn finish_within(mut child: Child, timeout: Duration) -> Value {
     result
 }
 
-fn reply(mut peer: TcpStream, delta: Value, reason: &str, usage: Option<u64>) {
+fn reply(mut peer: TcpStream, delta: Value, reason: &str, usage: Option<(u64, u64)>) {
     let frame = json!({"choices":[{"index":0,"delta":delta,"finish_reason":reason}]});
     let mut body = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\ndata: {frame}\n\n");
-    if let Some(output) = usage {
-        let meter = json!({"choices":[],"usage":{"prompt_tokens":8,
-            "completion_tokens":output,"total_tokens":8+output}});
+    if let Some((input, output)) = usage {
+        let meter = json!({"choices":[],"usage":{"prompt_tokens":input,
+            "completion_tokens":output,"total_tokens":input+output}});
         body.push_str(&format!("data: {meter}\n\n"));
     }
     body.push_str("data: [DONE]\n\n");
@@ -224,7 +224,7 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
     assert!(lab.peer.accept().is_err());
     let proposal = json!({"tool_calls":[{"index":0,"id":"c","type":"function",
         "function":{"name":"lookup","arguments":"{}"}}]});
-    reply(two, proposal, "tool_calls", Some(6));
+    reply(two, proposal, "tool_calls", Some((9, 5)));
     let deadline = Instant::now() + Duration::from_secs(5);
     while lab.pending().len() == 2 {
         assert!(
@@ -234,11 +234,12 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(lab.pending(), pending[..1]);
-    reply(one, json!({"content":"A"}), "stop", Some(1));
+    reply(one, json!({"content":"A"}), "stop", Some((8, 1)));
     assert_eq!(
         finish(child),
-        json!({"ok":[{"text":"A","tokens":9},
-            {"text":"","tokens":14,"proposal":{"name":"lookup","arguments":{}}}]})
+        json!({"ok":[{"text":"A","tokens":9,"input_tokens":8},
+            {"text":"","tokens":14,"input_tokens":9,
+                "proposal":{"name":"lookup","arguments":{}}}]})
     );
     assert_eq!(lab.used(), 23);
     assert!(lab.pending().is_empty());
@@ -256,9 +257,9 @@ fn rejected_and_over_limit_results_settle_but_unknown_usage_blocks_replay() {
     for (peer, request) in peers {
         let text = &request["messages"][0]["content"];
         let (reason, usage) = match text.as_str().unwrap() {
-            "ok" => ("stop", Some(2)),
-            "excess" => ("stop", Some(60)),
-            "cut" => ("length", Some(2)),
+            "ok" => ("stop", Some((8, 2))),
+            "excess" => ("stop", Some((8, 60))),
+            "cut" => ("length", Some((8, 2))),
             "lost" => ("stop", None),
             _ => panic!(),
         };
@@ -266,7 +267,7 @@ fn rejected_and_over_limit_results_settle_but_unknown_usage_blocks_replay() {
     }
     assert_eq!(
         finish(child),
-        json!({"ok":[{"text":"ok","tokens":10},{"error":"budget_exhausted"},
+        json!({"ok":[{"text":"ok","tokens":10,"input_tokens":8},{"error":"budget_exhausted"},
             {"error":"provider_failed"},{"error":"provider_failed"}]})
     );
     assert_eq!(lab.pending(), pending[3..]);
@@ -318,6 +319,7 @@ fn reject_entire_wave_before_dispatch_or_charge() {
         ("history", json!([])),
         ("tools", json!([tool, tool])),
         ("tools", Value::Null),
+        ("input_tokens", json!(1)),
         ("max_output", json!(0)),
         ("max_output", json!(65)),
         ("max_output", json!(1.5)),
@@ -348,8 +350,11 @@ fn budget_must_cover_the_sum_including_prior_usage() {
     assert!(lab.peer.accept().is_err());
     let mut child = lab.start("panel.batch", &json!({"calls":[turn]}));
     let (peer, _) = lab.receive(&mut child);
-    reply(peer, json!({"content":"ok"}), "stop", Some(2));
-    assert_eq!(finish(child), json!({"ok":[{"text":"ok","tokens":10}]}));
+    reply(peer, json!({"content":"ok"}), "stop", Some((8, 2)));
+    assert_eq!(
+        finish(child),
+        json!({"ok":[{"text":"ok","tokens":10,"input_tokens":8}]})
+    );
     assert_eq!(lab.used(), 310);
 }
 

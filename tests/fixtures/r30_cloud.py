@@ -1,6 +1,10 @@
 """Hosted only: Chromium → owner gateway → Core → isolated TLS peer (r30_cloud.sh)."""
 import http.server
 import r33_cloud
+import r49_tls
+import r49_other_tab
+import r49_controls
+import r49_cloud_preview
 import r34_watch
 import r34_browser
 import r35_route
@@ -69,6 +73,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if r49_tls.MARK in body['messages'][0]['content']:
+            return self.respond(*r49_tls.respond(body))
         if any(q in body['messages'][0]['content'] for q in (r46_telegram.GOAL,r46_telegram.QUESTION,WEB_GOAL)):
             assert body['stream'] is True and len(body['messages']) == 1
             return self.respond(*r33_cloud.respond(body, EXCERPT, r46_telegram.ANSWERS | {WEB_GOAL:WEB_RESULT}))
@@ -279,7 +285,7 @@ def exercise(page, state):
     usage(4, 1)
     assert not page.locator('#agent-result').count()
     print('R32: manual review stops before local read')
-    page.click('#agent-reject')
+    r49_other_tab.exercise(page,ok)
     expect(page.locator('#send')).to_be_enabled()
     def login():
         ok('login',password=password)
@@ -318,6 +324,9 @@ def exercise(page, state):
         r47_panel.exercise(ok,post,Peer,WEB_GOAL,WEB_RESULT,DEST,SELECTED,usage)
     r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel)
     r47_presence.exercise(page)
+    r49_tls.exercise(page,ok,post,DEST,Peer,restart,chat)
+    r49_controls.exercise(page)
+    r49_cloud_preview.exercise(page)
     assert not errors
 
 
@@ -350,7 +359,9 @@ with http.server.ThreadingHTTPServer(('203.0.114.30',443), Peer) as peer, sync_p
     try:
         wait_ready()
         browser = pw.chromium.launch(channel='chrome', headless=True)
-        exercise(browser.new_page(viewport={'width':1360, 'height':920}, locale='ru-RU'), state)
+        context = browser.new_context(viewport={'width':1360, 'height':920}, locale='ru-RU')
+        exercise(context.new_page(), state)
+        context.close()
         browser.close()
         print('R30: isolated TLS cloud chat, consent, redaction, single charge and saved reply OK')
     finally:
