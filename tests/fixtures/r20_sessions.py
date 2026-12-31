@@ -206,7 +206,7 @@ def exercise(state, peer, start, stop):
         assert summary['used']==16 and summary['compacted']
         assert sent[0]['content']=='Другой разговор' and sent[2]['content']=='Срок сдачи: пятница'
         assert sent[-3]['content']=='Пункт 15' and len(sent)==33
-        r49_long_chat.exercise(page,ok,post,dest)
+        r49_long_chat.exercise(page,ok,post,dest,Peer.seen)
         assert not errors,errors
         assert not any(b'temporary-reply' in f.read_bytes() or b'provisional-only' in f.read_bytes()
                        for f in state.glob('sessions.sqlite3*'))

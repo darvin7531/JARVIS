@@ -15,6 +15,8 @@ def respond(body):
     assert len(messages)==1 and messages[0]['role']=='user'
     text = messages[0]['content']
     if text.startswith(MARK):
+        if text==MARK+'15':
+            assert RELEASE.is_set(), 'overlapping metered calls'
         return dict(content='Принято.'),'stop'
     assert MARK+'00' in text and 'R49-private' not in text and MARK+'15' not in text
     assert 'tools' not in body
@@ -50,9 +52,16 @@ def exercise(page,ok,post,dest,peer,restart,chat):
         assert quick['status']=='running' and 'target' not in quick
         assert ok('session.open',id=key['id'])['count']==16
         assert len(peer.seen)==start+17
+        # Submit the next owner request before releasing the metered summary.
+        release = threading.Timer(1,RELEASE.set)
+        release.start()
+        try:
+            send(MARK+'15')
+            assert RELEASE.is_set()
+        finally:
+            release.cancel()
     finally:
         RELEASE.set()
-    send(MARK+'15')
     for _ in range(150):
         ready = ok('session.prepare',**key)
         if ready['status']=='ready':

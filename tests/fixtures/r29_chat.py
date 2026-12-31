@@ -125,12 +125,14 @@ def exercise(ok,post,wait,base,urls,seen,restart):
     print('R29: local chat, forged grants, stale role/skill, one-use approval and rejection OK')
 
     greeting=chat_turn(text='hello',autonomous=True)
-    assert set(greeting)=={'tokens','session'}
+    assert set(greeting)=={'tokens','input_tokens','session'}
+    assert greeting['input_tokens']==14 and greeting['tokens']==23
     meta=greeting['session']
     selection=dict(id=meta['id'],revision=meta['revision'],context=False)
     usage=ok('ctl.summary')['usage']
     result=chat_turn(text=MEMORY,autonomous=True,session=selection)
-    assert set(result)=={'tokens','started'} and result['tokens']==23
+    assert set(result)=={'tokens','input_tokens','started'}
+    assert result['input_tokens']==14 and result['tokens']==23
     started=result['started']
     assert started['session']['id']==meta['id']
     first,last=started['ids']

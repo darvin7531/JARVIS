@@ -359,7 +359,9 @@ with http.server.ThreadingHTTPServer(('203.0.114.30',443), Peer) as peer, sync_p
     try:
         wait_ready()
         browser = pw.chromium.launch(channel='chrome', headless=True)
-        exercise(browser.new_page(viewport={'width':1360, 'height':920}, locale='ru-RU'), state)
+        context = browser.new_context(viewport={'width':1360, 'height':920}, locale='ru-RU')
+        exercise(context.new_page(), state)
+        context.close()
         browser.close()
         print('R30: isolated TLS cloud chat, consent, redaction, single charge and saved reply OK')
     finally:
