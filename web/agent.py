@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import time
 
+import web_browser
 from autonomy import automatic_read
 from extensions import require
 from mcp_remote import ToolReportedError
@@ -143,8 +144,20 @@ class Agent:
         self.executing = True
         try:
             async with asyncio.timeout(70):
-                result = await self.extensions.execute(core, self.session, {'ticket':state.pop('ticket')},
-                                                       purpose='agent.approve', excerpt=excerpt)
+                ticket = {'ticket':state.pop('ticket')}
+                if event.get('read_failed'):
+                    # Resume the same charged read. This ticket cannot dispatch a tool.
+                    self.extensions.take(self.session, 'agent.excerpt', ticket)
+                    await self.extensions.online(core)
+                    result = excerpt
+                else:
+                    result = await self.extensions.execute(core, self.session, ticket,
+                                                           purpose='agent.approve', excerpt=excerpt)
+        except web_browser.PageUnavailable:
+            self.check_time()
+            event.update(status='review', needs_tab=True, read_failed=True)
+            state.update(status='review', ticket=self.extensions.issue(self.session, 'agent.excerpt', None))
+            return
         except ToolReportedError:
             # Never forward the peer's diagnostics. A new request still needs its own grant.
             event['error'] = 'tool_reported_error'
@@ -220,6 +233,8 @@ class Agent:
                 require(identity not in self.seen, 'repeated_call')
                 self.seen.add(identity)
                 review = await self.extensions.propose(core, self.session, item, args, purpose='agent.approve')
+                if item == dict(builtin='browser') and web_browser.needs_tab(state['goal']):
+                    review['needs_tab'] = True
                 state['ticket'] = review.pop('ticket')
                 self.check_time()
                 # Cloud chat may read these locally, never disclose the result without review.
@@ -344,4 +359,5 @@ class Agent:
             state['events'][-1]['status'] = 'rejected'
             return state
         require(op=='agent.approve', 'invalid_request')
+        require(not state['events'][-1].get('needs_tab'), 'stale_review')
         return self.launch(core, approved=True)

@@ -1,13 +1,26 @@
 """One public page. No browser profile, model, or permission to follow links."""
 import asyncio
 import os
-from pathlib import Path
+import re
 import socket
+from pathlib import Path
 
 import aiohttp
 
 SOCKET = Path(os.environ.get('JARVIS_BROWSER_SOCKET', '/run/browser/worker.sock'))
 LIMIT = 768 * 1024
+
+
+class PageUnavailable(ValueError):
+    """The metered public read completed without a usable excerpt."""
+
+
+def needs_tab(goal):
+    # A routing hint, never permission to fetch or share a page.
+    return bool(re.search(
+        r'\b(?:личн\w*\s+кабинет\w*|мо(?:й|[её]м|его|ему)\s+(?:аккаунт|профил|кабинет)\w*|'
+        r'после\s+(?:входа|авторизации)|с\s+авторизацией|my\s+(?:account|dashboard|profile)|logged[ -]in)\b',
+        goal, re.I))
 
 
 def available():

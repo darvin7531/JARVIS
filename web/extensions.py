@@ -37,7 +37,7 @@ def schema(name, description, **properties):
 BUILTINS = {
     'memory': schema('memory','Search public notes on the selected host.',query='string'),
     'tasks': schema('tasks','List Core task IDs, titles and status.'),
-    'browser': schema('browser','Read one public HTTPS page without signing in.',url='string'),
+    'browser': schema('browser','Request one HTTPS page without query or fragment. The owner can supply an excerpt for sign-in pages.',url='string'),
     'start': schema('start','Queue a previously prepared Core plan at the specified version.',id='string',revision='integer'),
 }
 
@@ -190,7 +190,14 @@ class Extensions:
         if 'builtin' not in item:
             return await self.dispatch(server,dict(tool=spec,name=item['tool'],arguments=args))
         if item['builtin']=='browser':
-            return excerpt if excerpt is not None else await web_browser.read(args['url'])
+            if excerpt is not None:
+                return excerpt
+            try:
+                return await web_browser.read(args['url'])
+            except ValueError as error:
+                if purpose!='agent.approve' or str(error) not in ('remote_failed','invalid_extension'):
+                    raise
+                raise web_browser.PageUnavailable('remote_failed') from None
         if item['builtin']=='memory':
             result = await core('ctl.notes',dict(args,host=item['host']))
         elif item['builtin']=='tasks':

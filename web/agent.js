@@ -91,7 +91,7 @@ export async function renderAgent(view,ui,goal='',inline=null){
       tools.append(line);
     }
     const {servers,project,browser}=await api('ext.list');
-    if(browser)add({builtin:'browser'},'Читать публичные страницы','HTTPS без параметров и входа. Подтверждайте каждый адрес.');
+    if(browser)add({builtin:'browser'},'Читать веб-страницы','HTTPS без параметров. Для личного кабинета выберите выдержку из Chromium.');
     for(const entry of project)add(entry.item,entry.label,'',entry.auto);
     add({builtin:'memory'},'Найти публичную заметку');
     add({builtin:'tasks'},'Посмотреть задачи Core');
@@ -242,9 +242,15 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
       const page=event.name==='browser';
       card.append(muted(page?'Адрес страницы':'Аргументы для инструмента'),pre(page?JSON.parse(event.arguments).url:event.arguments));
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
-      card.append(muted(page?'Сервер прочитает страницу без cookies и паролей. Любой способ чтения стоит один вызов. Вы решите, какой текст передать модели.':
-        'Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
-        row(action('approve',page?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject',page?'Отменить задание':'Отклонить',request)));
+      if(event.needs_tab){
+        card.append(muted(event.read_failed?
+          'Не удалось прочитать страницу без входа. Добавьте выдержку из вкладки — повторного запроса и списания не будет.':
+          'Сервер не откроет личный кабинет. Выберите текст в своей вкладке. На это уйдёт один вызов инструмента.'));
+      }else{
+        card.append(muted(page?'Сервер прочитает страницу без cookies и паролей. Любой способ чтения стоит один вызов. Вы решите, какой текст передать модели.':
+          'Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
+          row(action('approve',page?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject',page?'Отменить задание':'Отклонить',request)));
+      }
       if(page&&state.ticket){
         const source=el('textarea',{id:'browser-excerpt',rows:4,maxLength:8000,autocomplete:'off',spellcheck:false});
         const use=action('approve','Использовать выдержку',()=>({ ...request(),excerpt:source.value.trim() }));
@@ -258,6 +264,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
           muted('Откройте расширение JARVIS здесь, затем на странице в другой вкладке. Выделите текст и нажмите «Вставить в JARVIS».'),
           field('Выдержка из вкладки',source),
           muted('Панель получит только выдержку, без загрузки страницы. Модель пока ничего не получит.'),row(use)));
+        details.open=!!event.needs_tab;
         details.dataset.browserRequest=JSON.parse(event.arguments).url;
         details.dataset.browserId=state.id+':'+events.length;
         card.append(details);

@@ -118,6 +118,9 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run['status'],'review')
         self.assertTrue(run['events'][0]['needs_tab'])
         self.assertNotEqual(run['ticket'],original)
+        for ticket in (original,run['ticket']):
+            with self.assertRaisesRegex(ValueError,'stale_review'):
+                await self.agent.handle(self.core,'owner','agent.approve',dict(id=run['id'],ticket=ticket))
         await self.agent.handle(self.core,'owner','agent.approve',dict(id=run['id'],ticket=run['ticket'],excerpt='3.2'))
         await self.agent.worker
         self.assertEqual(run['status'],'share')
