@@ -76,6 +76,32 @@ def exercise(page,ok,post,state,restart,login,origin):
             break
         time.sleep(.1)
     assert any(i['topic']==TOPIC for i in items) and not queries and not ok('watch.list'),items
+    for _ in range(120):
+        notes=ok('watch.context',text='На чём остановились в Godot?')
+        if len(notes)==2:
+            break
+        time.sleep(.1)
+    assert {n['chat'] for n in notes}=={c['id'] for c in before},notes
+    page.goto(origin)
+    page.click('#session-new')
+    expect(page.locator('#title')).to_have_text('Новый чат')
+    draft=page.locator('#draft')
+    draft.fill('На чём остановились в Godot?')
+    draft.press('Enter')
+    expect(page.locator('.recalled .memory-source')).to_have_count(2)
+    expect(page.locator('.recalled')).to_contain_text(questions[0][:-1])
+    page.screenshot(path='target/r43-recall.png')
+    draft.fill('Продолжим работу с Godot')
+    draft.press('Enter')
+    preview=page.locator('#cloud-confirm')
+    expect(preview.locator('pre.review').first).to_have_text('Продолжим работу с Godot')
+    expect(preview.locator('.memory-preview')).to_contain_text(questions[1])
+    preview.locator('.memory-preview button').first.click()
+    expect(preview.locator('pre.review').first).to_contain_text(notes[0]['summary'])
+    page.keyboard.press('Escape')
+    expect(draft).to_have_value('Продолжим работу с Godot')
+    page.goto('about:blank')
+    assert ok('session.list')==before and not queries and ok('ctl.summary')['usage']==usage
     enable=dict(prefs,policy=policy,endpoint=ENDPOINT,public=True)
     for diff in (dict(history=False),dict(public=1),dict(public=False),dict(policy=policy-1),
                  dict(endpoint='http://127.0.0.1/search'),dict(endpoint=ENDPOINT+'?q=x'),dict(analysis=True)):

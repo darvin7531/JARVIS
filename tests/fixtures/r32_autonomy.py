@@ -50,7 +50,7 @@ def respond(request):
         answer=json.dumps(dict(approach='Сопоставить с результатом JARVIS'))
     else:
         assert stage=='JOIN' and 'проверено' in str(body['inputs'])
-        answer='Проверено аналитиком: открытие 12 мая.'
+        answer='Проверено аналитиком: открытие 12 мая [1].'
     return {'content':answer},'stop'
 
 

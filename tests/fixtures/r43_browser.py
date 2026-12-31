@@ -48,7 +48,7 @@ def exercise(page, ok, post, state, restart, login, origin):
     ignored = 'Мне больше не интересно, как это работает?'
     for text in ('Расскажи о Godot', ignored):
         submit(text)
-        expect(review.locator('pre.review')).to_have_text(text)
+        expect(review.locator('pre.review').first).to_have_text(text)
         page.keyboard.press('Escape')
         expect(send).to_be_enabled()
         expect(draft).to_have_value(text)

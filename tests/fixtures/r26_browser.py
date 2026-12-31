@@ -23,7 +23,7 @@ NODES = [dict(role=LOOKUP,task='Узнать дату выпуска.',after=[])
 EXCERPT = 'Публичный календарь: выпуск в пятницу.'
 ANSWER = 'Выпуск в пятницу [1].'
 COPY = 'В пятницу выходит новая версия.'
-FINAL = 'Встречайте новую версию в пятницу!'
+FINAL = 'Встречайте новую версию в пятницу [1]!'
 
 
 class Model(http.server.BaseHTTPRequestHandler):

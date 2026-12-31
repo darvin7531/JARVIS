@@ -61,6 +61,11 @@ class Join(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(LOOKUP['answer'],answer)
                 self.assertIn('Бремен',answer)
 
+    async def test_partial_and_fabricated_refs(self):
+        another = dict(answer='Две даты [1] [2].',events=LOOKUP['events'])
+        self.assertIn(another['answer'],await self.join('Первая [1]',Архив=another))
+        self.assertEqual(await self.join('Итог [7]',Автор=dict(answer='Текст')),'Автор: Текст')
+
     async def test_branch_local_numbers(self):
         calendar = dict(answer='Закрытие в июне [1].',events=[dict(name='file_read',shared='June')])
         answer = await self.join('Оба события в мае [1].',Архив=LOOKUP,Календарь=calendar)
