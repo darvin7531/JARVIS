@@ -490,5 +490,20 @@ class Context(unittest.TestCase):
         self.open()
         self.assertTrue(memory.ready(self.db))
 
+    def test_project_queries_keep_shared_tools_and_prefixes_separate(self):
+        north = self.say('Нужно подготовить экспорт CSV в проекте Atlas North')
+        south = self.say('Нужно подготовить экспорт CSV в проекте Atlas South')
+        self.say('Для проекта Space Station 14 предпочитаю C++')
+        self.learn()
+        for query in ('Что дальше по Atlas North?', 'Мои цели по Atlas North',
+                      'Проверь экспорт CSV в проекте Atlas North'):
+            with self.subTest(query=query):
+                self.assertEqual([item['chat'] for item in memory.context(self.db,query)],[north])
+        self.assertIn('C++',str(memory.context(self.db,'Напомни мои предпочтения по SS14')))
+        self.say('Проект Atlas North завершён')
+        self.refresh()
+        self.assertFalse(memory.context(self.db,'Что дальше по Atlas North?'))
+        self.assertEqual([item['chat'] for item in memory.context(self.db,'Мои цели')],[south])
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

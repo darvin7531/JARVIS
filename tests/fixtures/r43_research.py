@@ -76,6 +76,16 @@ class Research(unittest.IsolatedAsyncioTestCase):
         self.assertIn(excerpt,item['text'])
         self.assertEqual(item['url'],update['url'])
 
+    async def test_idna_hostnames_stay_out_of_both_clipped_sources(self):
+        rule = dict(terms=['Atlas'],query='',initiative=self.plan)
+        title = 'https://news.example/'+('x'*200)+' hidden。example Atlas 3.2'
+        _,updates = watch.changes(rule,[],[(title,'https://news.example')])
+        excerpt = 'Atlas 3.2 опубликован'
+        page = excerpt+' docs．example mirror｡example https://docs.example/'+('x'*360)
+        result = await self.check_page(updates[0],page)
+        self.assertEqual(self.calls,[dict(goal='Atlas',updates=['Atlas 3.2'],excerpt=excerpt)])
+        self.assertEqual(result['level'],'note')
+
     async def test_no_corroboration_from_incidental_overlap(self):
         update = dict(text='Atlas 3.2 опубликован в 2026 году',url='https://news.example')
         for page in ('Отчёт опубликован в 2026 году','Atlas архив','Beta 3.2 опубликован',

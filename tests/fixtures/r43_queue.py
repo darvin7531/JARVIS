@@ -155,6 +155,27 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.jobs.get('3')['error'],'uncertain_result')
         self.assertEqual(self.jobs.get('3')['revision'],unknown['revision'])
 
+    async def test_future_repeats_block_across_unrelated_schedule_after_restart(self):
+        at = int(time.time())+86400
+        parent, = self.jobs.enqueue([self.entry('parent')])
+        self.jobs.enqueue([(key,dict(goal=key),at+offset,['parent'],None)
+                           for key,offset in [('early',0),('late',120)]])
+        await self.api('cancel',id='parent',revision=parent['revision'])
+        self.jobs.enqueue([(str(i),dict(goal=str(i)),at+60,[],None) for i in range(62)])
+        self.db.close()
+        self.open()
+        self.assertTrue((await self.api('open',id='parent'))['archive'])
+        await self.jobs.start(None)
+        try:
+            await asyncio.sleep(0)
+            for key in ('early','late'):
+                job = await self.api('open',id=key)
+                self.assertEqual((job['status'],job['error']),('blocked','dependency_failed'),key)
+        finally:
+            await self.jobs.close(None)
+        self.jobs.enqueue([self.entry('a'),self.entry('b')])
+        self.assertEqual(len(await self.api('list')),64)
+
     async def test_only_reviewed_memory_enters_the_cloud_plan(self):
         config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
                       base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)

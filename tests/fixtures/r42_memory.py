@@ -223,3 +223,31 @@ with TemporaryDirectory() as state:
     assert not db.execute('SELECT 1 FROM interest_declined').fetchone()
     db.close()
 print('R43: message dates, durable preferences, project aliases and reversible refusals OK')
+
+
+with TemporaryDirectory() as state:
+    start()
+    send('Меня интересует Godot')
+    refusal = send('Меня интересует оптика. Больше не следи за Godot Engine.')
+    change('learn',enabled=True)
+    with db:
+        interests.history(db,True)
+    scan()
+    assert set(ranked())=={'оптика'},ranked()
+    sessions.handle('session.delete',dict(id=refusal,revision=sessions.get(refusal)['revision']))
+    with db:
+        interests.history(db,False)
+        interests.history(db,True)
+    db.close()
+    start()
+    scan()
+    send('Работаю с Godot')
+    send('Разрабатываю игру на Godot Engine')
+    assert not ranked(),ranked()
+    send('Мне снова интересен годот')
+    send('Он сказал: «Спасибо. Не следи за Godot. До встречи».')
+    send('Если передумаю,\nне следи за Godot.')
+    assert set(ranked())=={'Godot'},ranked()
+    send('Stop tracking Godot. Thanks!')
+    assert not ranked(),ranked()
+    db.close()

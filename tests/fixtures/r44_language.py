@@ -29,6 +29,36 @@ class Language(unittest.TestCase):
         self.assertEqual(parse('В проекте Boreal уже настроил SQLite'),
                          ('done','Boreal',{'boreal':'Boreal','sqlite':'SQLite'},None))
 
+    def test_project_name_outweighs_the_first_tool(self):
+        for project,key in (('Space Station 14','space station 14'),('SS14','space station 14'),
+                            ('Unreal Engine','unreal engine'),('UE5','unreal engine')):
+            terms = {key:project,'c++':'C++'}
+            for phrase,kind in ((f'Для проекта {project} предпочитаю C++','prefer'),
+                                (f'Моя цель — настроить C++ в проекте {project}','goal')):
+                with self.subTest(phrase=phrase):
+                    expected = (kind,project,terms,None)
+                    self.assertEqual(parse(phrase),expected)
+                    self.assertEqual(list(facts(phrase)),[(phrase,expected)])
+        self.assertEqual(parse('I need SQLite in project C++'),
+                         ('goal','C++',{'sqlite':'SQLite','c++':'C++'},None))
+
+    def test_shared_prefix_and_task_do_not_merge_projects(self):
+        north = 'Нужно подготовить экспорт CSV в проекте Atlas North'
+        south = 'Нужно подготовить экспорт CSV в проекте Atlas South'
+        closed = 'Проект Atlas North завершён'
+        task = {'подготовить':'подготовить','экспорт':'экспорт','csv':'CSV'}
+        self.assertEqual(list(facts(f'{north}. {south}. {closed}.')),[
+            (north,('goal','Atlas North',{'atlas north':'Atlas North',**task},None)),
+            (south,('goal','Atlas South',{'atlas south':'Atlas South',**task},None)),
+            (closed,('close','Atlas North',{'atlas north':'Atlas North'},None)),
+        ])
+
+    def test_compound_project_prefix_still_requires_owner_evidence(self):
+        self.assertEqual(parse('In project Atlas South I use Unreal Engine 5'),
+                         ('work','Atlas South',{'atlas south':'Atlas South','unreal engine':'Unreal Engine 5'},None))
+        self.assertIsNone(parse('В проекте Atlas North коллега настроил C++'))
+        self.assertIsNone(parse('Нужно подготовить экспорт в проекте Atlas North и в проекте Atlas South'))
+
     def test_single_statement_compatibility(self):
         for text,kind,topic in (
             ('Для Atlas предпочитаю резервные копии','prefer','Atlas'),

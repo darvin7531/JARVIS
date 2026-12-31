@@ -93,6 +93,36 @@ class Delivery(unittest.TestCase):
         self.deliver(10*HOUR)
         self.assertEqual(self.queue(),(None,6*HOUR,0))
 
+    def test_due_digest_does_not_downgrade_a_shared_alert(self):
+        self.record(6*HOUR,'digest','shared','daily')
+        self.record(8*HOUR,'urgent','shared')
+        self.deliver(9*HOUR)
+        self.assertEqual(self.notices(),[('Atlas','shared',URL+'shared'),
+                                         ('Сводка · Atlas','daily',URL+'daily')])
+        self.assertEqual(self.queue(),(None,9*HOUR,0))
+
+    def test_delayed_digest_does_not_replay_an_already_queued_alert(self):
+        shared = dict(text='Release\nCheck compatibility',url=URL)
+        daily = dict(text='Roadmap\nCheck dates',url=URL)
+        self.record(5*HOUR,'digest','first')
+        with self.db:
+            initiative.record(self.db,'a',self.rule,dict(level='digest',updates=[shared,daily]),6*HOUR)
+            initiative.record(self.db,'a',self.rule,dict(level='urgent',updates=[shared]),7*HOUR)
+        self.deliver(7*HOUR)
+        alert = ('Atlas',shared['text'],URL)
+        first = ('Сводка · Atlas','first',URL+'first')
+        self.assertEqual(self.notices(),[alert])
+        with patch('sessions.MAX_TOTAL',len(''.join(alert+first).encode())):
+            with self.assertRaisesRegex(ValueError,'sessions_full'):
+                self.deliver(9*HOUR)
+        self.db.close()
+        self.open()
+        self.assertEqual(self.notices(),[alert])
+        # History remained full beyond the recent-notice window.
+        self.deliver(initiative.DAY+9*HOUR)
+        self.assertEqual(self.notices(),[alert,first,('Сводка · Atlas',daily['text'],URL)])
+        self.assertEqual(self.queue(),(None,7*HOUR,0))
+
     def test_full_history_retries_delivery_only(self):
         with self.db:
             self.db.execute("UPDATE initiatives SET investigation='[]',claimed=1")
@@ -181,6 +211,26 @@ class Delivery(unittest.TestCase):
             initiative.record(self.db,'b',other,dict(level='urgent',updates=[changed]),now+HOUR+1)
         self.deliver(now+HOUR+1)
         self.assertEqual(self.notices()[-1],('Boreal','correction',shared['url']))
+
+    def test_duplicate_does_not_move_a_newer_alert_ahead_of_another_topic(self):
+        shared = dict(text='Release\nCheck compatibility',url=URL)
+        page = [dict(text='Patch',url=URL),shared]
+        with self.db:
+            initiative.record(self.db,'a',self.rule,dict(level='urgent',updates=page),7*HOUR)
+        self.deliver(7*HOUR)
+        other = dict(self.rule,topic='Boreal')
+        with self.db:
+            initiative.record(self.db,'a',self.rule,dict(level='urgent',updates=[shared]),7*HOUR+1)
+            self.db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('b',1,?,1)",(json.dumps(other),))
+            self.db.execute("INSERT INTO initiatives(id,until) VALUES('b',?)",(30*initiative.DAY,))
+            item = dict(text='older',url=URL+'older')
+            initiative.record(self.db,'b',other,dict(level='urgent',updates=[item]),7*HOUR+2)
+        self.record(7*HOUR+3,'urgent','newer')
+        self.db.close()
+        self.open()
+        self.deliver(8*HOUR)
+        self.deliver(9*HOUR)
+        self.assertEqual([n[1] for n in self.notices()],['Patch\n\n'+shared['text'],'older','newer'])
 
     def test_owner_cooldown_across_topics_and_restart(self):
         now = 12*HOUR

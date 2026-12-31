@@ -77,12 +77,40 @@ def exercise(page, ok, post, origin):
         expect(sources).to_contain_text('Разрабатываю игру на Godot')
         assert reads == [dict(text='какие у меня проекты?')] and not attempts
         reads.clear()
-        draft.fill('Что дальше?')
+        translation = 'Переведи на русский: «Stop tracking Atlas»'
+        for task in ('Что дальше?', translation):
+            draft.fill(task)
+            draft.press('Enter')
+            expect(send).to_be_enabled()
+            generic, = attempts
+            assert generic['data']['text'] == task and generic['data']['direct_send']
+            attempts.clear()
+
+        question = 'Напомни, какие у меня проекты?'
+        draft.fill(question)
         draft.press('Enter')
         expect(send).to_be_enabled()
-        generic, = attempts
-        assert generic['data']['text'] == 'Что дальше?' and generic['data']['direct_send']
-        attempts.clear()
+        refusal = 'Больше не следи за Atlas и Boreal'
+        draft.fill(refusal)
+        draft.press('Enter')
+        expect(page.locator('#send:enabled, #cloud-confirm[open]').first).to_be_visible()
+        assert not attempts, [(a['op'], a['data']['text']) for a in attempts]
+        expect(page.locator('.mine').last).to_have_text(question)
+        expect(sources).to_contain_text('Разрабатываю игру на Godot')
+        expect(preview).to_have_text(refusal)
+        expect(submit).to_be_enabled()
+        page.keyboard.press('Escape')
+        expect(draft).to_have_value(refusal)
+
+        # A second tab restores confirmation while this composer still advertises direct send.
+        ok('save_provider', **fields, direct_send=False)
+        draft.fill(translation)
+        draft.press('Enter')
+        expect(preview).to_have_text(translation)
+        expect(submit).to_be_enabled()
+        page.keyboard.press('Escape')
+        assert not attempts
+        ok('save_provider', **fields, direct_send=True)
 
         # Return to a saved conversation, not the scratch thread of local answers.
         page.set_viewport_size(dict(width=390, height=844))

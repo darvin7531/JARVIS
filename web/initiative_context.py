@@ -5,10 +5,12 @@ import re
 import focus
 import interests
 import sessions
-from context_language import (CHANGE, CONDITION, DATE, FUTURE, GENERIC, NEGATIVE, OWNER_PAUSE,
+from watch_research import disputed, versions
+from context_language import (CHANGE, CONDITION, DATE, FUTURE, GENERIC, OWNER_PAUSE,
                               RECALL, TITLES, facts, words)
 
 DAY = 86400
+PARSER = 2
 
 
 def setup(db):
@@ -40,10 +42,12 @@ def setup(db):
     with db:
         if 'expires' not in {r[1] for r in db.execute('PRAGMA table_info(context_pending)')}:
             db.execute('ALTER TABLE context_pending ADD COLUMN expires INTEGER')
-        if not indexed:
-            # Include chats that the previous single-sentence parser skipped entirely.
+        if 'parser' not in {r[1] for r in db.execute('PRAGMA table_info(context_scan)')}:
+            db.execute('ALTER TABLE context_scan ADD COLUMN parser INTEGER NOT NULL DEFAULT 0')
+        if not indexed or db.execute('SELECT 1 FROM context_scan WHERE parser<>?',(PARSER,)).fetchone():
+            # A different parser can change both slot keys and fragment positions.
             db.execute('DELETE FROM context_facts')
-            db.execute('UPDATE context_scan SET cursor=0,revision=-1')
+            db.execute('DELETE FROM context_scan')
 
 
 def withdraw(db,keep):
@@ -100,7 +104,7 @@ def refresh(db,now):
         return True
     if ready(db):
         return False
-    db.execute('INSERT OR IGNORE INTO context_scan VALUES(1,0,-1)')
+    db.execute('INSERT OR IGNORE INTO context_scan VALUES(1,0,-1,?)',(PARSER,))
     cursor = db.execute('SELECT cursor FROM context_scan').fetchone()[0]
     current = db.execute('SELECT revision FROM interest_profile').fetchone()[0]
     rows = db.execute("""SELECT t.rowid,t.chat,t.seq,
@@ -158,6 +162,7 @@ def active(db):
     declined = dict(db.execute('SELECT tag,cutoff FROM interest_declined'))
     closed,veto,seen,goals = set(),set(),set(),set()
     resolved,moved,completed = {},{},{}
+    paused = set()
     for turn,chat,text,origin,label,priority,created,serial,fact in sources(db):
         kind,topic,terms,day = fact
         key = interests.identity(topic)
@@ -218,6 +223,7 @@ def active(db):
             goals.add((key,details))
             if kind=='wait' and not details:
                 seen.add(('goal',key))
+                paused.add(key)
         else:
             seen.add((kind,key))
         change = (key,details) if (key,details) in moved else (key,frozenset())
@@ -228,7 +234,8 @@ def active(db):
             text = re.sub(r'(?:\b(?:до|на|к|by|until|on) +)?'+DATE.pattern+r'|\b(?:завтра|tomorrow|через неделю|in a week)\b',
                           '',text,flags=re.I).rstrip(' .—-:')+' (новый срок: '+date_text(day)+')'
         yield dict(turn=turn,chat=chat,kind=kind,key=key,topic=topic,terms=terms,day=day,
-                   started=started,high=priority=='high',summary=TITLES[kind]+': '+text.strip().rstrip('.'))
+                   paused=key in paused and kind!='wait',started=started,high=priority=='high',
+                   summary=TITLES[kind]+': '+text.strip().rstrip('.'))
 
 
 RECALL_GROUP = re.compile(r'(?:(?:какие у меня|напомни мои|мои) (цели|проекты|предпочтения|интересы)|'
@@ -243,7 +250,7 @@ NEXT = re.compile(r"(?:что дальше по |какой следующий �
 
 def next_steps(db,project,exclude):
     target = interests.identity(project) if project else None
-    work = [f for f in active(db) if f['kind'] in ('goal','blocked','work') and f['chat']!=exclude
+    work = [f for f in active(db) if not f['paused'] and f['kind'] in ('goal','blocked','work') and f['chat']!=exclude
             and (not target or target==f['key'] or target in f['terms'])]
     work.sort(key=lambda f:(f['kind']=='work',f['day'] is None,f['day'],not f['high'],f['kind']!='blocked'))
     notes = []
@@ -296,30 +303,68 @@ def preparation(fact,related):
     return note+'Лист проверки на одном примере: исходные условия → ожидаемый результат → фактический результат. Отметьте первое расхождение.'
 
 
+def negative_change(line):
+    return disputed(line) or re.search(r'\b(?:без|without)\b',line,re.I)
+
+
+def changes_for(db,records):
+    # Only the first line of each finding is evidence, never model advice or our own annotations.
+    updates = db.execute("""SELECT t.rowid,t.text,t.reply FROM watch_notices n
+        JOIN turns t USING(chat,seq) WHERE n.source LIKE 'https://%' ORDER BY n.rowid DESC LIMIT 32""")
+    changes = []
+    for turn,title,reply in updates:
+        watched = interests.identity(title.removeprefix('Сводка · '))
+        for block in reversed(reply.split('\n\n')):
+            line = block.partition('\n')[0]
+            if focus.NOISE.search(line) or '?' in line or FUTURE.search(line):
+                continue
+            denied = negative_change(line)
+            if denied or CHANGE.search(line) or focus.USEFUL.search(line):
+                changes.append((turn,words(line),watched,line,denied))
+    changes.extend((f['turn'],f['terms'],None,None,False) for f in records if f['kind']=='done' and not f['paused'])
+    changes.sort(key=lambda item:item[0],reverse=True)
+    return changes
+
+
+def changed_constraint(fact,changes):
+    topic,terms = fact['key'],fact['terms']
+    details = {w for w in details_for(topic,terms) if focus.specific(w)}
+    for turn,change,watched,line,denied in changes:
+        if turn<=fact['turn']:
+            break
+        # A dependency update needs both the watched technology and a separate task constraint.
+        anchor = topic if topic in change else watched
+        if anchor not in terms or anchor not in change or (anchor!=topic and anchor not in details):
+            continue
+        shared = [w for w in terms if w in details and w!=anchor and w in change]
+        if not shared:
+            continue
+        if denied:
+            return None
+        if line and fact['kind']=='wait' and not CHANGE.search(line):
+            continue
+        match = terms[shared[0]]
+        if not line:
+            return f'В другом сообщении вы упомянули «{match}».'
+        releases = versions(line)
+        version = f' В заголовке указана версия {next(iter(releases))}.' if len(releases)==1 else ''
+        return f'В новости о {terms[anchor]} упоминается «{match}».{version}'
+
+
 def suggestions(db):
     facts = sorted(active(db),key=lambda f:(f['day'] is None,not f['high']))
     related = {(f['kind'],f['key']):f for f in facts if f['kind'] in ('blocked','work')
                and f['terms'].keys()-{f['key']}-GENERIC}
-    updates = db.execute("""SELECT t.rowid,substr(t.reply,1,360) FROM watch_notices n
-        JOIN turns t USING(chat,seq) WHERE n.source LIKE 'https://%' ORDER BY n.rowid DESC LIMIT 32""")
-    changes = []
-    for turn,reply in updates:
-        line = reply.split('\n')[0]
-        if focus.NOISE.search(line) or NEGATIVE.search(line) or FUTURE.search(line) or '?' in line:
-            continue
-        if not (focus.USEFUL.search(line) or CHANGE.search(line)):
-            continue
-        changes.append((turn,words(line),'в наблюдении',CHANGE.search(line)))
-    changes.extend((f['turn'],f['terms'],'в вашем сообщении',True) for f in facts if f['kind']=='done')
+    changes = changes_for(db,facts)
     # Only projects that share a concrete name or technology can benefit from a handoff.
     links = {}
     for other in facts:
-        if other['kind'] in ('goal','work','done') and not other['topic'].islower():
+        if not other['paused'] and other['kind'] in ('goal','work','done') and not other['topic'].islower():
             for token in other['terms'].keys()-{other['key']}:
                 links.setdefault(token,[]).append(other)
     for fact in facts:
         kind,topic,terms = fact['kind'],fact['topic'],fact['terms']
-        if kind not in ('goal','blocked','ask','wait'):
+        if fact['paused'] or kind not in ('goal','blocked','ask','wait'):
             continue
         key = interests.tag(fact['summary']+' '+topic)
         details = terms.keys()-{fact['key']}
@@ -342,24 +387,17 @@ def suggestions(db):
             continue
         if not details and kind!='wait':
             continue
-        for turn,change,source,confirmed in changes:
-            if kind=='wait' and not confirmed:
-                continue
-            common = details & change.keys()
-            if turn>fact['turn'] and fact['key'] in change and common:
-                match = next(terms[w] for w in terms if w in common)
-                yield key,None,None,(f"{topic}: {source} появилось упоминание «{match}». "
-                                     f"Сверьте это изменение с задачей «{detail}» и проверьте на одном примере, "
-                                     f"снимает ли оно ограничение.")
-                break
-        else:
-            if (kind=='wait' and fact['started'] is not None and (details-GENERIC or evidence)
-                    and (not topic.islower() or interests.PROJECT_LABEL.search(fact['summary']))
-                    and OWNER_PAUSE.search(fact['summary'].split(': ',1)[1])
-                    and not CONDITION.search(fact['summary'])):
-                day = fact['started']+7
-                message = f'{topic} · К возвращению после паузы. '+preparation(fact,evidence)
-                yield key,day,day+7,message
+        change = changed_constraint(fact,changes)
+        if change:
+            yield key,None,None,(f"{topic}: {change} {fact['summary']}. "
+                                 "Повторите проверку на своей версии и сравните результат с прежним.")
+        elif (kind=='wait' and fact['started'] is not None and (details-GENERIC or evidence)
+              and (not topic.islower() or interests.PROJECT_LABEL.search(fact['summary']))
+              and OWNER_PAUSE.search(fact['summary'].split(': ',1)[1])
+              and not CONDITION.search(fact['summary'])):
+            day = fact['started']+7
+            message = f'{topic} · К возвращению после паузы. '+preparation(fact,evidence)
+            yield key,day,day+7,message
         if kind=='wait' or topic.islower():
             continue
         for token,match in terms.items():

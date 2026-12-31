@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
 from extensions import Extensions
 from jobs import Jobs
+from plans import advance
 from research import report
 from sessions import Sessions
 
@@ -72,6 +73,21 @@ class Join(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('Оба события',answer)
         self.assertIn('Архив: '+LOOKUP['answer'],answer)
         self.assertIn('Календарь: '+calendar['answer'],answer)
+
+    async def test_join_cannot_swap_evidence_after_recheck(self):
+        checked = 'Открытие в мае [1]. Закрытие в июне [2].'
+        swapped = 'Закрытие в июне [1]. Открытие в мае [2].'
+        worker = dict(stage='revise',draft=swapped,events=[
+            dict(name='memory',shared='Открытие в мае.'),
+            dict(name='file_read',shared='Закрытие в июне.')])
+        self.assertEqual(advance(worker,dict(text=checked)),'queued')
+        self.assertEqual(advance(worker,dict(text='{"accept":true,"feedback":""}')),'done')
+        reviewer = dict(answer=swapped)
+        for parents in (dict(Архив=worker,Редактор=reviewer),dict(Редактор=reviewer,Архив=worker)):
+            with self.subTest(order=list(parents)):
+                answer = await self.join(swapped,**parents)
+                self.assertIn(checked,answer)
+                self.assertNotIn(swapped,answer)
 
     async def test_research_uses_verified_refs_not_numbers_in_quotes(self):
         sources = {i:dict(id=i,url=f'https://news.example/{i}',excerpt=quote) for i,quote in

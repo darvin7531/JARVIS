@@ -312,7 +312,7 @@ def project_terms(db,topic):
         return tasks
     target = interests.identity(topic)
     for fact in initiative_context.active(db):
-        if fact['kind'] not in ('work','goal','blocked','ask','wait') or target not in fact['terms']:
+        if fact['paused'] or fact['kind'] not in ('work','goal','blocked','ask','wait') or target not in fact['terms']:
             continue
         details = {w for w in fact['terms'] if w!=target and (len(w)>=3 or w=='c#') and specific(w)}
         if project := interests.PROJECT_LABEL.search(fact['summary']):
@@ -349,8 +349,7 @@ def weight(text,topic,context,tasks):
     overlap = sum(context[word] for word in words)
     matches = []
     if (tasks and interests.identity(topic) in words and '?' not in title
-            and not initiative_context.NEGATIVE.search(title)
-            and not initiative_context.FUTURE.search(title) and not re.search(r'\b(?:без|without)\b',title,re.I)):
+            and not initiative_context.negative_change(title) and not initiative_context.FUTURE.search(title)):
         # Never combine unrelated constraints from two projects into one explanation.
         shared = max((task.intersection(words) for task in tasks),key=len)
         matches = [word for key,word in words.items() if key in shared]
