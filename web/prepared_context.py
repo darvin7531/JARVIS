@@ -1,4 +1,5 @@
 """Per-chat prefixes. No transcript rewrites. Only the gateway marks public pairs."""
+import asyncio
 import json
 import sqlite3
 
@@ -48,10 +49,12 @@ def record(db,chat,seq,grant,usage=None):
         db.execute("""INSERT INTO prepared_context(chat,input_tokens) VALUES(?,?) ON CONFLICT(chat)
             DO UPDATE SET input_tokens=excluded.input_tokens""",(chat,usage))
     if grant is not None:
+        # Each eligible pair can trigger early preparation only once, even in the retained tail.
+        pressure = PRESSURE if type(usage) is int and usage>=INPUT else 0
         db.execute("""INSERT INTO prepared_pairs SELECT t.chat,t.seq,
-            length(CAST(t.text AS BLOB))+length(CAST(t.reply AS BLOB)) FROM turns t
+            max(?,length(CAST(t.text AS BLOB))+length(CAST(t.reply AS BLOB))) FROM turns t
             JOIN prepared_context c USING(chat) WHERE t.chat=? AND t.seq=? AND c.revision=?
-            AND c.target IS NOT NULL AND c.status NOT IN ('failed','stale')""",(chat,seq,grant))
+            AND c.target IS NOT NULL AND c.status NOT IN ('failed','stale')""",(pressure,chat,seq,grant))
     local(db,chat,seq)
 
 
@@ -90,10 +93,16 @@ class Prepared:
         if not chat or data.get('tier')!='t2' or any(data.get(k) for k in ('files','attachments','history')):
             return None
         row = self.row(chat)
-        if row and row['target'] and json.loads(row['target'])==data['destination']:
+        if row and row['target'] and json.loads(row['target'])==data.get('destination'):
             return row['revision']
 
-    def describe(self,key,config):
+    def admission(self,data):
+        selection = data.get('session')
+        if type(selection) is dict and type(selection.get('id')) is str and len(selection['id'])<=64:
+            return self.grant(selection['id'],data) or 0
+        return 0
+
+    def describe(self,key,config,*,refresh=False):
         require(set(key)=={'id','revision'} and type(key['revision']) is int and 0<=key['revision']<2**63,'invalid_request')
         chat = self.sessions.get(key['id'],key['revision'])
         cid = chat['id']
@@ -104,7 +113,7 @@ class Prepared:
         row = self.row(cid)
         active = bool(row and row['target'])
         status = row['status'] if active else 'off'
-        if active and json.loads(row['target'])!=current:
+        if active and not refresh and json.loads(row['target'])!=current:
             status = 'stale'
         prefix,brief = 0,''
         if not active and not watch:
@@ -125,6 +134,10 @@ class Prepared:
                 and type(data['version']) is int,'invalid_request')
         key = dict(id=data['id'],revision=data['revision'])
         enabled = data['enabled']
+        if not enabled:
+            # Revocation follows the grant, not unrelated changes to the transcript.
+            require(type(key['revision']) is int,'invalid_request')
+            key['revision'] = self.sessions.get(key['id'])['revision']
         state = self.describe(key,config)
         require(state['revision']==data['version'] and enabled!=state['enabled'],'stale_review')
         require((enabled and state['target'] and data['target']==state['target']) or
@@ -153,10 +166,10 @@ class Prepared:
     def pending(self):
         return self.db.execute("""SELECT c.* FROM prepared_context c JOIN prepared_pairs p USING(chat)
             WHERE c.status IN ('waiting','ready') AND p.seq>c.through GROUP BY c.chat
-            HAVING count(*)>=? OR (count(*)>? AND (sum(p.bytes)>=? OR max(c.input_tokens)>=?))
-            ORDER BY min(p.rowid) LIMIT 1""",(EARLY,TAIL,PRESSURE,INPUT)).fetchone()
+            HAVING count(*)>=? OR (count(*)>? AND sum(p.bytes)>=?)
+            ORDER BY min(p.rowid) LIMIT 1""",(EARLY,TAIL,PRESSURE)).fetchone()
 
-    async def run(self,core):
+    async def run(self,core,*,yield_to_owner=lambda:False):
         row = self.pending()
         if not row:
             return
@@ -170,12 +183,14 @@ class Prepared:
                                 (status,chat,version))
         try:
             config = await core('provider',{})
+            if yield_to_owner() or not current():
+                return
             if destination(config)!=json.loads(row['target']):
                 stop('stale')
                 return
-            if not await core('panel.online',{}) or (await core('ctl.inbox',{}))['paused']:
+            if not await core('panel.online',{}) or yield_to_owner() or (await core('ctl.inbox',{}))['paused']:
                 return
-            if not current() or self.row(chat)['status'] not in ('waiting','ready'):
+            if yield_to_owner() or not current() or self.row(chat)['status'] not in ('waiting','ready'):
                 return
             rows = self.db.execute("""SELECT p.seq,t.text,t.reply FROM prepared_pairs p JOIN turns t USING(chat,seq)
                 WHERE p.chat=? AND p.seq>? ORDER BY p.seq LIMIT ?""",(chat,row['through'],EARLY)).fetchall()
@@ -185,7 +200,11 @@ class Prepared:
             pairs = [dict(text=r['text'],reply=r['reply']) for r in source]
             prompt = context_summary.prompt(pairs,row['summary'])
             call = turn(config,'t2',min(1024,config['max_output']),prompt)
-            stop('running')  # Durable intent: an unknown result is never automatically retried.
+            # Publish intent before dispatch. Consume pressure only for this snapshot.
+            with self.db:
+                self.db.execute('UPDATE prepared_pairs SET bytes=0 WHERE chat=? AND seq>? AND seq<=?',
+                                (chat,row['through'],rows[-1]['seq']))
+                self.db.execute("UPDATE prepared_context SET status='running' WHERE chat=?",(chat,))
             reply, = await core('panel.batch',dict(calls=[call]))
             tokens = reply.get('tokens')
             if type(tokens) is int and 0<tokens<2**63:
@@ -199,6 +218,10 @@ class Prepared:
             with self.db:
                 self.db.execute("""UPDATE prepared_context SET status='ready',summary=?,through=?
                     WHERE chat=? AND revision=? AND status='running'""",(summary,source[-1]['seq'],chat,version))
+        except asyncio.CancelledError:
+            if current() and self.row(chat)['status']=='running':
+                stop('failed')
+            raise
         except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):
             if current():
                 stop('failed')

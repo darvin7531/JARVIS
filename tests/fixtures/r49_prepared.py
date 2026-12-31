@@ -160,6 +160,10 @@ class Preparation(unittest.IsolatedAsyncioTestCase):
             return await self.core(op,data)
         with self.assertRaises(asyncio.CancelledError):
             await self.sessions.prepared.run(interrupted)
+        self.assertEqual(self.sessions.prepared.describe(self.key,CONFIG)['status'],'failed')
+        # A hard stop can leave the durable intent before the exception handler.
+        with self.sessions.db as db:
+            db.execute("UPDATE prepared_context SET status='running' WHERE chat=?",(self.key['id'],))
         self.sessions.db.close()
         self.open()
         p = self.sessions.prepared
@@ -184,6 +188,22 @@ class Preparation(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('next-09',self.calls[1])
         state = p.describe(self.key,CONFIG)
         self.assertEqual(state['tokens'],42)
+        self.assertFalse(p.pending())
+
+    async def test_one_large_tail_does_not_trigger_a_wave_per_message(self):
+        self.add('old')
+        self.setting()
+        for n in range(6):
+            self.add(f'first-{n}')
+        self.add('я'*9000)
+        p = self.sessions.prepared
+        self.assertTrue(p.pending())
+        await p.run(self.core,yield_to_owner=lambda:True)
+        self.assertFalse(self.calls)
+        self.assertTrue(p.pending())
+        await p.run(self.core)
+        self.add('one short turn')
+        self.assertEqual(len(self.calls),1)
         self.assertFalse(p.pending())
 
     async def test_wrong_recipient_and_paused_workspace_never_dispatch(self):

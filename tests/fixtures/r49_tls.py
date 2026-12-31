@@ -46,6 +46,8 @@ def exercise(page,ok,post,dest,peer,restart,chat):
     try:
         assert ARRIVED.wait(12), 'no idle preparation'
         assert ok('session.prepare',**key)['status']=='running'
+        quick = ok('session.prepare',**key,refresh=True)
+        assert quick['status']=='running' and 'target' not in quick
         assert ok('session.open',id=key['id'])['count']==16
         assert len(peer.seen)==start+17
     finally:
@@ -65,7 +67,7 @@ def exercise(page,ok,post,dest,peer,restart,chat):
     original = ok('session.open',id=key['id'])
     assert original['count']==17 and original['turns'][-1]['text']==MARK+'15'
     assert len(peer.seen)==start+18
-    ok('session.prepare.save',**key,version=ready['revision'],enabled=False,target=None)
+    ok('session.prepare.save',**dict(key,revision=1),version=ready['revision'],enabled=False,target=None)
     assert not ok('session.prepare',**key)['enabled']
     chat()
     print('R49: one metered summary, private prefix and recent tail excluded, restart without replay')

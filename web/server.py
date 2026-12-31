@@ -199,7 +199,7 @@ async def api(request):
             return fail('invalid_request',400)
         except sqlite3.Error:
             return fail('session_storage',503)
-    if op not in READ_ONLY and op not in ('session.seen','session.list','session.open','session.page','session.prepare'):
+    if op not in READ_ONLY and op not in ('session.seen','session.list','session.open','session.page','session.prepare','agent.status'):
         owner.seen = time.monotonic()
     if op.startswith('telegram.'):
         session_id = owner.token
@@ -254,6 +254,11 @@ async def api(request):
         # Revocation must work offline, even if a model call is still settling.
         try:
             config = None
+            if op=='session.prepare' and 'refresh' in data:
+                require(data.pop('refresh') is True,'invalid_request')
+                result = conversations.prepared.describe(data,None,refresh=True)
+                result.pop('target')
+                return web.json_response({'ok':result})
             if op=='session.prepare' or data.get('enabled') is True:
                 try:
                     config = await background_core('provider',{})
@@ -280,8 +285,16 @@ async def api(request):
             return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
     # Admission is symmetric: a foreground request must not race a metered watch.
     # Cloud jobs are queued, so those can still be submitted while a watch is active.
-    if jobs.preparing and op in ('chat','agent.chat','agent.start','agent.approve','agent.share','team.start'):
+    admission = None
+    if op in ('chat','agent.chat','jobs.cloud'):
+        try:
+            admission = conversations.prepared.admission(data)
+        except sqlite3.Error:
+            return fail('session_storage',503)
+    if jobs.preparing and op in ('chat','agent.chat','agent.start','agent.approve','agent.share','team.start',
+                                 'jobs.approve','jobs.share'):
         # The ledger admits one wave. Let the owner submit while an older wave settles.
+        jobs.owner_waiting = True
         await asyncio.shield(jobs.preparing)
         if not owner.authorized(request):
             return fail('login_required',401)
@@ -337,7 +350,7 @@ async def api(request):
                 return web.json_response({'ok':result})
             if op.startswith(('jobs.','watch.')):
                 if op=='jobs.cloud':
-                    result = await cloud_chat.enqueue(jobs,conversations,core,data)
+                    result = await cloud_chat.enqueue(jobs,conversations,core,data,admission=admission)
                 elif op=='jobs.start':
                     result = await assistant.launch(jobs,conversations,extensions,core,session_id,data)
                 else:
@@ -350,7 +363,7 @@ async def api(request):
             if op.startswith(('team.', 'agent.')):
                 runner = agent if op.startswith('agent.') else team
                 if op=='agent.chat':
-                    result = await cloud_chat.start(agent,conversations,core,session_id,data,
+                    result = await cloud_chat.start(agent,conversations,core,session_id,data,admission=admission,
                                                     review=jobs.autonomy.saved['mode']=='review')
                 else:
                     result = await runner.handle(core, session_id, op, data)
@@ -370,7 +383,7 @@ async def api(request):
                 require(not autonomous or data.pop('autonomous') is True,'invalid_request')
                 selection = data.pop('session')
                 request_data = data.copy()
-                save = conversations.begin(data,selection)
+                save = conversations.begin(data,selection,admission=admission)
                 context = await assistant.catalog(jobs,core,request_data,selection)
                 data['tools'] = context['schemas']
 
@@ -381,7 +394,7 @@ async def api(request):
                 return await invoke(request,op,data,delegate,save)
             if op == 'chat' and 'session' in data:
                 selection = data.pop('session')
-                save = conversations.begin(data, selection)
+                save = conversations.begin(data,selection,admission=admission)
             if op=='chat' and 'selected' in data:
                 catalog = extensions.catalog(data.pop('selected'))
                 data['tools'] = [spec for spec,_ in catalog.values()]

@@ -48,6 +48,7 @@ class Jobs:
         self.last_lane = object()
         self.prepared = self.preparing = None
         self.prepare_after = 0
+        self.owner_waiting = False
         self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS agent_jobs(
@@ -197,7 +198,7 @@ class Jobs:
 
     async def prepare_context(self):
         try:
-            await self.prepared.run(self.core)
+            await self.prepared.run(self.core,yield_to_owner=lambda:self.owner_waiting)
         finally:
             self.preparing = None
 
@@ -258,6 +259,7 @@ class Jobs:
                 if idle and now>=self.prepare_after:
                     # Share the existing background slot; a paused workspace must not spin.
                     self.prepare_after = now+60
+                    self.owner_waiting = False
                     self.watches.start(self.prepare_context())
                     self.preparing = self.watches.worker
                 else:

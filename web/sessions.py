@@ -178,7 +178,7 @@ class Sessions:
                             (title.strip(), time.time(), chat['id']))
             return self.get(chat['id'])
 
-    def begin(self, data, selection, *, owner_length=None):
+    def begin(self, data, selection, *, owner_length=None, admission=None):
         require(type(selection) is dict and set(selection) == {'id','revision','context'}, 'invalid_request')
         context = selection['context']
         require(type(context) is bool and data.get('class') == 'public', 'invalid_request')
@@ -219,6 +219,8 @@ class Sessions:
                 data['history'] = pairs
 
         grant = self.prepared.grant(identity,data) if owner_length is None else None
+        if admission is not None and admission!=grant:
+            grant = None
 
         def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True):
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
