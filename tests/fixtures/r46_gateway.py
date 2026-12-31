@@ -202,6 +202,20 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Наблюдение',self.send.await_args.args[2])
         self.assertFalse(self.jobs.watches.handle('watch.focus',{})['history'])
 
+    async def test_budget_message_does_not_expose_a_raw_code_or_replay(self):
+        event=update(41,'What changed?')
+        await self.bot.receive(event)
+        work,=self.db.execute('SELECT jobs FROM chat_work').fetchall()
+        for job in json.loads(work['jobs']):
+            self.jobs.finish(self.jobs.get(job),'failed',error='budget_exhausted')
+        await self.bot.receive(event)
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        answer=self.send.await_args.args[2]
+        self.assertIn('остаток токенов',answer)
+        self.assertIn('лимит ответа',answer)
+        self.assertNotIn('budget_exhausted',answer)
+
     async def test_only_linked_chat_and_no_replay_after_restart(self):
         await self.bot.receive(update(41,'not ours',who=12345679))
         group = update(42,'group')

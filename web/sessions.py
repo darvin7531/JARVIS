@@ -308,6 +308,9 @@ def deliver(db, job):
     elif any(r['error']=='usage_pending' for r in rows):
         reply = ('Задание не завершено. Расход токенов не подтверждён. '
                  'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
+    elif any(r['error']=='budget_exhausted' for r in rows):
+        reply = ('Задание не завершено. Проверьте общий остаток токенов в разделе «Система» '
+                 'и лимит ответа в разделе «Модели».')
     elif any(r['error']=='memory_denied' for r in rows):
         reply = 'Не удалось прочитать заметки. Проверьте раздел «Память» и выбранный хост. Это не поиск в интернете.'
     elif any(r['error']=='uncertain_result' for r in rows):

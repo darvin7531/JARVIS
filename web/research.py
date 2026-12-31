@@ -50,7 +50,8 @@ async def search(core, data, *, recent=False):
         if recent:
             fields['time_range'] = 'week'
         raw = await post(endpoint,fields,{'Accept':'application/json'},512*1024)
-        results = json.loads(raw)['results']
+        response = json.loads(raw)
+        results = response['results']
         require(type(results) is list)
     except (ValueError,TypeError,KeyError,RecursionError):
         raise ValueError('search_failed') from None
@@ -72,6 +73,8 @@ async def search(core, data, *, recent=False):
             continue
         if len(hits)==10:
             break
+    if not hits and response.get('unresponsive_engines'):
+        raise ValueError('search_failed')
     return list(hits.values())
 
 
