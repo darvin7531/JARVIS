@@ -95,6 +95,10 @@ class Jobs:
             rows.append(value)
         return rows
 
+    def has_dependents(self, identity):
+        return self.db.execute('SELECT 1 FROM agent_jobs,json_each(parents) WHERE value=?',
+                               (identity,)).fetchone() is not None
+
     def get(self, identity):
         require(type(identity) is str, 'invalid_request')
         row = self.db.execute('SELECT * FROM agent_jobs WHERE id=?', (identity,)).fetchone()
@@ -476,7 +480,8 @@ class Jobs:
             progress = json.loads(row['progress'])
             progress.pop('draft',None)
             return {'events':[],'answer':'',**json.loads(row['task']),**progress,
-                    **summary(meta),**self.specialists.details(row,self.get),'archive':row['archive']}
+                    **summary(meta),**self.specialists.details(row,self.get),'archive':row['archive'],
+                    'referenced':bool(row['archive']) and self.has_dependents(row['id'])}
         if op=='jobs.resume':
             progress, at = resume(row,data)
             self.finish(row,'queued',progress=progress,at=at)
@@ -495,8 +500,7 @@ class Jobs:
             require(status in TERMINAL,'stale_review')
             require(not self.db.execute('SELECT 1 FROM chat_work,json_each(jobs) WHERE value=?',(row['id'],)).fetchone(),
                     'job_referenced')
-            require(not self.db.execute('SELECT 1 FROM agent_jobs,json_each(parents) WHERE value=?',
-                                        (row['id'],)).fetchone(),'job_referenced')
+            require(not self.has_dependents(row['id']),'job_referenced')
             with self.db:
                 self.db.execute('DELETE FROM agent_jobs WHERE id=?',(row['id'],))
         elif op in ('jobs.cancel','jobs.reject'):

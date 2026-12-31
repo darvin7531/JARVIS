@@ -266,7 +266,7 @@ export async function renderJobs(view,ui,id){
         if(shown?.specialist?.plan)showPlan(shown,items);
         const remove=detail.querySelector('#job-delete');
         if(remove){
-          remove.disabled=items.some(item=>item.after.includes(id));
+          remove.disabled=shown.referenced||items.some(item=>item.after.includes(id));
           remove.textContent=remove.disabled?'Есть зависимые задания':'Удалить';
         }
         list.replaceChildren(...visible.map(entry));
