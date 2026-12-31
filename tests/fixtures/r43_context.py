@@ -364,6 +364,7 @@ class Context(unittest.TestCase):
         self.say('Проект Atlas завершён')
         self.refresh()
         self.assertFalse(memory.context(self.db,'Atlas'))
+
     def test_next_step_uses_active_work_without_publishing_a_notice(self):
         task = self.say('Нужно подготовить экспорт CSV в проекте Atlas')
         self.say('Отложил проект Boreal до завтра')
@@ -411,6 +412,7 @@ class Context(unittest.TestCase):
         self.refresh()
         self.assertIn('SQLite',str(memory.context(self.db,'Boreal')))
         self.assertIn('Python',str(memory.context(self.db,'Atlas')))
+
     def test_completed_work_does_not_reopen_after_another_result(self):
         self.say('Нужно подготовить экспорт CSV в проекте Atlas')
         self.say('Подготовил экспорт CSV в проекте Atlas')

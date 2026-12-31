@@ -89,7 +89,7 @@ def details_for(key,terms):
 def slot(fact):
     kind,topic,terms,_ = fact
     key = interests.identity(topic)
-    detail = sorted(details_for(key,terms)) if kind in ('goal','wait','close','reschedule') else []
+    detail = sorted(details_for(key,terms)) if kind in ('goal','wait','close','reschedule','done') else []
     return interests.tag('\x1f'.join([kind,key,*detail]))
 
 
@@ -176,7 +176,7 @@ def active(db):
             else:
                 closed.add(key)
             continue
-        if key in closed or (kind,key) in seen:
+        if key in closed:
             continue
         if kind in ('goal','wait','blocked','ask') and any(part<=details for part in resolved.get(key,())):
             continue
@@ -199,12 +199,15 @@ def active(db):
                 day = started+1
             elif re.search(r'\b(?:через неделю|in a week)\b',text,re.I):
                 day = started+7
+        # Earlier results can close other tasks even when only the latest is shown.
         if kind=='done' and details and re.search(r'\b(?:подготовил[аи]?|сделал[аи]?|реализовал[аи]?|implemented)\b',text,re.I):
             completed.setdefault(key,[]).append(details)
+        if (kind,key) in seen:
+            continue
         if kind=='reschedule':
             moved.setdefault((key,details),day)
             continue
-        if kind=='work' and not re.search(r'\b(?:использую|используем|using)\b',text,re.I):
+        if kind=='work' and not re.search(r'\b(?:использую|используем|use|using)\b',text,re.I):
             seen.add(('wait',key))
         if kind in ('wait','goal'):
             if (details and (day is not None or not CONDITION.search(text))

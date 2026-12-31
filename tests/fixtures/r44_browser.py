@@ -96,6 +96,7 @@ def exercise(page, ok, post, origin):
         expect(add).to_have_attribute('aria-pressed', 'false')
         add.click()
         expect(preview).to_have_text(combined)
+        assert preview.evaluate('p => p.scrollHeight <= p.clientHeight + 1')
         expect(add).to_have_text('Убрать')
         expect(submit).to_be_enabled()
         expect(submit).to_be_in_viewport(ratio=1)
