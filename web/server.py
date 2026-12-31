@@ -137,12 +137,12 @@ async def invoke(request, op, data, review=None, save=None):
                     proposal = result['ok'].pop('proposal')
                     result['ok'].update(await review(proposal,result['ok']['tokens']))
                 elif save and 'ok' in result and chunks and not status:
-                    # Persist only complete, metered text. Proposals and partial deltas are not history.
+                    # Persist only complete, accounted text. Proposals and partial deltas are not history.
                     reply = ''.join(chunks)
                     if reply.strip():
                         try:
                             result['ok']['session'] = save(reply,result['ok']['tokens'],
-                                input_tokens=result['ok'].get('input_tokens'))
+                                input_tokens=result['ok'].get('input_tokens'),estimated=result['ok'].get('estimated',False))
                         except (sqlite3.Error, ValueError, OSError):
                             result['ok']['unsaved'] = True
                 if stream is None:

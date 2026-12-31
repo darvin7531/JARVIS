@@ -98,6 +98,9 @@ class Sessions:
                 chat TEXT, seq INTEGER, source TEXT NOT NULL, created INTEGER NOT NULL,
                 unread INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(chat,seq),
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS estimated_turns(
+                chat TEXT, seq INTEGER, PRIMARY KEY(chat,seq),
+                FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS chat_work(
                 chat TEXT PRIMARY KEY, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
@@ -147,6 +150,8 @@ class Sessions:
             chat = self.get(data['id'])
             chat['turns'] = [dict(row) for row in self.db.execute(
                 'SELECT text,reply,model,tokens FROM turns WHERE chat=? ORDER BY seq', (chat['id'],))]
+            for seq, in self.db.execute('SELECT seq FROM estimated_turns WHERE chat=?',(chat['id'],)):
+                chat['turns'][seq-1]['estimated'] = True
             for alert in self.db.execute('SELECT * FROM watch_notices WHERE chat=?',(chat['id'],)):
                 chat['turns'][alert['seq']-1].update(source=alert['source'],created=alert['created'])
                 chat['watch'] = True
@@ -222,7 +227,7 @@ class Sessions:
         if admission is not None and admission!=grant:
             grant = None
 
-        def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True):
+        def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True, estimated=False):
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
@@ -233,6 +238,8 @@ class Sessions:
                 require(changed.rowcount == 1, 'session_stale')
                 self.db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',
                     (chat['id'],chat['count']+1,dest['model'],tokens,prompt,reply))
+                if estimated:
+                    self.db.execute('INSERT INTO estimated_turns VALUES(?,?)',(chat['id'],chat['count']+1))
                 if owner_length is not None:
                     # Preserve the reviewed message, but never learn its quoted material as a new decision.
                     self.db.execute('UPDATE interest_turns SET owner_length=? WHERE chat=? AND seq=?',
