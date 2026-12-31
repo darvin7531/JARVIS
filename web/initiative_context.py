@@ -7,10 +7,10 @@ import interests
 import sessions
 from watch_research import disputed, versions
 from context_language import (CHANGE, CONDITION, DATE, FUTURE, GENERIC, OWNER_PAUSE,
-                              RECALL, TITLES, facts, words)
+                              RECALL, TITLES, facts, project_name, words)
 
 DAY = 86400
-PARSER = 2
+PARSER = 3
 
 
 def setup(db):
@@ -269,7 +269,8 @@ def next_steps(db,project,exclude):
 def context(db,text,exclude=None):
     if not ready(db) or interests.refusal(text):
         return []
-    question = text.strip().rstrip('?!.').casefold()
+    original = text.strip().rstrip('?!.')
+    question = original.casefold()
     if request := NEXT.fullmatch(question):
         return next_steps(db,request[1],exclude)
     category = RECALL_GROUP.fullmatch(question)
@@ -277,12 +278,21 @@ def context(db,text,exclude=None):
     if category:
         question = category[3] or ''
     general = (category and not question) or RECALL.fullmatch(question) or question=='what do you know about me'
-    query = words(question)
+    # Preserve case for project labels. Shared tools alone cannot identify the project.
+    project = project_name(original)
+    if project:
+        query = {interests.identity(project)}
+    elif category and question:
+        query = {interests.identity(question)}
+    else:
+        query = set(words(original))
+        if ' ' in original:
+            query.add(interests.identity(original))
     matches = []
     for fact in active(db):
         if fact['chat']==exclude or (wanted and fact['kind']!=wanted):
             continue
-        common = query.keys() & fact['terms'].keys()
+        common = query & fact['terms'].keys()
         if common or general:
             score = (fact['key'] in common,len(common),fact['high'],fact['kind'] not in ('work','done'))
             matches.append((score,{k:fact[k] for k in ('topic','summary','chat')}))

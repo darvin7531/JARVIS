@@ -126,6 +126,40 @@ class Longevity(unittest.IsolatedAsyncioTestCase):
         if unread:
             self.sessions.handle('session.seen',dict(id=chat['id'],revision=chat['revision']))
 
+    async def test_pause_between_online_and_charge_skips_overdue_slot(self):
+        rule = dict(topic='Atlas',url=SEARCH,query='Atlas',minutes=60,terms=[],background=True)
+        await self.jobs.handle('watch.add',rule|{'class':'public'},self.core)
+        await self.drain('Atlas')
+        first, = self.watches.handle('watch.list',{})
+        await self.restart()
+        self.now += DAY+600  # The unattended scheduler wakes ten minutes off the hourly grid.
+        paused = False
+
+        async def pause_before_charge(op,data):
+            nonlocal paused
+            if op=='panel.online':
+                paused = True
+            if op=='ctl.inbox':
+                return dict(paused=paused)
+            return await self.core(op,data)
+
+        self.watches.core = pause_before_charge
+        self.watches.tick(self.now,True)
+        await self.watches.worker
+        self.assertTrue(paused)
+        self.assertEqual(self.calls,[])
+        await self.restart()
+        blocked, = self.watches.handle('watch.list',{})
+        self.assertEqual((blocked['error'],blocked['next']),('watch_paused',first['next']+DAY))
+        self.watches.resume_checks()
+        self.watches.tick(self.now,True)
+        self.assertIsNone(self.watches.worker)
+        self.now = blocked['next']
+        await self.drain('Atlas')
+        await self.restart()
+        self.now += 600
+        await self.drain()
+
     async def test_saved_history_and_idle_delivery(self):
         goal = self.say('Моя цель — перенести Atlas на SQLite')
         self.say('Меня интересует Godot')

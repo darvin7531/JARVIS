@@ -315,8 +315,8 @@ def project_terms(db,topic):
         if fact['paused'] or fact['kind'] not in ('work','goal','blocked','ask','wait') or target not in fact['terms']:
             continue
         details = {w for w in fact['terms'] if w!=target and (len(w)>=3 or w=='c#') and specific(w)}
-        if project := interests.PROJECT_LABEL.search(fact['summary']):
-            details.discard(interests.identity(project[1]))
+        if project := initiative_context.project_name(fact['summary']):
+            details.discard(interests.identity(project))
         if details:
             tasks.append(details)
     return tasks

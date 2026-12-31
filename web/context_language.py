@@ -6,9 +6,14 @@ import interests
 
 TITLES = {'goal':'Цель','prefer':'Предпочтение','blocked':'Препятствие','ask':'Открытый вопрос',
           'interest':'Интерес','wait':'Отложено','work':'Проект','done':'Опыт'}
+# Only an explicit project label can join unfamiliar proper names into one local term.
+_PROJECT = re.compile(r'\b(?:проект(?:ом|[аеу])?|project(?: called)?) +('
+                      r'(?:'+interests.TERM.pattern+r'|[a-zа-яё][\w+#-]{1,17}(?![\w+#-]))'
+                      r'(?: (?!we\b|мы\b|project\b|проект\b)(?-i:[A-ZА-ЯЁ][\w-]{1,17}|\d{1,3})(?![\w+#-])){0,2})',re.I)
+_TERM = re.compile(_PROJECT.pattern+'|'+interests.TERM.pattern,re.I)
 PAUSE = r'отложил[аи]?|отложим|откладываю|приостановил[аи]?|на пауз[еу]|пауза|postponed|paused'
 OWNER_PAUSE = re.compile(r'^(?:(?:я|мы|пока|давно|временно|i|we) )*(?:'+PAUSE+r'|поставил[аи]?\b.+ на паузу)\b|'
-                         r'^(?:проект|project) \w+ (?:на паузе|paused)\b',re.I)
+                         r'^'+_PROJECT.pattern+r' (?:на паузе|paused)\b',re.I)
 CONDITION = re.compile(r'\b(?:если|когда|до|после|через|на (?:неделю|месяц|год)|if|when|until|after|in a week)\b',re.I)
 GENERIC = set('поставил поставила поставили время немного временно позже долго давно над надолго работу работа '
               'ненадолго паузу паузе later temporarily'.split())
@@ -60,15 +65,22 @@ _REQUEST = re.compile(r'\b(?:ты|тебе|тебя|вы|вам|вас|чтоб�
                       r'you|please|show|tell|write|help|explain|pretend|repeat)\b',re.I)
 _OWNER = re.compile(r"(?:(?:я|мы|мне|меня|моя|сегодня|завтра|сейчас|теперь|пока|уже|давно|снова|опять|ещё|"
                     r"очень|всегда|временно|i|we|i am|i['’]m|now|already|"
-                    r"(?:в|для|по|in|for) (?:проект[еа] |project )?[\w+#-]+,?) )*",re.I)
+                    r"(?:в|для|по|in|for) (?:"+_PROJECT.pattern+r"|[\w+#-]+),?) )*",re.I)
 _STATUS = re.compile(r'заверш[её]н[аоы]?|закрыт[аоы]?|готов[аоы]?|отмен[её]н[аоы]?|реш[её]н[аоы]?|'
                      r'выполнен[аоы]?|(?:больше )?не актуальн\w*|перенес[её]н[аоы]?|не работает|'
                      r'выш(?:ел|ла|ло)|появил(?:ся|ась|ось|ись)|released|completed|resolved|fixed',re.I)
 _REPLACED = re.compile(r'\b(?:вместо|instead of) '+interests.TERM.pattern,re.I)
 
 
+def project_name(text) -> str | None:
+    project = _PROJECT.search(text)
+    if project and project[1].casefold() not in SKIP and not _PROJECT.search(text,project.end()):
+        return project[1]
+
+
 def words(text):
-    return {interests.identity(w):w for w in interests.TERM.findall(text) if w.casefold() not in SKIP}
+    names = (m[1] or m[0] for m in _TERM.finditer(text))
+    return {interests.identity(w):w for w in names if w.casefold() not in SKIP}
 
 
 def parse(text):
@@ -91,6 +103,9 @@ def parse(text):
         if count!=1 or not re.search(r'\b(?:использую|используем|предпочитаю|use|using|prefer)\b',text,re.I):
             return
         text = ' '.join(text.split())
+    project = project_name(text)
+    if not project and _PROJECT.search(text):
+        return
     for kind,pattern in PATTERNS:
         match = pattern.search(text)
         if not match:
@@ -114,14 +129,9 @@ def parse(text):
         if any(other.search(rest) for name,other in PATTERNS if name not in ('ask','deadline')):
             return
         terms = words(rest)
-        if not terms:
+        if not terms or (project and interests.identity(project) not in terms):
             return
-        project = interests.PROJECT_LABEL.search(text)
-        topic = next((w for w in terms.values() if not w.islower()),next(iter(terms.values())))
-        if project:
-            if interests.PROJECT_LABEL.search(text,project.end()):
-                return
-            topic = terms.get(interests.identity(project[1]),topic)
+        topic = project or next((w for w in terms.values() if not w.islower()),next(iter(terms.values())))
         if kind in ('prefer','unprefer') or match[0].casefold().endswith(('использую','используем','use','using')):
             if not words(after) or (project and len(terms)==1):
                 return

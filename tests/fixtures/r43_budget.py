@@ -27,7 +27,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
         reason = 'length' if model == 'cut' else 'stop'
-        frames = [dict(choices=[dict(index=0, delta=dict(content='OK'), finish_reason=reason)])]
+        text = 'OK'
+        if request['messages'][0]['content'].startswith('PLAN:'):
+            text = json.dumps(dict(nodes=[dict(role='Writer', task='Draft', after=[]),
+                                          dict(role='Editor', task='Review', after=[1])]))
+        frames = [dict(choices=[dict(index=0, delta=dict(content=text), finish_reason=reason)])]
         if model != 'lost':
             # Valid u64 usage outside SQLite's signed range makes settlement fail.
             output = 2**63 if model == 'overflow' else 3
@@ -63,7 +67,15 @@ def exercise(page, state, peer):
     assert 'ok' in post('save_provider', **provider, limit=100000, max_output=64, allow_public=True)
     dest = dict(kind='local', base_url=base, model='ok')
     plan = dict(goal='test', tier='t1', destination=dest, max_output=1, **public)
-    assert post('team.plan', **plan) == {'error':'budget_exhausted'}
+    settings(page, 'team')
+    page.fill('#team-goal', plan['goal'])
+    page.select_option('.team-options .team-model select', plan['tier'])
+    page.fill('.team-options input[type=number]', str(plan['max_output']))
+    page.check('#team-consent')
+    with page.expect_response(lambda r: r.url == ORIGIN+'/api' and r.request.post_data_json['op'] == 'team.plan') as reply:
+        page.click('#team-plan')
+    assert reply.value.json() == {'error':'budget_exhausted'}
+    expect(page.locator('#toast')).to_contain_text('лимит ответа')
     assert post('team.plan', **dict(plan, tier='t2', destination=dict(dest, model='cut'),
                                     max_output=64)) == {'error':'provider_failed'}
     health = post('ctl.system')['ok']
@@ -71,6 +83,12 @@ def exercise(page, state, peer):
 
     provider['models']['t2'] = 'overflow'
     assert 'ok' in post('save_provider', **provider, limit=100000, max_output=64, allow_public=True)
+    profiles = []
+    for role in ('Writer', 'Editor'):
+        profile = post('jobs.profile.save', role=role, instructions='Test', tier='t1',
+                       max_output=64, capacity=1, steps=1, host='')['ok']
+        profiles.append(dict(id=profile['id'], revision=profile['revision']))
+    ticket = post('jobs.plan', **dict(plan, max_output=64, profiles=profiles))['ok']['ticket']
     agents = [dict(role=t, task='test', tier=t, max_output=64) for t in provider['models']]
     assert 'ok' in post('team.start', goal='mixed', agents=agents, parallel=3, provider=provider, **public)
     settings(page, 'team')
@@ -80,12 +98,29 @@ def exercise(page, state, peer):
     assert [overflow['error'], lost['error']] == ['usage_pending', 'usage_pending']
     expect(page.locator('.team-agent .failure')).to_have_count(2)
     expect(page.locator('.team-agent .failure').first).to_contain_text('Система')
+    expect(page.locator('.team-agent .failure').first).to_contain_text('Не повторяйте запрос')
+    expect(page.locator('#team-join')).to_be_hidden()
+    expect(page.get_by_text('Написать агенту', exact=True)).to_have_count(0)
     before = post('ctl.system')['ok']
     assert before['pending'] == 2 and before['usage']['tool'] == dict(used=0, limit=1)
     assert tool() == {'error':'usage_pending'}
     assert post('chat', text='blocked', tier='t1', destination=dest, **public) == {'error':'usage_pending'}
     assert 'ok' in post('team.clear', id=post('team.status')['ok']['id'])
     assert post('team.plan', **plan) == {'error':'usage_pending'}
+    page.click('#session-new')
+    page.fill('#draft', 'blocked')
+    page.click('#send')
+    expect(page.locator('.reply .failure')).to_contain_text('Не повторяйте запрос')
+    expect(page.locator('#draft')).to_have_value('blocked')
+
+    # A rejected resume would spend another checkpoint without reaching the provider.
+    assert 'ok' in post('jobs.launch', ticket=ticket, background=True,
+                        checkpoint=dict(before=0, replan=False), **public)
+    settings(page, 'jobs')
+    page.locator('.job-item').filter(has_text='Writer').click()
+    decision = page.locator('#plan-decision')
+    expect(decision).to_contain_text('Не повторяйте запрос', timeout=15000)
+    expect(decision.locator('label:has(#job-resume-consent)')).to_contain_text('расход сверен')
     settings(page, 'system')
     expect(page.locator('#content')).to_contain_text('Незакрытые резервы токенов: 2')
     guide.click()
@@ -94,7 +129,7 @@ def exercise(page, state, peer):
     expect(page.locator('#content')).to_contain_text('--charge CHARGE --evidence REFERENCE --workers-stopped')
     page.screenshot(path='target/r43-budget.png')
     assert post('ctl.system')['ok']['usage'] == before['usage']
-    assert sorted(Model.seen) == ['cut', 'lost', 'ok', 'ok', 'overflow']
+    assert sorted(Model.seen) == ['cut', 'lost', 'ok', 'ok', 'ok', 'overflow']
 
 
 assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'

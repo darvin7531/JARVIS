@@ -87,7 +87,29 @@ def setup(db):
             SELECT interest_tag(origin),max(coalesce(m.id,0)) FROM interest_signals s
             LEFT JOIN interest_turns m USING(chat,seq) WHERE stated<0 AND origin<>'' GROUP BY interest_tag(origin)
             ON CONFLICT(tag) DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)""")
+        if 'learn_through' not in {r[1] for r in db.execute('PRAGMA table_info(interest_scan)')}:
+            db.execute('ALTER TABLE interest_scan ADD COLUMN learn_through INTEGER')
+            if db.execute('SELECT 1 FROM interest_profile WHERE enabled').fetchone():
+                backfill_refusals(db)
         expire(db,int(time.time()))
+
+
+def backfill_refusals(db):
+    # Already learned turns can contain a veto alongside the original signal.
+    before = db.total_changes
+    for chat,seq,text in db.execute("""SELECT s.chat,s.seq,
+            CASE WHEN m.owner_length IS NULL THEN t.text ELSE substr(t.text,1,m.owner_length) END
+            FROM interest_signals s JOIN turns t USING(chat,seq) LEFT JOIN interest_turns m USING(chat,seq)
+            LEFT JOIN watch_notices n USING(chat,seq) WHERE n.chat IS NULL AND (s.stated>=0 OR s.origin='')"""):
+        record_refusals(db,chat,seq,text)
+    if db.total_changes!=before:
+        db.execute('UPDATE interest_profile SET revision=revision+1')
+    # Revisit turns without a signal only with history consent. Preserve any unfinished import.
+    if (db.execute('PRAGMA table_info(focus_policy)').fetchone() and
+            db.execute("SELECT 1 FROM focus_policy WHERE json_extract(settings,'$.history')=1").fetchone()):
+        db.execute("""INSERT OR REPLACE INTO interest_scan(id,cursor,learn_through)
+                      SELECT 1,rowid,coalesce((SELECT cursor FROM interest_scan),0)
+                      FROM turns ORDER BY rowid DESC LIMIT 1""")
 
 
 def expire(db,now):
@@ -192,7 +214,21 @@ def tag(topic):
     return hashlib.blake2s(identity(topic).encode(),digest_size=16).digest()
 
 
+def record_refusals(db,chat,seq,prompt):
+    from context_language import facts
+
+    # Only vetoes are per statement. A fragment cannot qualify a topic for outbound search.
+    for _,(kind,topic,_,_) in facts(prompt):
+        if kind=='veto':
+            db.execute("""INSERT INTO interest_declined(tag,cutoff)
+                SELECT ?1,coalesce((SELECT id FROM interest_turns WHERE chat=?2 AND seq=?3),0)
+                WHERE NOT EXISTS(SELECT 1 FROM interest_forgotten WHERE tag=?1)
+                ON CONFLICT(tag) DO UPDATE SET cutoff=excluded.cutoff WHERE excluded.cutoff>cutoff""",
+                       (tag(topic),chat,seq))
+
+
 def record(db,chat,seq,prompt,now,updated,imported):
+    record_refusals(db,chat,seq,prompt)
     value = candidate(prompt)
     if not value:
         return
@@ -200,10 +236,6 @@ def record(db,chat,seq,prompt,now,updated,imported):
     if db.execute('SELECT 1 FROM interest_forgotten WHERE tag=?',(tag(name),)).fetchone():
         return
     origin = identity(name)
-    if stated<0:
-        db.execute("""INSERT INTO interest_declined(tag,cutoff)
-            VALUES(?,coalesce((SELECT id FROM interest_turns WHERE chat=? AND seq=?),0))
-            ON CONFLICT(tag) DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)""",(tag(origin),chat,seq))
     row = db.execute('SELECT id,topic,priority FROM interest_signals WHERE origin=? OR fold(topic)=? LIMIT 1',
                      (origin,origin)).fetchone()
     label = ALIASES.get(origin,name if name.casefold()==origin else origin)
@@ -241,7 +273,7 @@ def observe(db,chat,seq,prompt):
 def history(db,enabled):
     if enabled:
         require(db.execute('SELECT enabled FROM interest_profile').fetchone()[0],'invalid_request')
-        db.execute('INSERT OR IGNORE INTO interest_scan SELECT 1,rowid FROM turns ORDER BY rowid DESC LIMIT 1')
+        db.execute('INSERT OR IGNORE INTO interest_scan(id,cursor) SELECT 1,rowid FROM turns ORDER BY rowid DESC LIMIT 1')
     else:
         db.execute('DELETE FROM interest_scan')
         if db.execute('DELETE FROM interest_signals WHERE imported').rowcount:
@@ -249,7 +281,7 @@ def history(db,enabled):
 
 
 def advance(db):
-    scan = db.execute('SELECT cursor FROM interest_scan').fetchone()
+    scan = db.execute('SELECT cursor,learn_through FROM interest_scan').fetchone()
     if not scan:
         return False
     now = int(time.time())
@@ -263,14 +295,19 @@ def advance(db):
                          LEFT JOIN interest_signals s ON s.chat=t.chat AND s.seq=t.seq
                          WHERE t.rowid<=? ORDER BY t.rowid DESC LIMIT 128""",(scan[0],)).fetchall()
     before = db.total_changes
-    for _,chat,seq,updated,prompt,origin in rows:
-        if prompt and origin=='':
+    for turn,chat,seq,updated,prompt,origin in rows:
+        if not prompt:
+            continue
+        if scan[1] is not None and turn>scan[1]:
+            record_refusals(db,chat,seq,prompt)
+        elif origin=='':
+            record_refusals(db,chat,seq,prompt)
             value = candidate(prompt)
             if value:
                 name,stated,eligible = value
                 db.execute('UPDATE interest_signals SET origin=?,eligible=?,stated=?,updated=? WHERE chat=? AND seq=?',
                            (identity(name),eligible,stated,updated,chat,seq))
-        elif prompt:
+        else:
             record(db,chat,seq,prompt,now,min(now,updated),True)
     if db.total_changes!=before:
         trim(db,True)

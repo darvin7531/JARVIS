@@ -139,6 +139,49 @@ class Focus(unittest.TestCase):
         self.save(history=False,endpoint='',public=False)
         self.assertFalse(self.db.execute('SELECT 1 FROM focus_feedback').fetchone())
 
+    def test_forget_renamed_interest_after_original_chat_removed(self):
+        original = self.say('Godot')
+        row = self.active()['Godot']
+        self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value='less'))
+        profile = self.watches.handle('watch.interests',{})
+        key = profile['items'][0]['id']
+        self.watches.handle('watch.rename',dict(id=key,revision=profile['revision'],topic='C++',priority='normal'))
+        self.assertFalse(self.active())
+        current = self.say('C++')
+        row = self.active()['C++']
+        self.assertEqual(row['feedback'],'')
+        self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value='more'))
+        self.remove(original)
+        self.db.close()
+        self.open()
+        profile = self.watches.handle('watch.interests',{})
+        self.watches.handle('watch.forget',dict(id=key,revision=profile['revision']))
+        self.remove(current)
+        self.assertFalse(self.db.execute('SELECT 1 FROM focus_feedback').fetchone())
+        self.say('Godot Engine')
+        self.say('C++')
+        self.assertFalse(self.active())
+
+    def test_delete_renamed_watch_does_not_stop_previous_topic_on_restart(self):
+        original = self.say('Godot')
+        row = self.active()['Godot']
+        self.watches.handle('watch.feedback',dict(id=row['id'],revision=row['revision'],value='more'))
+        profile = self.watches.handle('watch.interests',{})
+        self.watches.handle('watch.rename',dict(id=profile['items'][0]['id'],revision=profile['revision'],
+                                                topic='C++',priority='normal'))
+        current = self.say('C++')
+        row = self.active()['C++']
+        self.watches.handle('watch.delete',dict(id=row['id'],revision=row['revision']))
+        self.db.close()
+        self.open()
+        self.remove(original)
+        self.remove(current)
+        self.say('Godot Engine')
+        self.say('C++')
+        rows = self.active()
+        self.assertEqual(set(rows),{'Godot'})
+        self.assertEqual(rows['Godot']['feedback'],'more')
+
     def test_migrate_live_and_rotated_feedback(self):
         self.say('Godot')
         self.say('C++')
@@ -202,6 +245,7 @@ class Focus(unittest.TestCase):
                 args['value'] = 'done'
             self.watches.handle('watch.'+op,args)
             self.remove(chat)
+            self.now = int(time.time())
             self.assertFalse(self.active())
         self.db.close()
         self.open()
@@ -209,6 +253,25 @@ class Focus(unittest.TestCase):
             self.say(topic)
         self.assertEqual(len(interests.ranked(self.db,self.now)),3)
         self.assertFalse(self.active())
+        paused, = self.watches.handle('watch.list',{})
+        self.assertEqual(paused['topic'],'Space Station 14')
+
+    def test_expired_pause_still_allows_manual_resume_after_return(self):
+        chat = self.say('Godot')
+        row = self.active()['Godot']
+        self.watches.handle('watch.pause',dict(id=row['id'],revision=row['revision']))
+        self.remove(chat)
+        with self.db:
+            self.db.execute('UPDATE initiatives SET until=?',(self.now,))
+        self.assertFalse(self.active())
+        self.db.close()
+        self.open()
+        self.say('Godot Engine')
+        self.assertFalse(self.active())
+        paused, = self.watches.handle('watch.list',{})
+        self.assertGreater(paused['until'],self.now)
+        self.watches.handle('watch.resume',dict(id=paused['id'],revision=paused['revision']))
+        self.assertIn('Godot',self.active())
 
     def test_pause_resume(self):
         self.say('Godot')

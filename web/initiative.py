@@ -177,26 +177,37 @@ def deliver(db,now):
     rows=db.execute("""SELECT i.*,w.rule FROM initiatives i JOIN watches w ON w.id=i.id
                        WHERE i.deliver_at<=? AND i.until>? AND w.due IS NOT NULL
                        ORDER BY i.deliver_at,i.last_alert,i.rowid""",(now,now))
-    queues=[(row,pending(row)) for row in rows]
+    queues=[(row,json.loads(row['rule']),pending(row)) for row in rows]
     if not queues:
         return
     # Overlapping watches can report the same finding within one digest cycle.
     recent=db.execute('''SELECT n.source,t.reply FROM watch_notices n JOIN turns t USING(chat,seq)
                          WHERE n.created>=?''',(now-DAY,))
     sent={(url,text) for url,reply in recent for text in reply.split('\n\n')}
-    # Quiet hours and cooldown can give distinct arrivals the same deadline.
-    queues.sort(key=lambda q:min((item['queued'] for item in q[1] if item['urgent']),default=now))
     owner_last=owner_alert(db)
-    for row,items in queues:
-        rule=json.loads(row['rule'])
+
+    # Give the shared slot to the oldest unsent alert allowed to interrupt now.
+    def oldest(queue):
+        row,rule,items=queue
+        if next_hour(rule['initiative'],now,True,max(row['last_alert'],owner_last))>now:
+            return float('inf')
+        return min((item['queued'] for item in items if item['urgent']
+                    and (item['url'],item['text']) not in sent),default=float('inf'))
+
+    queues.sort(key=oldest)
+    delivered=set()
+    deferred=[]
+    for row,rule,items in queues:
         plan,last=rule['initiative'],row['last_alert']
         # deliver_at controls the first batch, not later digests in the same queue.
         first=min((item['due'] for item in items),default=None)
         alerts,digest,remaining={},{},[]
         allowed=next_hour(plan,now,True,max(last,owner_last))
-        for item in items:
+        # A due digest may carry the same finding as an eligible alert.
+        for item in sorted(items,key=lambda item:not item['urgent']):
             url=item['url']
-            if (url,item['text']) in sent:
+            finding=(url,item['text'])
+            if finding in sent or finding in delivered:
                 continue
             if item['urgent']:
                 if allowed>now or (url not in alerts and len(alerts)>=5):
@@ -209,7 +220,7 @@ def deliver(db,now):
             else:
                 remaining.append(item)
                 continue
-            sent.add((url,item['text']))
+            delivered.add(finding)
             pages.setdefault(url,[]).append(item['text'])
         for prefix,pages in (('',alerts),('Сводка · ',digest)):
             updates=[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()]
@@ -218,5 +229,14 @@ def deliver(db,now):
         if alerts:
             owner_last=now
             db.execute('UPDATE attention SET last_alert=?',(now,))
-        save_queue(db,row['id'],remaining,now if alerts else last)
+        deferred.append((row,remaining,now if alerts else last))
         db.execute("UPDATE watches SET error=NULL WHERE id=? AND error='sessions_full'",(row['id'],))
+
+    # Remove delivered copies before a restart or a full history can outlast the dedup window.
+    if delivered:
+        future=db.execute('SELECT id,pending,deliver_at,last_alert FROM initiatives WHERE deliver_at>?',(now,))
+        deferred.extend((row,pending(row),row['last_alert']) for row in future)
+    for row,items,last in deferred:
+        remaining=[item for item in items if (item['url'],item['text']) not in delivered]
+        if row['deliver_at']<=now or len(remaining)!=len(items):
+            save_queue(db,row['id'],remaining,last)
