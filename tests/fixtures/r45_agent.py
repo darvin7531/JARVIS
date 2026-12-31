@@ -70,6 +70,18 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
         await self.agent.handle(self.core,"owner","agent.approve",dict(id=run["id"],ticket=run["ticket"]))
         await self.agent.worker
 
+    async def test_owner_excerpt_is_not_a_public_fetch(self):
+        run = await self.review()
+        original = dict(id=run['id'],ticket=run['ticket'])
+        await self.agent.handle(self.core,'owner','agent.approve',dict(original,excerpt='Selected in Chromium'))
+        await self.agent.worker
+        self.assertEqual((run['status'],run['events'][0]['result']),('share','Selected in Chromium'))
+        self.assertEqual(self.effects,['panel.charge'])
+        self.assertEqual(len(self.calls),1)
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.agent.handle(self.core,'owner','agent.approve',original)
+        self.assertEqual(self.effects,['panel.charge'])
+
     async def test_unavailable_before_charge(self):
         extensions = self.agent.extensions
         self.assertIs((await extensions.handle(self.core,"owner","ext.list",{}))["browser"],True)

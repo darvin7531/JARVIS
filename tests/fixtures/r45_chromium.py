@@ -60,6 +60,19 @@ def exercise(context, manifest):
         popup.goto(extension + manifest['action']['default_popup'])
         expect(status).not_to_have_text('')
 
+    def screenshot(tab, name):
+        popup.bring_to_front()
+        try:
+            popup.locator('body').screenshot(path=f'target/r45-chromium-{name}.png')
+        finally:
+            tab.bring_to_front()
+
+    def click(tab, button):
+        assert popup.evaluate('''async () =>
+          (await chrome.tabs.query({active:true, currentWindow:true}))[0].url''') == tab.url
+        expect(button).to_be_enabled()
+        button.evaluate('e => e.click()')
+
     def arm(first=False):
         open_popup(panel)
         expect(popup.locator('body')).to_contain_text(PANEL)
@@ -67,8 +80,8 @@ def exercise(context, manifest):
         if first:
             assert popup.evaluate('chrome.storage.local.get(null)') == {}
             assert popup.evaluate('chrome.storage.session.get(null)') == {}
-            popup.locator('body').screenshot(path='target/r45-chromium-bind.png')
-        popup.get_by_role('button', name='Привязать и начать' if first else 'Начать').click()
+            screenshot(panel, 'bind')
+        click(panel, popup.get_by_role('button', name='Привязать и начать' if first else 'Начать'))
         expect(status).to_contain_text('Откройте')
         assert popup.evaluate('chrome.storage.local.get(null)') == {'origin':PANEL}
         assert popup.evaluate('''async () => {
@@ -106,8 +119,8 @@ def exercise(context, manifest):
     expect(preview).to_be_hidden()
     account.evaluate("history.replaceState(null,'','/balance')")
     select()
-    popup.locator('body').screenshot(path='target/r45-chromium-select.png')
-    action.click()
+    screenshot(account, 'select')
+    click(account, action)
     expect(field).to_have_value('320 ₽')
     assert panel.evaluate('inputs') == ['320 ₽']
     open_popup(account)
@@ -132,7 +145,7 @@ def exercise(context, manifest):
               const {pending} = await chrome.storage.session.get('pending');
               await chrome.storage.session.set({pending:{...pending, expires:Date.now()-1}});
             }''')
-        action.click()
+        click(account, action)
         expect(status).to_contain_text('Начните заново')
         assert panel.evaluate('inputs') == [] and field.input_value() == '', drift
         account.evaluate("history.replaceState(null,'','/balance')")

@@ -14,6 +14,10 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
   const policy=(automatic||config.direct_send)?await api('autonomy.get'):null;
   if(!view.isConnected)return null;
   const items=automatic?[{builtin:'memory',host:'web'},{builtin:'tasks'}]:[...manual];
+  const linked=automatic&&/https:\/\/[^\s]+/iu.test(text);
+  const catalog=linked?await api('ext.list'):null;
+  const browsing=!!catalog?.browser;
+  if(browsing)items.push({builtin:'browser'});
   const notes=automatic?await api('watch.context',{text}):[];
   if(!view.isConnected)return null;
   if(withContext&&!notes.length)return ui.toast('По этому сообщению в прошлых чатах ничего не найдено.');
@@ -27,7 +31,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
     return {items,background,tier,revision:policy?.revision,related:notes,text:message(),recall};
   }
   const tooLong=()=>new TextEncoder().encode(message()).length>4096?'Сократите поручение до 4096 байт или выберите обычный режим.':'';
-  if(!withContext&&!reviewDecline&&config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
+  if(!browsing&&!withContext&&!reviewDecline&&config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
     const decision=route();
     if(decision.background&&tooLong())return ui.toast(tooLong());
     return {...decision,direct:true};
@@ -97,8 +101,9 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
     box.oncancel=e=>{e.preventDefault();finish(null)};
   });
   box.showModal();
-  function option(item,label){
+  function option(item,label,checked=false){
     const control=el('input',{type:'checkbox',autocomplete:'off'});
+    control.checked=checked;
     choices.append(el('label',{className:'check'},control,label));
     control.onchange=()=>{
       if(control.checked)items.push(item);else items.splice(items.indexOf(item),1);
@@ -107,13 +112,14 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
   }
   try{
     if(automatic){
-      const {project,servers}=await api('ext.list');
+      const {project,servers,browser}=catalog||await api('ext.list');
       if(!box.open)return decision;
+      if(browser)option(browsing?items[2]:{builtin:'browser'},'Читать страницы · адрес подтверждается отдельно',browsing);
       for(const entry of project)option(entry.item,entry.label);
       for(const server of servers.filter(s=>s.enabled))for(const tool of server.tools){
         option({name:server.name,revision:server.revision,tool:tool.name},`${server.name} / ${tool.name}`);
       }
-      if(choices.childElementCount){
+      if(choices.childElementCount&&!browsing){
         const extra=el('details',{},el('summary',{},'Дополнительные инструменты'));
         choices.replaceWith(extra);extra.append(choices);
       }

@@ -90,7 +90,8 @@ export async function renderAgent(view,ui,goal='',inline=null){
       };
       tools.append(line);
     }
-    const {servers,project}=await api('ext.list');
+    const {servers,project,browser}=await api('ext.list');
+    if(browser)add({builtin:'browser'},'Читать публичные страницы','HTTPS без параметров и входа. Подтверждайте каждый адрес.');
     for(const entry of project)add(entry.item,entry.label,'',entry.auto);
     add({builtin:'memory'},'Найти публичную заметку');
     add({builtin:'tasks'},'Посмотреть задачи Core');
@@ -241,7 +242,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
       card.append(muted('Аргументы для инструмента'),pre(event.arguments));
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
       card.append(muted('Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
-        row(action('approve','Выполнить один раз',request,'primary'),action('reject','Отклонить',request)));
+        row(action('approve',event.name==='browser'?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject','Отклонить',request)));
     }else{
       const draft=el('textarea',{id:'agent-result',rows:6,value:event.result,autocomplete:'off',spellcheck:false});
       const consent=checkbox('agent-public');
