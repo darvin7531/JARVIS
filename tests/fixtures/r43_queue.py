@@ -8,6 +8,9 @@ import unittest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
 import cloud_chat
+import focus
+import initiative_context
+import interests
 from extensions import Extensions
 from jobs import Jobs, READ_ONLY
 from sessions import Sessions
@@ -152,6 +155,49 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.jobs.get('3')['error'],'uncertain_result')
         self.assertEqual(self.jobs.get('3')['revision'],unknown['revision'])
 
+    async def test_only_reviewed_memory_enters_the_cloud_plan(self):
+        config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
+                      base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)
+        async def provider(op,data):
+            self.assertEqual(op,'provider')
+            return config
+        policy = self.jobs.autonomy
+        saved = policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,
+            reads=[],specialists=False,replan=False,current=policy.describe(config)['current']),config,self.jobs)
+        focus.save(self.db,dict(focus.get(self.db),history=True,policy=saved['revision'],public=False),saved)
+        session = dict(id=None,revision=0,context=False)
+        for statement in ('Предпочитаю Godot для прототипов','Не могу настроить тени в Godot'):
+            self.sessions.begin({'class':'public','text':statement,'destination':dict(model='local')},session)('OK',1)
+        with self.db:
+            self.assertFalse(interests.advance(self.db))
+            self.assertFalse(initiative_context.refresh(self.db,int(time.time())))
+        original = 'Продолжим работу с Godot'
+        notes = initiative_context.context(self.db,original)
+        self.assertEqual(len(notes),2)
+        chosen, = [item for item in notes if 'тени' in item['summary']]
+        message = original+'\n\n'+chosen['summary']
+        data = dict(text=message,session=session,selected=cloud_chat.PUBLIC_TOOLS,background=True,
+                    revision=saved['revision'],tier='t2',destination=dict(kind='openai',model='lab',base_url=config['base_url']),
+                    recall=dict(text=original,notes=[chosen]))
+        data['class'] = 'public'
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await cloud_chat.enqueue(self.jobs,self.sessions,provider,dict(data,text=message+'!'))
+        self.assertFalse(await self.api('list'))
+        queued = await cloud_chat.enqueue(self.jobs,self.sessions,provider,data.copy())
+        for key in queued['ids']:
+            row = self.jobs.get(key)
+            self.assertNotIn('прототипов',row['task'])
+            self.assertNotIn(chosen['chat'],row['task'])
+        self.assertEqual(self.jobs.get(queued['ids'][0])['goal'],message)
+        with self.db:
+            initiative_context.refresh(self.db,int(time.time()))
+        self.sessions.handle('session.delete',dict(id=chosen['chat'],revision=self.sessions.get(chosen['chat'])['revision']))
+        with self.db:
+            initiative_context.refresh(self.db,int(time.time()))
+        self.assertFalse(any('тени' in item['summary'] for item in initiative_context.context(self.db,original)))
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await cloud_chat.enqueue(self.jobs,self.sessions,provider,data.copy())
+        self.assertEqual(len(await self.api('list')),len(queued['ids']))
 
 if __name__=='__main__':
     unittest.main(verbosity=2)
