@@ -56,7 +56,12 @@ async def search(core, data):
             continue
         try:
             url = address(item.get('url'))
-            title = ' '.join(item['title'].split())[:180]
+            title = ' '.join(item['title'].split())
+            if len(title)>180 and title[180]!=' ':
+                # A cut hostname can look like a safe standalone word during assessment.
+                title = title[:180].rpartition(' ')[0]
+            else:
+                title = title[:180]
             if title and title.isprintable():
                 hits.setdefault(url,dict(url=url,title=title))
         except ValueError:

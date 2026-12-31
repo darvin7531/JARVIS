@@ -1,9 +1,12 @@
 """Private evidence from saved owner turns; no model, search or browser required."""
+import asyncio
 from pathlib import Path
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
@@ -11,6 +14,7 @@ import focus
 import interests
 from sessions import Sessions, notice
 import initiative_context as memory
+from watch import Watches
 
 
 class Context(unittest.TestCase):
@@ -159,6 +163,123 @@ class Context(unittest.TestCase):
         self.assertEqual(self.tick(self.now+86500),[first])
         self.assertEqual(len(self.tick(self.now+2*86400)),2)
         self.assertEqual(len(self.tick(self.now+3*86400)),2)
+
+    def test_idle_tick_after_a_week_without_updates(self):
+        self.say('Не могу сохранить заголовки в проекте Atlas')
+        self.say('Отложил проект Atlas: экспорт таблицы в CSV')
+        with self.db:
+            self.db.execute('UPDATE interest_turns SET created=?',(self.now,))
+        self.learn()
+        self.db.close()
+        self.open()
+
+        async def inbox(op,data):
+            self.assertEqual((op,data),('ctl.inbox',{}))
+            return dict(paused=False)
+
+        async def idle():
+            watches = Watches(self.db,asyncio.Event(),inbox,SimpleNamespace(saved=dict(mode='independent')))
+            with patch.object(memory,'active',side_effect=AssertionError('rescanned unchanged facts')):
+                for day in range(7):
+                    watches.tick(self.now+day*memory.DAY,True)
+                    self.assertIsNone(watches.worker)
+            when = self.now+7*memory.DAY
+            with patch('watch.time.time',return_value=when):
+                watches.tick(when,True)
+                await watches.worker
+
+        asyncio.run(idle())
+        message, = self.db.execute("""SELECT reply FROM turns JOIN watch_notices USING(chat,seq)
+                                      WHERE source='local:initiative'""").fetchone()
+        for term in ('Atlas','экспорт таблицы в CSV','сохранить заголовки','пример','пустым полем'):
+            self.assertIn(term,message)
+        self.assertEqual(self.tick(self.now+8*memory.DAY),[message])
+        self.say('Вернулся к проекту Atlas')
+        self.assertEqual(self.tick(self.now+9*memory.DAY),['Записка отозвана.'])
+
+    def test_project_detail_from_another_chat_is_revocable(self):
+        source = self.say('Работаю над проектом Atlas: экспорт каталога')
+        self.say('Отложил проект Atlas')
+        with self.db:
+            self.db.execute('UPDATE interest_turns SET created=?',(self.now,))
+        self.learn()
+        message, = self.tick(self.now+7*memory.DAY)
+        self.assertIn('экспорт каталога',message)
+        self.sessions.handle('session.delete',dict(id=source,revision=self.sessions.get(source)['revision']))
+        self.assertEqual(self.tick(self.now+8*memory.DAY),['Записка отозвана.'])
+
+    def test_unscheduled_pause_needs_current_unconditional_work(self):
+        self.say('Отложил проект Atlas')
+        self.say('Коллега отложил проект Luna: импорт таблицы')
+        self.say('Поставил проект Aurora на паузу')
+        self.say('Отложил проект Solaris на время')
+        self.say('Работаю над проектом Boreal с экспортом таблиц')
+        self.say('Отложил проект Orion до выхода драйвера')
+        self.say('Отложил перенос в проекте Nova, когда появится поддержка Vulkan')
+        self.say('Отложил проект Vega: экспорт таблиц')
+        stale = self.say('Отложил проект Sirius: перенос базы')
+        with self.db:
+            self.db.execute('UPDATE interest_turns SET created=?',(self.now,))
+            self.db.execute('UPDATE interest_turns SET created=? WHERE chat=?',(self.now-60*memory.DAY,stale))
+        self.learn()
+        self.assertTrue(memory.due(self.db,self.now+7*memory.DAY,self.prefs))
+        self.say('Снова работаю над проектом Vega')
+        self.assertFalse(self.tick(self.now+7*memory.DAY))
+
+    def test_skip_missed_preparation(self):
+        tomorrow = datetime.fromtimestamp(self.now+memory.DAY,timezone.utc).date().isoformat()
+        self.say('Нужно перенести проект Atlas на SQLite к '+tomorrow)
+        self.learn()
+        self.assertTrue(memory.due(self.db,self.now,self.prefs))
+        self.assertFalse(self.tick(self.now+2*memory.DAY))
+
+    def test_explicit_deadline_has_priority_over_an_old_pause(self):
+        due = datetime.fromtimestamp(self.now+8*memory.DAY,timezone.utc).date().isoformat()
+        self.say('Срок сдачи макета проекта Atlas — '+due)
+        self.say('Отложил проект Vega: экспорт таблиц')
+        self.learn()
+        self.assertFalse(self.tick(self.now+6*memory.DAY))
+        message, = self.tick(self.now+7*memory.DAY)
+        self.assertIn('макета',message)
+        self.assertIn(due,message)
+
+    def test_owner_reports_the_planned_work_done(self):
+        self.say('Завтра нужно подготовить демонстрацию проекта Vega')
+        self.learn()
+        self.assertTrue(memory.due(self.db,self.now,self.prefs))
+        self.say('Подготовил демонстрацию проекта Vega')
+        self.assertFalse(self.tick(self.now))
+
+    def test_changed_evidence_withdraws_preparation_without_replay(self):
+        obstacle = self.say('Не могу настроить шрифты в проекте Atlas')
+        self.say('Завтра нужно подготовить показ проекта Atlas')
+        self.learn()
+        message, = self.tick(self.now)
+        self.assertIn('шрифты',message)
+        self.sessions.handle('session.delete',dict(id=obstacle,revision=self.sessions.get(obstacle)['revision']))
+        self.assertEqual(self.tick(self.now+memory.DAY),['Записка отозвана.'])
+
+    def test_deadline_preparation_changes_across_chats(self):
+        def date_in(days):
+            return datetime.fromtimestamp(self.now+days*memory.DAY,timezone.utc).date().isoformat()
+
+        self.say('Нужно подготовить демонстрацию проекта Atlas к '+date_in(5))
+        self.say('Нужно проверить импорт проекта Vega к '+date_in(5))
+        self.learn()
+        self.assertFalse(self.tick(self.now))
+        self.assertTrue(memory.due(self.db,self.now+4*memory.DAY,self.prefs))
+        self.say('Перенёс срок проекта Atlas с '+date_in(5)+' на '+date_in(9))
+        self.say('Проект Vega завершён')
+        self.assertFalse(self.tick(self.now+4*memory.DAY))
+        self.assertFalse(self.tick(self.now+5*memory.DAY))
+        message, = self.tick(self.now+8*memory.DAY)
+        for term in ('Atlas','демонстрацию',date_in(9),'пример'):
+            self.assertIn(term,message)
+        self.assertNotIn(date_in(5),message)
+        self.assertNotIn('наступил срок',message)
+        self.assertEqual(self.tick(self.now+9*memory.DAY),[message])
+        self.say('Отменил проект Atlas')
+        self.assertEqual(self.tick(self.now+10*memory.DAY),['Записка отозвана.'])
 
     def test_decline_before_delivery(self):
         self.say('Моя цель — перенести Atlas на SQLite')

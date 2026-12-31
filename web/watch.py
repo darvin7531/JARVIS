@@ -144,13 +144,12 @@ class Watches:
             enabled = self.db.execute('SELECT enabled FROM interest_profile').fetchone()[0]
             if enabled:
                 require(interests.decline(self.db,text),'invalid_request')
-            if item:
+            if item and not item.get('automatic'):
                 key = item['id']
-                if item.get('automatic'):
-                    self.db.execute('DELETE FROM watches WHERE id=?',(key,))
-                else:
-                    initiative.stop(self.db,key)
-                    self.db.execute('UPDATE watches SET revision=revision+1,running=0,due=NULL,error=NULL WHERE id=?',(key,))
+                initiative.stop(self.db,key)
+                self.db.execute('UPDATE watches SET revision=revision+1,running=0,due=NULL,error=NULL WHERE id=?',(key,))
+            if enabled and not self.db.execute('SELECT 1 FROM interest_scan').fetchone():
+                focus.reconcile(self.db,focus.get(self.db),int(time.time()))
         self.wake.set()
         return dict(status='stopped' if enabled or item else 'ambiguous',topic=topic,pending=0)
 
@@ -333,6 +332,13 @@ class Watches:
             if plan and now>=row['until']:
                 return False
             return self.db.execute('SELECT 1 FROM watches WHERE id=? AND revision=? AND running=1',key).fetchone()
+        def record(result):
+            latest = rule
+            if automatic:
+                latest = json.loads(self.db.execute('SELECT rule FROM watches WHERE id=?',(row['id'],)).fetchone()[0])
+                result = focus.decide(self.db,row['id'],latest['topic'],result)
+            initiative.record(self.db,row['id'],latest,result,int(time.time()))
+
         admitted = False
         async def guarded(op,data):
             nonlocal admitted
@@ -361,15 +367,9 @@ class Watches:
                     if str(exc)!='analysis_limit':
                         raise
                     result = dict(level=None,updates=updates,error='analysis_limit')
-                if automatic:
-                    result = focus.decide(self.db,row['id'],rule['topic'],result)
-                # Outbox delivery checks the global pause separately. A concurrent edit can
-                # move the digest hour without revoking an otherwise valid assessment.
                 require(current(),'stale_review')
                 with self.db:
-                    if automatic:
-                        rule = json.loads(self.db.execute('SELECT rule FROM watches WHERE id=?',(row['id'],)).fetchone()[0])
-                    initiative.record(self.db,row['id'],rule,result,int(time.time()))
+                    record(result)
                     self.db.execute('UPDATE watches SET running=0,error=? WHERE id=? AND revision=?',
                                     (result.get('error'),*key))
                 return
@@ -401,17 +401,14 @@ class Watches:
                 self.db.execute('UPDATE watches SET snapshot=?,checked=?,running=0,error=NULL WHERE id=? AND revision=?',
                                 (json.dumps(snapshot,ensure_ascii=False),now,*key))
         except (ValueError,OSError,AssertionError,RecursionError,KeyError) as exc:
-            error = str(exc) if str(exc) in ('watch_paused','tool_budget','usage_pending','local_only','sessions_full','too_large','provider_changed','analysis_limit','verify_failed','analysis_failed') else 'remote_failed'
+            error = str(exc) if str(exc) in ('watch_paused','tool_budget','budget_exhausted','usage_pending','local_only','sessions_full','too_large','provider_changed','analysis_limit','verify_failed','analysis_failed') else 'remote_failed'
             with self.db:
                 if row['investigation'] and current():
                     if error=='watch_paused' and not admitted:
                         self.paused_until = int(time.time())+60
                     elif error=='watch_paused':
                         # A read may already have run. Keep its original evidence, never repeat the call.
-                        result = dict(level=None,updates=updates)
-                        if automatic:
-                            result = focus.decide(self.db,row['id'],rule['topic'],result)
-                        initiative.record(self.db,row['id'],rule,result,int(time.time()))
+                        record(dict(level=None,updates=updates))
                     else:
                         self.db.execute('UPDATE initiatives SET claimed=0,investigation=NULL WHERE id=?',(row['id'],))
                 self.db.execute('UPDATE watches SET running=0,error=?,checked=? WHERE id=? AND revision=?',

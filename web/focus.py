@@ -7,6 +7,7 @@ from collections import Counter
 from urllib.parse import urlsplit
 
 import initiative
+import initiative_context
 import interests
 import research
 from extensions import require
@@ -270,8 +271,30 @@ def mentions(title,topic):
     return False
 
 
-GENERIC = interests.SKIP | set('интересует интересно интересуюсь изучить нравится предпочитаю '
-                               'interested would engine'.split())
+GENERIC = set('интересует интересно интересуюсь нравится предпочитаю изменения новая новый новое новые '
+              'работе работает работать перенести перейти добавить проверить исправить настроек настройки '
+              'могу получается мешает без над при нужен нужна ограничение '
+              'interested would engine change changes fix add need task issue problem'.split())
+
+
+def specific(word):
+    return word not in GENERIC and not interests.PROJECT.fullmatch(word)
+
+
+def project_terms(db,topic):
+    tasks = []
+    if not initiative_context.ready(db):
+        return tasks
+    target = interests.identity(topic)
+    for fact in initiative_context.active(db):
+        if fact['kind'] not in ('work','goal','blocked','ask','wait') or target not in fact['terms']:
+            continue
+        details = {w for w in fact['terms'] if w!=target and (len(w)>=3 or w=='c#') and specific(w)}
+        if project := interests.PROJECT_LABEL.search(fact['summary']):
+            details.discard(interests.identity(project[1]))
+        if details:
+            tasks.append(details)
+    return tasks
 
 
 def context_terms(db,key,topic):
@@ -287,16 +310,25 @@ def context_terms(db,key,topic):
                                                  WHERE x.id=f.interest AND x.stated<0),0)
                          ORDER BY m.id DESC LIMIT 8""",(key,target,interests.TTL,interests.tag(topic)))
     terms = Counter()
-    excluded = GENERIC.union(title_key(topic).split())
     for row in rows:
-        terms.update({word for word in title_key(row[0]).split() if len(word)>=4 and word.isalpha()
-                      and word not in excluded and interests.identity(word)!=target})
+        terms.update(word for word in initiative_context.words(row[0]) if len(word)>=4 and word.isalpha()
+                     and word!=target and specific(word))
     return terms
 
 
-def weight(text,context):
-    overlap = sum(context[word] for word in set(title_key(text).split()))
-    return bool(URGENT.search(text)),overlap,bool(USEFUL.search(text))
+def weight(text,topic,context,tasks):
+    # Only the public headline is evidence, never the advice appended by the assessment.
+    title = text.partition('\n')[0]
+    words = initiative_context.words(title)
+    overlap = sum(context[word] for word in words)
+    matches = []
+    if (tasks and interests.identity(topic) in words and '?' not in title
+            and not initiative_context.NEGATIVE.search(title)
+            and not initiative_context.FUTURE.search(title) and not re.search(r'\b(?:без|without)\b',title,re.I)):
+        # Never combine unrelated constraints from two projects into one explanation.
+        shared = max((task.intersection(words) for task in tasks),key=len)
+        matches = [word for key,word in words.items() if key in shared]
+    return (bool(URGENT.search(title)),len(matches),overlap,bool(USEFUL.search(title))),matches
 
 
 def select(db,key,topic,items,updates,analysis):
@@ -304,6 +336,7 @@ def select(db,key,topic,items,updates,analysis):
     previous = json.loads(db.execute('SELECT seen FROM focus_topics WHERE watch=?',(key,)).fetchone()[0])
     known = set(previous)
     context = context_terms(db,key,topic) if updates else Counter()
+    tasks = project_terms(db,topic) if updates else []
     candidates = []
     for update in updates:
         text = update['text']
@@ -311,7 +344,7 @@ def select(db,key,topic,items,updates,analysis):
         if title in known or NOISE.search(text) or not mentions(title,topic):
             continue
         known.add(title)
-        score = weight(text,context)
+        score,_ = weight(text,topic,context,tasks)
         if any(score) or analysis:
             candidates.append((score,update))
     latest = list(dict.fromkeys([*(title_key(title) for title,_ in items),*previous]))[:256]
@@ -322,12 +355,25 @@ def select(db,key,topic,items,updates,analysis):
 
 def decide(db,key,topic,result):
     # The model can narrow the selection. If unavailable, keep only high-signal headlines.
+    if result['level']=='skip':
+        return result
+    tasks = project_terms(db,topic)
+    context = context_terms(db,key,topic) if result['level'] is None else Counter()
+    updates = []
+    for item in result['updates']:
+        score,matches = weight(item['text'],topic,context,tasks)
+        if result['level'] is None and not any(score):
+            continue
+        if matches:
+            detail = ', '.join(matches[:3])
+            note = (f'Совпадение с вашей задачей: {detail}. Проверьте на примере из проекта, '
+                    'снимает ли изменение ограничение в вашей версии.')
+            item = dict(item,text=item['text']+'\n'+note)
+        updates.append(item)
     if result['level'] is None:
-        context = context_terms(db,key,topic)
-        updates = [u for u in result['updates'] if any(weight(u['text'],context))]
         if not updates:
             return dict(result,level='skip',updates=[])
         if URGENT.search(updates[0]['text']):
             return dict(result,level='urgent',updates=updates[:1])
-        return dict(result,updates=updates[:2])
-    return result
+        updates = updates[:2]
+    return dict(result,updates=updates)

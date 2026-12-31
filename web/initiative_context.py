@@ -9,20 +9,31 @@ import sessions
 DAY = 86400
 TITLES = {'goal':'Цель','prefer':'Предпочтение','blocked':'Препятствие','ask':'Открытый вопрос',
           'interest':'Интерес','wait':'Отложено','work':'Проект','done':'Опыт'}
+PAUSE = r'отложил[аи]?|отложим|откладываю|приостановил[аи]?|на пауз[еу]|пауза|postponed|paused'
+OWNER_PAUSE = re.compile(r'^(?:(?:я|мы|пока|давно|временно|i|we) )*(?:'+PAUSE+r'|поставил[аи]?\b.+ на паузу)\b|'
+                         r'^(?:проект|project) \w+ (?:на паузе|paused)\b',re.I)
+CONDITION = re.compile(r'\b(?:если|когда|до|после|через|на (?:неделю|месяц|год)|if|when|until|after|in a week)\b',re.I)
+GENERIC = set('поставил поставила поставили время немного временно позже долго давно над надолго работу работа '
+              'ненадолго паузу паузе later temporarily'.split())
+DEADLINE = re.compile(r'\b(?:срок|дедлайн|deadline)\b',re.I)
 PATTERNS = [(kind,re.compile(r'\b(?:'+pattern+r')\b',re.I)) for kind,pattern in (
     ('unprefer',r'(?:больше )?не (?:предпочитаю|нравится|люблю)|no longer (?:prefer|like)'),
     ('close',r'отмени|отменил[аи]?|отмен[её]н[аоы]?|закры[лт][аоы]?|заверш[её]н[аоы]?|завершил[аи]?|'
              r'готов[аоы]?|закончил[аи]?|отказался от|реш[её]н[аоы]?|решил[аи]? проблему|больше не актуальн\w*|'
+             r'выполнил[аи]?|выполнен[аоы]?|не актуальн\w*|не напоминай(?: про| о)?|'
              r'(?:больше )?не (?:хочу|планирую)|передумал[аи]?|cancelled|finished|resolved|completed'),
+    ('reschedule',r'перен[её]с(?:ла|ли)? (?:срок|дедлайн)|перенес[её]н[аоы]?|rescheduled'),
     ('blocked',r'не (?:могу|получается|работает|уда[её]тся|знаю как)|мешает|блокер|застрял[аи]?|'
                r'не хватает|жду|blocked|stuck|cannot|can[’\']t'),
-    ('wait',r'отложил[аи]?|отложим|откладываю|вернусь|верн[её]мся|напомни|пауза|postponed|revisit|remind me'),
+    ('wait',PAUSE+r'|вернусь|верн[её]мся|напомни|revisit|remind me'),
     ('prefer',r'предпочитаю|нравится|люблю|мне важно|i prefer|i like'),
     ('interest',r'интересует|интересуюсь|увлекаюсь|interested in'),
     ('goal',r'цель|планирую|хочу|собираюсь|надо|нужно|my goal|i plan|i want|i need'),
-    ('done',r'настроил[аи]?|внедрил[аи]?|исправил[аи]?|реализовал[аи]?|добавил[аи]?|'
+    ('deadline',DEADLINE.pattern),
+    ('done',r'подготовил[аи]?|сделал[аи]?|настроил[аи]?|внедрил[аи]?|исправил[аи]?|реализовал[аи]?|добавил[аи]?|'
             r'появил(?:ся|ась|ось|ись)|выш(?:ел|ла|ло)|implemented|configured|fixed|released'),
-    ('work',r'работаю|разрабатываю|делаю|использую|используем|пишу|building|working on|using'),
+    ('work',r'работаю|разрабатываю|делаю|использую|используем|пишу|вернул(?:ся|ась|ись)|возобновил[аи]?|'
+            r'продолжаю|building|working on|using|resumed'),
     ('ask',r'как|почему|какой|остался вопрос|открытый вопрос|how|why|which'))]
 NEGATIVE = re.compile(r"\b(?:не|нет|ни|никогда|отказался|not|never|no|don['’]t|won['’]t|didn['’]t)\b",re.I)
 DATE = re.compile(r'\b\d{4}-\d{2}-\d{2}\b')
@@ -44,7 +55,7 @@ def setup(db):
         CREATE TABLE IF NOT EXISTS context_facts(
             turn INTEGER PRIMARY KEY, chat TEXT, seq INTEGER, UNIQUE(chat,seq),
             FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
-        CREATE TABLE IF NOT EXISTS context_pending(tag BLOB PRIMARY KEY, day INTEGER);
+        CREATE TABLE IF NOT EXISTS context_pending(tag BLOB PRIMARY KEY, day INTEGER, expires INTEGER);
         CREATE TRIGGER IF NOT EXISTS context_schedule AFTER INSERT ON focus_policy BEGIN
             UPDATE context_scan SET revision=-1;
         END;
@@ -58,26 +69,32 @@ def setup(db):
             UPDATE context_scan SET cursor=min(cursor,coalesce((SELECT max(rowid) FROM turns),0)), revision=-1;
         END;
     """)
+    if 'expires' not in {r[1] for r in db.execute('PRAGMA table_info(context_pending)')}:
+        # Revisit existing chats once for newly recognized schedule changes.
+        with db:
+            db.execute('BEGIN')
+            db.execute('ALTER TABLE context_pending ADD COLUMN expires INTEGER')
+            db.execute('UPDATE context_scan SET cursor=0,revision=-1')
 
 
 def withdraw(db,keep):
     # Notices share a conversation with owner turns: removing a row would corrupt sequence numbers.
-    rows = db.execute("""SELECT tag,s.chat,s.seq,length(CAST(t.reply AS BLOB)) FROM context_sent s
+    rows = db.execute("""SELECT tag,s.chat,s.seq,t.reply FROM context_sent s
         JOIN turns t USING(chat,seq) JOIN watch_notices n USING(chat,seq)
         WHERE n.source='local:initiative'""").fetchall()
     replacement = 'Записка отозвана.'
-    for tag,chat,seq,size in rows:
-        if tag in keep:
+    for tag,chat,seq,reply in rows:
+        if tag in keep and keep[tag][2]==reply:
             continue
         db.execute('UPDATE turns SET reply=? WHERE chat=? AND seq=?',(replacement,chat,seq))
         db.execute('UPDATE watch_notices SET unread=0 WHERE chat=? AND seq=?',(chat,seq))
         db.execute('UPDATE chats SET revision=revision+1,bytes=bytes-?+? WHERE id=?',
-                   (size,len(replacement.encode()),chat))
+                   (len(reply.encode()),len(replacement.encode()),chat))
         db.execute('UPDATE context_sent SET chat=NULL,seq=NULL WHERE tag=?',(tag,))
 
 
 def clear(db):
-    withdraw(db,set())
+    withdraw(db,{})
     db.execute('DELETE FROM context_scan')
     db.execute('DELETE FROM context_facts')
     db.execute('DELETE FROM context_pending')
@@ -103,6 +120,8 @@ def parse(text):
         match = pattern.search(text)
         if not match:
             continue
+        if kind=='deadline' and not DATE.search(text):
+            continue
         rest = text[:match.start()]+' '+text[match.end():]
         if kind!='wait' and re.search(r'\b(?:если|if)\b',text,re.I):
             return
@@ -118,13 +137,21 @@ def parse(text):
         if kind=='ask' and not ('?' in text or 'вопрос' in text.casefold()):
             return
         due = None
-        if when := DATE.search(text):
-            if not re.search(r'\b(?:до|на|к|by|until|on) +$',text[:when.start()],re.I):
+        dates = list(DATE.finditer(text))
+        if dates:
+            when = dates[-1]
+            if len(dates)>1 and not (kind=='reschedule' and len(dates)==2
+                                     and text[dates[0].end():when.start()].strip().casefold()=='на'):
+                return
+            if not (re.search(r'\b(?:до|на|к|by|until|on) +$',text[:when.start()],re.I)
+                    or DEADLINE.search(text[:when.start()])):
                 return
             try:
                 due = (date.fromisoformat(when[0])-date(1970,1,1)).days
             except ValueError:
                 return
+        if kind=='deadline':
+            kind = 'goal'
         return kind,topic,terms,due
 
 
@@ -159,10 +186,15 @@ def refresh(db,now):
     if more:
         return True
     db.execute('DELETE FROM context_pending')
-    pending = {key:day for key,day,_ in suggestions(db)}
+    pending = {key:(day,expires,message) for key,day,expires,message in suggestions(db)}
     withdraw(db,pending)
-    db.executemany('INSERT INTO context_pending VALUES(?,?)',pending.items())
+    db.executemany('INSERT INTO context_pending VALUES(?,?,?)',
+                   ((key,day,expires) for key,(day,expires,_) in pending.items()))
     return False
+
+
+def date_text(day):
+    return date.fromordinal(date(1970,1,1).toordinal()+day).isoformat()
 
 
 def active(db):
@@ -174,6 +206,7 @@ def active(db):
         LEFT JOIN interest_signals s USING(chat,seq) LEFT JOIN interest_turns i USING(chat,seq)
         ORDER BY f.turn DESC LIMIT 256""")
     closed,veto,seen = set(),set(),set()
+    moved = {}
     for turn,chat,text,origin,label,priority,created,serial in rows:
         fact = parse(text)
         if not fact:
@@ -207,16 +240,28 @@ def active(db):
                 continue
             topic = label
             terms[interests.identity(topic)] = topic
+        started = (created+offset)//DAY if created else None
+        if day is None and kind in ('wait','goal','reschedule') and created:
+            if re.search(r'\b(?:завтра|tomorrow)\b',text,re.I):
+                day = started+1
+            elif re.search(r'\b(?:через неделю|in a week)\b',text,re.I):
+                day = started+7
+        if kind=='reschedule':
+            moved.setdefault(key,day)
+            continue
+        if kind=='work' and not re.search(r'\b(?:использую|используем|using)\b',text,re.I):
+            seen.add(('wait',key))
         if kind in ('wait','goal'):
             seen.update({('wait',key),('goal',key)})
         seen.add((kind,key))
-        if day is None and kind=='wait' and created:
-            if re.search(r'\b(?:завтра|tomorrow)\b',text,re.I):
-                day = (created+offset)//DAY+1
-            elif re.search(r'\b(?:через неделю|in a week)\b',text,re.I):
-                day = (created+offset)//DAY+7
+        if key in moved and kind in ('wait','goal'):
+            day = moved[key]
+            if day is None:
+                continue
+            text = re.sub(r'(?:\b(?:до|на|к|by|until|on) +)?'+DATE.pattern+r'|\b(?:завтра|tomorrow|через неделю|in a week)\b',
+                          '',text,flags=re.I).rstrip(' .—-:')+' (новый срок: '+date_text(day)+')'
         yield dict(turn=turn,chat=chat,kind=kind,key=key,topic=topic,terms=terms,day=day,
-                   high=priority=='high',summary=TITLES[kind]+': '+text.strip().rstrip('.'))
+                   started=started,high=priority=='high',summary=TITLES[kind]+': '+text.strip().rstrip('.'))
 
 
 def context(db,text):
@@ -234,8 +279,23 @@ def context(db,text):
     return [row for _,row in matches[:3]]
 
 
+def preparation(fact,related):
+    note = fact['summary']+'. '
+    if related:
+        note += related['summary']+'. '
+    if re.search(r'\b(?:показ\w*|демонстраци\w*|демо|презентаци\w*)\b',note,re.I):
+        return note+'План показа: один пример до изменения → ключевое действие → результат на экране. Для сравнения сохраните оба кадра.'
+    if re.search(r'\b(?:csv|таблиц\w*|баз[уы]|sqlite|записей|данных)\b',note,re.I):
+        return note+'Тестовый пример: две записи, одна с пустым полем. Сверьте заголовки, значения и число строк до и после обработки.'
+    if re.search(r'\bмакет\w*\b',note,re.I):
+        return note+'Перед сдачей: проверьте самый длинный заголовок на узком экране, затем сравните отступы с полной версией.'
+    return note+'Лист проверки на одном примере: исходные условия → ожидаемый результат → фактический результат. Отметьте первое расхождение.'
+
+
 def suggestions(db):
-    facts = sorted(active(db),key=lambda f:not f['high'])
+    facts = sorted(active(db),key=lambda f:(f['day'] is None,not f['high']))
+    related = {(f['kind'],f['key']):f for f in facts if f['kind'] in ('blocked','work','done')
+               and f['terms'].keys()-{f['key']}-GENERIC}
     updates = db.execute("""SELECT t.rowid,substr(t.reply,1,360) FROM watch_notices n
         JOIN turns t USING(chat,seq) WHERE n.source LIKE 'https://%' ORDER BY n.rowid DESC LIMIT 32""")
     changes = []
@@ -254,15 +314,28 @@ def suggestions(db):
         key = interests.tag(fact['summary']+' '+topic)
         details = terms.keys()-{fact['key']}
         detail = ' '.join(w for k,w in terms.items() if k in details)[:72]
-        if fact['day'] is not None:
-            date_text = date.fromordinal(date(1970,1,1).toordinal()+fact['day']).isoformat()
-            yield key,fact['day'],(f"{topic}: наступил срок {date_text}. "
-                                  f"Вернуться к задаче «{detail or topic}»? Начните с проверки, "
-                                  f"сохранились ли прежние ограничения.")
+        day = fact['day']
+        evidence = related.get(('blocked',fact['key'])) or related.get(('work',fact['key']))
+        anchor = day if day is not None else fact['started']
+        if evidence and (anchor is None or evidence['started'] is None or abs(anchor-evidence['started'])>30):
+            evidence = None
+        done = related.get(('done',fact['key']))
+        if (kind in ('wait','goal') and done and done['turn']>fact['turn']
+                and (day is not None or not CONDITION.search(fact['summary'])) and details.intersection(done['terms'])
+                and re.search(r'\b(?:подготовил[аи]?|сделал[аи]?|реализовал[аи]?|implemented)\b',done['summary'],re.I)):
+            continue
+        if day is not None:
+            if kind=='goal' and (details-GENERIC or evidence):
+                message = f'{topic} · Подготовка к {date_text(day)}. '+preparation(fact,evidence)
+                yield key,day-1,day,message
+            else:
+                yield key,day,day+7,(f"{topic}: наступил срок {date_text(day)}. "
+                                     f"Вернуться к задаче «{detail or topic}»? Начните с проверки, "
+                                     f"сохранились ли прежние ограничения.")
             continue
         if kind=='ask' and not re.search('открытый вопрос|остался вопрос',fact['summary'],re.I):
             continue
-        if not details:
+        if not details and kind!='wait':
             continue
         for turn,change,source,confirmed in changes:
             if kind=='wait' and not confirmed:
@@ -270,10 +343,18 @@ def suggestions(db):
             common = details & change.keys()
             if turn>fact['turn'] and fact['key'] in change and common:
                 match = next(terms[w] for w in terms if w in common)
-                yield key,None,(f"{topic}: {source} появилось упоминание «{match}». "
-                             f"Сверьте это изменение с задачей «{detail}» и проверьте на одном примере, "
-                             f"снимает ли оно ограничение.")
+                yield key,None,None,(f"{topic}: {source} появилось упоминание «{match}». "
+                                     f"Сверьте это изменение с задачей «{detail}» и проверьте на одном примере, "
+                                     f"снимает ли оно ограничение.")
                 break
+        else:
+            if (kind=='wait' and fact['started'] is not None and (details-GENERIC or evidence)
+                    and (not topic.islower() or interests.PROJECT_LABEL.search(fact['summary']))
+                    and OWNER_PAUSE.search(fact['summary'].split(': ',1)[1])
+                    and not CONDITION.search(fact['summary'])):
+                day = fact['started']+7
+                message = f'{topic} · К возвращению после паузы. '+preparation(fact,evidence)
+                yield key,day,day+7,message
         if kind=='wait' or topic.islower():
             continue
         for other in facts:
@@ -286,9 +367,9 @@ def suggestions(db):
             if not match:
                 continue
             pair = interests.tag(' '.join(sorted([topic,other['topic']]))+' '+match+' '+detail)
-            yield pair,None,(f"{topic} и {other['topic']}: в обоих чатах упоминается {match}. "
-                          f"Для задачи «{detail}» возьмите один пример из {other['topic']}, "
-                          f"повторите его в {topic} и сравните настройки {match}, если результаты различаются.")
+            yield pair,None,None,(f"{topic} и {other['topic']}: в обоих чатах упоминается {match}. "
+                                  f"Для задачи «{detail}» возьмите один пример из {other['topic']}, "
+                                  f"повторите его в {topic} и сравните настройки {match}, если результаты различаются.")
             break
 
 
@@ -297,9 +378,9 @@ def candidates(db,now,prefs):
     if not prefs['history'] or not 7<=local%DAY//3600<22 or not ready(db):
         return set()
     today = local//DAY
-    return {r[0] for r in db.execute("""SELECT tag FROM context_pending p WHERE (day IS NULL OR day BETWEEN ? AND ?)
+    return {r[0] for r in db.execute("""SELECT tag FROM context_pending p WHERE (day IS NULL OR ? BETWEEN day AND expires)
         AND NOT EXISTS(SELECT 1 FROM context_sent WHERE sent>?)
-        AND NOT EXISTS(SELECT 1 FROM context_sent WHERE tag=p.tag)""",(today-7,today,now-DAY))}
+        AND NOT EXISTS(SELECT 1 FROM context_sent WHERE tag=p.tag)""",(today,now-DAY))}
 
 
 def due(db,now,prefs):
@@ -310,7 +391,7 @@ def tick(db,now,prefs):
     pending = candidates(db,now,prefs)
     if not pending:
         return
-    for key,_,message in suggestions(db):
+    for key,_,_,message in suggestions(db):
         if key in pending:
             sessions.notice(db,'Следующий шаг',[dict(text=message,url='local:initiative')],now)
             db.execute("""INSERT INTO context_sent SELECT ?,?,chat,seq FROM watch_notices

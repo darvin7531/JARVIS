@@ -47,6 +47,14 @@ class Research(unittest.IsolatedAsyncioTestCase):
         title = 'Bearer hidden Atlas'
         self.assertEqual(study.cloud_sample(title,title.index('hidden'),len(title)),'Atlas')
 
+    async def test_search_does_not_expose_a_clipped_hostname(self):
+        query = {'class':'public','endpoint':'https://news.example/search','query':'Atlas'}
+        title = 'Atlas '+('x '*84)+'hidden.example'
+        hit = dict(title=title,url='https://news.example/page')
+        with patch.object(watch.research,'post',return_value=json.dumps(dict(results=[hit]))):
+            row, = await watch.research.search(self.core,query)
+        self.assertEqual(study.public_text(row['title']),'Atlas '+('x '*84).strip())
+
     async def test_watch_cuts_through_url(self):
         rule = dict(terms=['Atlas'],query='',initiative=self.plan)
         title = 'https://news.example/'+('x'*200)+'hidden Atlas 3.2'

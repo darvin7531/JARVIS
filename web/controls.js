@@ -290,7 +290,17 @@ export async function renderControls(section, view, {api, el, toast, confirmActi
     const health = panel('Диагностика Core', row(doctor ? pill('Проверка пройдена') : pill('Проверка не пройдена'),
       doctor ? muted(`Версия ${doctor.version} · схема ${doctor.core_schema}`) : muted('Проверьте рабочую область командой jarvis doctor.'), button('Обновить', system)),
       muted(`Шлюз диагностики: ${local_only ? 'отправка заблокирована' : 'требуется отдельный допуск'} · Незакрытые резервы токенов: ${pending}`),
-      pending?div('warn','Если работа уже завершена, не повторяйте запрос. Сверьте расход с провайдером и закройте резерв по инструкции восстановления. Увеличение лимита его не снимет.'):null,
+      pending ? stack(div('warn', 'Дождитесь завершения работы и нажмите «Обновить». Если резерв остался, не повторяйте запрос. Увеличение лимита не снимет блокировку.'),
+        el('details', {}, el('summary', {}, 'Как сверить расход'), stack(
+          muted('Остановите панель, демон, исполнителей, другие клиенты и локальную модель. Для Docker выполните bash start.sh stop в каталоге релиза. Сохраните защищённую копию рабочей области или тома.'),
+          muted('Укажите вместо PATH путь к рабочей области Core:'),
+          pre('jarvis budget inspect --workspace PATH'),
+          muted('В Docker вместо этого выполните в каталоге релиза:'),
+          pre('JARVIS_IMAGE="jarvis-web:${PWD##*/}" docker compose --env-file /dev/null -p "${COMPOSE_PROJECT_NAME:-jarvis-web}" run --rm --no-deps core budget inspect --workspace /data/private/core'),
+          muted('Сверьте каждую запись с данными провайдера. Поле tokens — резерв, а не фактический расход. Если расход неизвестен, оставьте резерв открытым.'),
+          muted('Только владелец может закрыть резерв. Для ID от 0 укажите в TOKENS исходный резерв, в CHARGE — сумму не ниже резерва и подтверждённого расхода, в REFERENCE — ссылку на основание без секретов.'),
+          pre('jarvis budget reconcile --workspace PATH --id ID --expected TOKENS --charge CHARGE --evidence REFERENCE --workers-stopped'),
+          muted('В Docker замените inspect на reconcile в команде выше и добавьте аргументы начиная с --id. Перед запуском снова проверьте резервы и лимиты.')))) : null,
       row(button('Статистика контекста', async () => {
         const report = await get('context');
         context.replaceChildren(muted(`Замеров: ${report.samples.length} · Кэш: ${report.cache_tokens ?? 'нет данных'} · Рассуждение: ${report.reasoning_tokens ?? 'нет данных'}`), details('Замеры и оценки', report));

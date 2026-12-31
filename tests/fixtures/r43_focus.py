@@ -11,6 +11,7 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
 import focus
 import initiative
+import initiative_context
 import interests
 from sessions import Sessions
 from watch import Watches, changes
@@ -37,7 +38,10 @@ class Focus(unittest.TestCase):
         self.prefs = focus.save(self.db,data|changes,self.policy)
 
     def say(self,topic):
-        commit = self.sessions.begin({'class':'public','text':'Меня интересует '+topic,
+        return self.message('Меня интересует '+topic)
+
+    def message(self,text):
+        commit = self.sessions.begin({'class':'public','text':text,
                                       'destination':{'model':'local'}},dict(id=None,revision=0,context=False))
         return commit('OK',1)['id']
 
@@ -163,6 +167,63 @@ class Focus(unittest.TestCase):
         with self.db:
             focus.revoke(self.db)
         self.assertEqual(len(self.watches.handle('watch.list',{})),23)
+
+    def test_project_match_stays_local(self):
+        self.say('Godot')
+        task = self.message('Не могу включить Vulkan в проекте Boreal на Godot после обновления версии')
+        self.message('Не могу включить Metal в проекте Atlas на Unreal Engine')
+        with self.db:
+            self.assertFalse(initiative_context.refresh(self.db,self.now))
+        row = self.active()['Godot']
+        key = row['id']
+        titles = ['Godot release','Godot Metal','Godot Vulkanized','Godot после версии',
+                  'Godot Vulkan','Godot critical bug']
+        updates = [dict(text=t,url='https://news.example/'+str(i)) for i,t in enumerate(titles)]
+        chosen = focus.select(self.db,key,'Godot',[],updates,None)
+        self.assertEqual([u['text'] for u in chosen],[titles[5],titles[4],titles[0]])
+        public = focus.select(self.db,key,'Godot',[],updates[:-1],True)
+        self.assertEqual(public[0],dict(text='Godot Vulkan',url='https://news.example/4'))
+        self.assertNotIn('Boreal',str(public)+str(row))
+        assessed = dict(public[0],text='Godot Vulkan\nСравните условия.')
+        for level,item in [(None,public[0]),('digest',assessed)]:
+            result = focus.decide(self.db,key,'Godot',dict(level=level,updates=[item]))
+            self.assertEqual(result['level'],level)
+            finding, = result['updates']
+            self.assertEqual(finding['url'],item['url'])
+            self.assertTrue(finding['text'].startswith(item['text']+'\n'))
+            explanation = finding['text'][len(item['text']):]
+            self.assertIn('Vulkan',explanation)
+            self.assertIn('ограничение',explanation)
+            self.assertIn('проверьте',explanation.casefold())
+            self.assertNotIn('Boreal',explanation)
+        skipped = dict(level='skip',updates=[assessed])
+        self.assertEqual(focus.decide(self.db,key,'Godot',skipped),skipped)
+        for title in ('Godot Metal','Godot Vulkanized','Godot после обновления версии','Unity Vulkan',
+                      'Godot без поддержки Vulkan','Godot: Vulkan пока не работает',
+                      'Godot Vulkan?','Godot Vulkan запланирован','Godot Boreal',
+                      'Godot release\nСравните Vulkan.'):
+            result = dict(level='digest',updates=[dict(text=title,url=assessed['url'])])
+            self.assertEqual(focus.decide(self.db,key,'Godot',result)['updates'][0]['text'],title)
+        self.remove(task)
+        with self.db:
+            self.assertFalse(initiative_context.refresh(self.db,self.now))
+        self.assertEqual(focus.decide(self.db,key,'Godot',dict(level=None,updates=[public[0]]))['level'],'skip')
+        result = focus.decide(self.db,key,'Godot',dict(level='digest',updates=[assessed]))
+        self.assertEqual(result['updates'][0]['text'],'Godot Vulkan\nСравните условия.')
+
+    def test_only_active_task_matches(self):
+        self.say('Godot')
+        self.message('Вернусь к Godot, когда появится поддержка C#')
+        key = self.active()['Godot']['id']
+        with self.db:
+            self.assertFalse(initiative_context.refresh(self.db,self.now))
+        updates = [dict(text='Godot '+s,url='https://news.example/'+str(i))
+                   for i,s in enumerate(('C++','C#'))]
+        self.assertEqual(focus.select(self.db,key,'Godot',[],updates,None),updates[1:])
+        self.message('Отменил Godot')
+        with self.db:
+            self.assertFalse(initiative_context.refresh(self.db,self.now))
+        self.assertEqual(focus.decide(self.db,key,'Godot',dict(level=None,updates=updates))['level'],'skip')
 
     def test_headlines(self):
         for topic in ('C++','Space Station 14','Godot. Освещение Vulkan Ориентир','Godot. Освещение'):

@@ -118,12 +118,19 @@ async def invoke(request, op, data, review=None, save=None):
                 status = await proc.wait()
                 if status != 0 and 'error' not in result:
                     raise ValueError()
-                # A failed reservation can mean unknown prior usage, not a depleted limit.
-                if (result.get('error')=='budget_exhausted' or
-                        (op=='panel.charge' and result.get('ok') is False)):
-                    health = json.loads((await invoke(request,'ctl.system',{})).body)
-                    if health.get('ok',{}).get('pending'):
-                        result = {'error':'usage_pending'}
+                # Pending is workspace-wide. Check once per failed wave and keep successful turns.
+                failures = []
+                if op in ('chat', 'panel.batch'):
+                    replies = result['ok'] if op == 'panel.batch' and 'ok' in result else [result]
+                    failures = [r for r in replies if r.get('error') in ('budget_exhausted', 'provider_failed')]
+                elif op == 'panel.charge' and result.get('ok') is False:
+                    failures = [result]
+                if failures:
+                    health = json.loads((await invoke(request, 'ctl.system', {})).body)
+                    if health.get('ok', {}).get('pending'):
+                        for failure in failures:
+                            failure.pop('ok', None)
+                            failure['error'] = 'usage_pending'
                 if review and 'proposal' in result.get('ok', {}):
                     proposal = result['ok'].pop('proposal')
                     result['ok'].update(await review(proposal,result['ok']['tokens']))
@@ -227,7 +234,7 @@ async def api(request):
     # Cloud jobs are queued, so those can still be submitted while a watch is active.
     if jobs.watches.busy() and op in (
             'chat','agent.start','agent.chat','agent.approve','agent.share','jobs.approve','jobs.share',
-            'jobs.plan','jobs.reflect','jobs.search','team.start','team.plan','team.send','team.join',
+            'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
             'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup'):
         return fail('busy',429)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
