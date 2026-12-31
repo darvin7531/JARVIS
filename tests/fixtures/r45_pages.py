@@ -1,4 +1,5 @@
 """Public research and watch reads through an isolated TLS peer and a browser spy."""
+import json
 import os
 from pathlib import Path
 import socket
@@ -22,10 +23,15 @@ import web_browser as browser
 
 BASE = 'https://peer.example'
 PAGE = BASE + '/page'
-HTML = '<p>Загрузка…</p>'
+HTML = '<p>Вышел Atlas 3.1</p>'
 RENDERED = '<main>Atlas 3.2 released</main>'
 HIT = dict(title='Atlas', url=PAGE)
 TOOL = dict(name='page', description='', inputSchema={'type':'object'})
+DESTINATION = dict(kind='local', base_url='http://127.0.0.1/v1', model='lead')
+REQUEST = {'class':'public', 'background':True, 'tier':'t2', 'max_output':512,
+           'goal':'Atlas', 'urls':[PAGE, BASE + '/plain'], 'destination':DESTINATION}
+PROVIDER = dict(configured=True, blocked=False, allow_public=True, kind='local',
+                base_url=DESTINATION['base_url'], models=dict(t2='lead'), max_output=512)
 
 
 class Pages(unittest.IsolatedAsyncioTestCase):
@@ -65,20 +71,64 @@ class Pages(unittest.IsolatedAsyncioTestCase):
         return web.Response(text=HTML, content_type=mime)
 
     async def test_html(self):
-        page = await client.document(PAGE, 256)
+        self.assertEqual(await client.document(PAGE, 256), (PAGE, 'text/html', HTML))
+        browser.available.assert_not_called()
+        browser.render.assert_not_called()
+        page = await browser.document(PAGE, 256)
         self.assertEqual(page, (PAGE, 'text/html', RENDERED))
         browser.render.assert_awaited_once_with(PAGE, HTML, 256)
-        self.assertEqual(self.paths, ['/page'])
+        self.assertEqual(self.paths, ['/page', '/page'])
         self.assertEqual(list(watch.lines(page[2], page[1])), ['Atlas 3.2 released'])
 
     async def test_research_and_corroboration(self):
         progress = dict(sources=[])
-        task = dict(urls=[PAGE, BASE + '/other'], goal='Atlas')
+        task = await research.prepare(AsyncMock(side_effect=[True, PROVIDER]), REQUEST)
+        self.assertNotIn('browser', task)
         await research.read(self.core, task, progress, lambda: False)
-        self.assertEqual(progress['sources'][0]['excerpt'], 'Atlas 3.2 released')
-        evidence = await watch_research.verify(self.core, PAGE, 'Atlas', {0:'Atlas 3.2'}, watch.lines)
-        self.assertEqual(evidence, (0, 'Atlas 3.2 released'))
-        self.assertEqual(self.paths, ['/page', '/page'])
+        source, = progress['sources']
+        self.assertEqual(source['excerpt'], 'Вышел Atlas 3.1')
+        self.assertIs(source['rendered'], False)
+        _, mime, body = await watch.document(PAGE, 256)
+        self.assertEqual(list(watch.lines(body, mime)), ['Вышел Atlas 3.1'])
+        evidence = await watch_research.verify(self.core, PAGE, 'Atlas', {0:'Atlas 3.1'}, watch.lines)
+        self.assertEqual(evidence, (0, 'Вышел Atlas 3.1'))
+        self.assertEqual(self.paths, ['/page', '/page', '/page'])
+        browser.available.assert_not_called()
+        browser.render.assert_not_called()
+
+    async def test_research_opt_in_is_per_task_not_per_server(self):
+        task = await research.prepare(AsyncMock(side_effect=[True, PROVIDER]), dict(REQUEST, browser=True))
+        self.assertIs(task['browser'], True)
+        progress = dict(sources=[])
+        for _ in task['urls']:
+            await research.read(self.core, task, progress, lambda: False)
+        html, plain = progress['sources']
+        self.assertEqual(html['excerpt'], 'Atlas 3.2 released')
+        self.assertIs(html['rendered'], True)
+        self.assertEqual(plain['excerpt'], HTML)
+        self.assertIs(plain['rendered'], False)
+        browser.render.assert_awaited_once_with(PAGE, HTML, 768*1024)
+        self.assertEqual(self.paths, ['/page', '/plain'])
+        refs = [dict(id=s['id'], quote=s['excerpt']) for s in progress['sources']]
+        raw = json.dumps(dict(findings=[dict(kind='conflict', text='Versions differ.', refs=refs)]))
+        _, answer = research.report(raw, {1:html, 2:plain})
+        self.assertIn(PAGE + ' · Kitesurf', answer)
+        self.assertNotIn(plain['url'] + ' · Kitesurf', answer)
+
+    async def test_research_requires_explicit_consent_and_available_engine(self):
+        for value in (False, 1, 'true', None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'invalid_background'):
+                await research.prepare(self.core, dict(REQUEST, browser=value))
+        request = dict(REQUEST, browser=True)
+        task = await research.prepare(AsyncMock(side_effect=[True, PROVIDER]), request)
+        browser.available.return_value = False
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            await research.prepare(AsyncMock(side_effect=[True, PROVIDER]), request)
+        with self.assertRaisesRegex(ValueError, 'disabled'):
+            await research.read(self.core, task, dict(sources=[]), lambda: False)
+        self.core.assert_not_awaited()
+        self.assertEqual(self.paths, [])
+        browser.render.assert_not_called()
 
     async def test_non_pages(self):
         plain = BASE + '/plain'
@@ -92,6 +142,9 @@ class Pages(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled(self):
         browser.available.return_value = False
+        with self.assertRaises(ValueError):
+            await browser.document(PAGE, 256)
+        self.assertEqual(self.paths, [])
         self.assertEqual(await client.document(PAGE, 256), (PAGE, 'text/html', HTML))
         browser.render.assert_not_called()
 
@@ -101,18 +154,22 @@ class Pages(unittest.IsolatedAsyncioTestCase):
             browser.available.return_value = enabled
             with self.subTest(enabled=enabled), self.assertRaises(ValueError):
                 await client.document(BASE + '/alias/../page', 256)
+        browser.available.return_value = True
+        with self.assertRaises(ValueError):
+            await browser.document(BASE + '/alias/../page', 256)
         browser.render.assert_not_called()
 
     async def test_oversized_input(self):
-        with self.assertRaises(ValueError):
-            await client.document(PAGE, len(HTML.encode()) - 1)
-        self.assertEqual(self.paths, ['/page'])
+        for reader in (client.document, browser.document):
+            with self.subTest(reader=reader), self.assertRaises(ValueError):
+                await reader(PAGE, len(HTML.encode()) - 1)
+        self.assertEqual(self.paths, ['/page', '/page'])
         browser.render.assert_not_called()
 
     async def test_render_failure(self):
         browser.render.side_effect = ValueError('render failed')
         with self.assertRaises(ValueError):
-            await client.document(PAGE, 256)
+            await browser.document(PAGE, 256)
         browser.render.assert_awaited_once_with(PAGE, HTML, 256)
         self.assertEqual(self.paths, ['/page'])
 

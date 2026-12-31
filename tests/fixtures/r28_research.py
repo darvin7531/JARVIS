@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import socket
 import ssl
 import subprocess as sp
 import tempfile
@@ -176,7 +177,10 @@ def exercise(state, peer, start):
         page.press('#draft','Enter')
         page.wait_for_selector('#research-goal')
         assert page.input_value('#research-goal')=='Сравни даты' and len(Pages.seen)==9
-        browser_flow(page,ok,ENDPOINT,base)
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(state/'browser.sock'))
+            listener.listen()
+            browser_flow(page,ok,ENDPOINT,base)
         assert Pages.seen[9:]==['/search','/atlas','/atlas'] and len(Model.seen)==5
         print('R28: browser consent, selection, cited report and mobile layout OK')
         def restart():
@@ -232,7 +236,7 @@ runpy.run_path('web/server.py',run_name='__main__')
         global app
         if app:
             app.terminate();app.wait(timeout=10)
-        app=sp.Popen(run[:2]+['-c',bootstrap,str(pages.server_port)]+run[2:]+['serve'],env=dict(os.environ,SSL_CERT_FILE=str(cert)))
+        app=sp.Popen(run[:2]+['-c',bootstrap,str(pages.server_port)]+run[2:]+['serve'],env=dict(os.environ,SSL_CERT_FILE=str(cert),JARVIS_BROWSER_SOCKET=str(Path(d)/'browser.sock')))
         import urllib.request
         for _ in range(100):
             try:

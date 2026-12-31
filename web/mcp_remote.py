@@ -12,8 +12,6 @@ from urllib.parse import urlencode, urljoin, urlsplit
 import aiohttp
 from aiohttp.resolver import ThreadedResolver
 
-import web_browser
-
 
 _WIRE = 512 * 1024
 _VERSIONS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
@@ -118,9 +116,7 @@ async def document(url: str, limit: int):
             if str(response.url) != url or mime not in ('text/html', 'text/plain'):
                 raise ValueError()
             body = (await _read(response, limit)).decode('utf-8-sig')
-        if mime == 'text/html' and web_browser.available():
-            body = await web_browser.render(url, body, limit)
-        return url, mime, body
+            return url, mime, body
 
 
 async def post(url: str, fields: dict, headers: dict, limit: int) -> bytes:

@@ -2,6 +2,7 @@
 import asyncio
 import os
 from pathlib import Path
+import socket
 
 import aiohttp
 
@@ -10,7 +11,12 @@ LIMIT = 768 * 1024
 
 
 def available():
-    return SOCKET.is_socket()
+    try:
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.setblocking(False)
+            return probe.connect_ex(str(SOCKET)) == 0
+    except OSError:
+        return False
 
 
 def validate(url):
@@ -20,7 +26,7 @@ def validate(url):
 
 async def render(url, body, limit):
     from mcp_remote import _read
-    if not available() or validate(url) != url or len(body.encode()) > min(limit, LIMIT):
+    if validate(url) != url or len(body.encode()) > min(limit, LIMIT):
         raise ValueError('invalid_source')
     try:
         async with asyncio.timeout(18), aiohttp.ClientSession(
@@ -34,13 +40,20 @@ async def render(url, body, limit):
         raise ValueError('remote_failed') from None
 
 
+async def document(url, limit):
+    from mcp_remote import document as fetch
+    if not available():
+        raise ValueError('disabled')
+    if validate(url) != url:
+        raise ValueError('invalid_source')
+    actual, mime, body = await fetch(url, limit)
+    if mime == 'text/html':
+        body = await render(actual, body, limit)
+    return actual, mime, body
+
+
 async def read(url):
-    from mcp_remote import document
     from research import extract
-    if not available() or validate(url) != url:
-        raise ValueError('invalid_source')
-    actual, mime, body = await document(url, LIMIT)
-    if actual != url:
-        raise ValueError('invalid_source')
+    _, mime, body = await document(url, LIMIT)
     title, excerpt, clipped = extract(body, mime, '')
     return '\n'.join(part for part in (title, excerpt, '…' if clipped else '') if part)

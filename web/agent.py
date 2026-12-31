@@ -60,6 +60,8 @@ class Agent:
         return self.worker is not None and not self.worker.done()
 
     def invalidate(self):
+        if self.state['events'] and self.state['events'][-1].get('owner_excerpt'):
+            self.state['events'][-1].pop('result', None)
         ticket = self.state.pop('ticket', None)
         if ticket:
             self.extensions.pending.pop(ticket, None)
@@ -157,6 +159,8 @@ class Agent:
         finally:
             self.executing = False
         self.check_time()
+        if excerpt is not None:
+            event.update(owner_excerpt=True, label='Браузер / Выдержка владельца')
         event['result'] = result
         if event['auto'] and state['destination']['kind']=='local':
             try:

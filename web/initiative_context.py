@@ -367,12 +367,11 @@ def changed_constraint(fact,changes):
             return None
         if line and fact['kind']=='wait' and not CHANGE.search(line):
             continue
-        match = terms[shared[0]]
         if not line:
-            return f'В другом сообщении вы упомянули «{match}».'
+            return f'В другом сообщении вы упомянули «{terms[shared[0]]}».'
         releases = versions(line)
         version = f' В заголовке указана версия {next(iter(releases))}.' if len(releases)==1 else ''
-        return f'В новости о {terms[anchor]} упоминается «{match}».{version}'
+        return f'В заголовке поиска упоминаются «{change[anchor]}» и «{change[shared[0]]}».{version}'
 
 
 def suggestions(db):

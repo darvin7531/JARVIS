@@ -396,7 +396,7 @@ def decide(db,key,topic,result):
             continue
         if matches:
             detail = ', '.join(matches[:3])
-            note = (f'Совпадение с вашей задачей: {detail}. Проверьте на примере из проекта, '
+            note = (f'В заголовке поиска есть совпадение с вашей задачей: {detail}. Проверьте на примере из проекта, '
                     'снимает ли изменение ограничение в вашей версии.')
             item = dict(item,text=item['text']+'\n'+note)
         updates.append(item)

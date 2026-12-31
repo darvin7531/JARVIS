@@ -239,11 +239,13 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
     const card=panel(h(`[${events.length}] ${event.label}`));
     if(coordinator){card.id='plan-decision';card.tabIndex=-1}
     if(status==='review'){
-      card.append(muted('Аргументы для инструмента'),pre(event.arguments));
+      const page=event.name==='browser';
+      card.append(muted(page?'Адрес страницы':'Аргументы для инструмента'),pre(page?JSON.parse(event.arguments).url:event.arguments));
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
-      card.append(muted('Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
-        row(action('approve',event.name==='browser'?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject','Отклонить',request)));
-      if(event.name==='browser'&&state.ticket){
+      card.append(muted(page?'Сервер прочитает страницу без cookies и паролей. Любой способ чтения стоит один вызов. Вы решите, какой текст передать модели.':
+        'Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
+        row(action('approve',page?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject',page?'Отменить задание':'Отклонить',request)));
+      if(page&&state.ticket){
         const source=el('textarea',{id:'browser-excerpt',rows:4,maxLength:8000,autocomplete:'off',spellcheck:false});
         const use=action('approve','Использовать выдержку',()=>({ ...request(),excerpt:source.value.trim() }));
         use.id='browser-use';
@@ -255,7 +257,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
         const details=el('details',{},el('summary',{},'Из моей вкладки Chromium'),stack(
           muted('Откройте расширение JARVIS здесь, затем на странице в другой вкладке. Выделите текст и нажмите «Вставить в JARVIS».'),
           field('Выдержка из вкладки',source),
-          muted('Панель получит только этот текст и не будет загружать страницу. Передачу модели вы подтвердите отдельно.'),row(use)));
+          muted('Панель получит только выдержку, без загрузки страницы. Модель пока ничего не получит.'),row(use)));
         details.dataset.browserRequest=JSON.parse(event.arguments).url;
         details.dataset.browserId=state.id+':'+events.length;
         card.append(details);

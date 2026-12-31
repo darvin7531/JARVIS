@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from yarl import URL
 
+import web_browser
 from extensions import require
 from mcp_remote import document, post, validate_url
 from plans import local, parse, prompt, target
@@ -72,8 +73,11 @@ async def search(core, data):
 
 
 async def prepare(core, data):
-    require(set(data)=={'goal','urls','class','tier','destination','max_output','background'}
+    require(set(data)-{'browser'}=={'goal','urls','class','tier','destination','max_output','background'}
             and data['background'] is True and data['class']=='public','invalid_background')
+    if 'browser' in data:
+        require(data['browser'] is True,'invalid_background')
+        require(web_browser.available(),'disabled')
     goal = text(data['goal'],2048)
     require(type(data['urls']) is list and 2<=len(data['urls'])<=5,'invalid_source')
     urls = list(map(address,data['urls']))
@@ -83,6 +87,8 @@ async def prepare(core, data):
     local(config)
     settings = target(config,data)
     require(settings['destination']==data['destination'],'provider_changed')
+    if 'browser' in data:
+        settings['browser'] = True
     return dict(settings,goal=goal,research=True,urls=urls,selected=[],steps=0,grants=[])
 
 
@@ -139,15 +145,20 @@ def extract(body, mime, goal):
 async def read(core, task, progress, stopping):
     pages = progress['sources']
     url = task['urls'][len(pages)]
+    browser = task.get('browser') is True
+    if browser:
+        require(web_browser.available(),'disabled')
     await charge(core)
     if stopping():
         return 'cancelled'
     source = dict(id=len(pages)+1,url=url,at=int(time.time()))
     try:
-        actual, mime, body = await document(url,768*1024)
+        reader = web_browser.document if browser else document
+        actual, mime, body = await reader(url,768*1024)
         require(actual==url)
         title, excerpt, clipped = extract(body,mime,task['goal'])
-        source.update(title=title or urlsplit(url).hostname,excerpt=excerpt,clipped=clipped)
+        source.update(title=title or urlsplit(url).hostname,excerpt=excerpt,clipped=clipped,
+                      rendered=browser and mime=='text/html')
     except (ValueError,AssertionError):
         source['error'] = 'page_failed'
     pages.append(source)
@@ -187,7 +198,9 @@ def report(raw, sources):
         lines.extend(f'[{i}] «{quote}»' for i,quote in zip(numbers,quotes))
     require(len(used)>=2)
     lines.append('\nИсточники:')
-    lines.extend(f"[{i}] {sources[i]['url']}" for i in sorted(used))
+    for i in sorted(used):
+        label = ' · Kitesurf' if sources[i].get('rendered') else ''
+        lines.append(f"[{i}] {sources[i]['url']}{label}")
     return findings,'\n'.join(lines)
 
 

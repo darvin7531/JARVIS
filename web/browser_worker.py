@@ -19,7 +19,7 @@ busy = asyncio.Lock()
 async def snapshot(ws, url, html):
     # The gateway fetched precisely one pinned document. Never follow a page request.
     sent = 0
-    loaded = delivered = False
+    delivered = False
 
     async def send(method, **params):
         nonlocal sent
@@ -28,16 +28,19 @@ async def snapshot(ws, url, html):
         return sent
 
     async def wait(reply, load=False):
-        nonlocal delivered, loaded
-        result = None
-        while result is None or (load and not loaded):
+        nonlocal delivered
+        result = idle = None
+        while result is None or (load and idle != result.get('loaderId')):
             msg = await ws.receive_json()
             if 'error' in msg:
                 raise ValueError('CDP command failed')
             if msg.get('id') == reply:
                 result = msg['result']
-            if msg.get('method') == 'Page.loadEventFired' and delivered:
-                loaded = True
+                if load and (result.get('errorText') or not result.get('loaderId')):
+                    raise ValueError('navigation failed')
+            if msg.get('method') == 'Page.lifecycleEvent' and delivered:
+                if msg['params']['name'] == 'networkIdle':
+                    idle = msg['params']['loaderId']
             if msg.get('method') != 'Fetch.requestPaused':
                 continue
             req = msg['params']
@@ -53,9 +56,7 @@ async def snapshot(ws, url, html):
 
     await wait(await send('Page.enable'))
     await wait(await send('Fetch.enable'))
-    nav = await wait(await send('Page.navigate', url=url), load=True)
-    if 'errorText' in nav:
-        raise ValueError('navigation failed')
+    await wait(await send('Page.navigate', url=url), load=True)
     view = await wait(await send('Runtime.evaluate', returnByValue=True,
                                 expression='[location.href, document.documentElement.outerHTML]'))
     actual, markup = view['result']['value']

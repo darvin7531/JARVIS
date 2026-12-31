@@ -5,7 +5,7 @@ function pageURL(value){
   try{return new URL(value)}catch{return}
 }
 
-export function renderResearch(view,ui,goal=''){
+export async function renderResearch(view,ui,goal=''){
   const {api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config}=ui;
   if(!config?.configured||config.blocked||!config.allow_public||config.kind!=='local'){
     view.append(panel(h('Подключите локальную модель'),muted('Для сравнения страниц разрешите передачу публичных сообщений.'),
@@ -31,10 +31,15 @@ export function renderResearch(view,ui,goal=''){
   const limit=input('research-output','number',Math.min(1024,config.max_output));
   limit.min=1;limit.max=config.max_output;
   const pages=stack(),target=muted(''),count=el('strong',{ariaLive:'polite'});
+  let browser;
+  try{
+    if((await api('ext.list')).browser)browser=el('input',{id:'research-browser',type:'checkbox',autocomplete:'off'});
+  }catch(e){if(view.isConnected)toast(explain(e))}
   const consent=input('research-consent','checkbox');
   const launch=button('Запустить исследование',start,'primary');launch.id='research-launch';
   const review=panel(h('Сравнение'),count,pages,row(field('Локальная модель',tier),field('Токенов на ответ',limit)),target,
     muted('Каждая попытка чтения — один вызов инструмента Core. Модель сравнит страницы за один запрос. Для исправления ответа возможен ещё один.'),
+    browser&&check(browser,'Разрешаю Kitesurf выполнить встроенный JavaScript на выбранных страницах только для этого задания (необязательно).'),
     check(consent,'Данные публичны. Разрешаю запросить эти страницы, передать данные модели, сохранить задание и результаты на сервере и продолжить работу после выхода.'),
     row(launch));
   review.id='research-review';
@@ -48,7 +53,8 @@ export function renderResearch(view,ui,goal=''){
     const selected=Array.from(results.querySelectorAll('input:checked'),box=>box.value);
     return selected.concat(manual.value.split('\n').map(line=>line.trim()).filter(Boolean));
   }
-  function reset(){
+  function reset(changed){
+    if(browser&&changed!==browser)browser.checked=false;
     allow.checked=consent.checked=false;
     find.disabled=launch.disabled=true;
     const address=endpoint.value.trim();
@@ -71,7 +77,7 @@ export function renderResearch(view,ui,goal=''){
     if(target===allow){consent.checked=false;launch.disabled=true;return}
     if(target===consent){allow.checked=false;find.disabled=true;return}
     if(target===endpoint||target===query)results.replaceChildren();
-    reset();
+    reset(target);
   };
   allow.onchange=()=>find.disabled=!allow.checked;
   consent.onchange=()=>launch.disabled=!consent.checked;
@@ -95,11 +101,12 @@ export function renderResearch(view,ui,goal=''){
     if(consent.disabled||!consent.checked||root.disabled||!limit.reportValidity())return;
     const destination={kind:'local',model:config.models[tier.value],base_url:config.base_url};
     const request={goal:question.value,urls:urls(),class:'public',tier:tier.value,max_output:limit.valueAsNumber,destination,background:true};
+    if(browser?.checked)request.browser=true;
     reset();root.disabled=true;
     try{
       const rows=await api('jobs.research',request);
       if(view.isConnected)go('jobs',rows[0].id);
-    }catch(e){if(view.isConnected)toast(explain(e))}
+    }catch(e){if(view.isConnected)toast(e.message==='disabled'?'Kitesurf недоступен. Проверьте модуль или запустите без JavaScript.':explain(e))}
     finally{root.disabled=false}
   }
 }
@@ -111,11 +118,12 @@ export function researchReport({el,div,stack,panel,h,muted},{urls,sources,stage,
   const report=panel(el('h2',{ariaLive:'polite'},active||status==='done'?stages[stage]:'Исследование прервано'));
   report.id='research-report';
   const records=new Map(sources.map(source=>[source.id,source]));
+  const origin=source=>source.rendered?' · Kitesurf':source.rendered===false?' · Без JavaScript':'';
   for(const {kind,text,refs} of findings){
     const finding=stack(el('h3',{className:kind==='conflict'?'warn':'accent'},kinds[kind]),div('agent-text',text));
     for(const {id,quote} of refs){
       const source=records.get(id);
-      finding.append(el('blockquote',{},muted(`[${id}] ${source.title||source.url}`),div('agent-text',quote)));
+      finding.append(el('blockquote',{},muted(`[${id}] ${source.title||source.url}${origin(source)}`),div('agent-text',quote)));
     }
     report.append(finding);
   }
@@ -131,7 +139,7 @@ export function researchReport({el,div,stack,panel,h,muted},{urls,sources,stage,
     const state=source.error?'Не удалось прочитать':source.clipped?'Прочитано частично':'Прочитано';
     const link=!source.error&&source.url===url&&pageURL(source.url)?el('a',{href:source.url,target:'_blank',rel:'noopener noreferrer',dir:'ltr'},source.url):url;
     report.append(div('stack rule',el('strong',{},`[${id}] ${source.title||'Страница'}`),link,
-      el('small',{className:source.error||source.clipped?'warn':''},`${state} · ${jobTime(source.at)}`),
+      el('small',{className:source.error||source.clipped?'warn':''},`${state}${origin(source)} · ${jobTime(source.at)}`),
       source.error?null:el('details',{},el('summary',{},'Фрагмент страницы'),div('agent-text',source.excerpt))));
   }
   return report;
