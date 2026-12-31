@@ -56,6 +56,7 @@ class Routing(fixture.Gateway):
             body = self.send.await_args.args[2]
             self.assertIn('https://news.example/'+slug,body)
             self.assertIn('совместимость',body)
+            self.assertEqual('Сводка' in body,slug=='release')
             self.assertNotIn('irrelevant',body)
         await self.bot.flush()
         self.assertEqual(self.send.await_count,2)
@@ -100,6 +101,18 @@ class Routing(fixture.Gateway):
             self.send.assert_not_awaited()
             clock.return_value=121
             await self.bot.flush()
+            self.assertFalse(self.ack(offer))
+            await self.bot.flush()
+            self.send.assert_awaited_once()
+            self.assertIsNone(self.pulse())
+
+    async def test_heartbeat_cannot_reoffer_an_expired_unconfirmed_preview(self):
+        await self.allow()
+        with patch.object(self.bot.panel,'clock',return_value=100) as clock:
+            self.add()
+            offer = self.pulse()
+            clock.return_value=119
+            self.assertIsNone(self.pulse())
             self.assertFalse(self.ack(offer))
             await self.bot.flush()
             self.send.assert_awaited_once()

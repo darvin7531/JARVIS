@@ -5,6 +5,7 @@ import threading
 import time
 
 import r46_ui
+import r47_panel
 
 
 TOKEN = '123456789:' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi'
@@ -178,6 +179,8 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     turns = [turn, dict(turn, text=FOLLOW_UP, reply=TRANSLATION)]
     assert ok('session.open', id=saved['id'])['turns'] == turns
 
+    alert = r47_panel.watch_delivery(page,ok,panel_url,sent,OWNER)
+    tools += 3
     status = ok('telegram.unlink', revision=status['revision'])
     assert status['linked'] is None and all(status[name] is False for name in FLAGS)
     push(105, 'Бывший владелец')
@@ -186,7 +189,7 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert not status['linked'] and status['bot'] == BOT
     assert ok('telegram.disconnect', revision=status['revision'])['bot'] is None
     assert ok('telegram.status')['bot'] is None
-    assert sent == [reply, follow] and ok('session.list', query=GOAL) == [updated]
+    assert sent == [reply, follow, alert] and ok('session.list', query=GOAL) == [updated]
     assert ok('session.open', id=saved['id'])['turns'] == turns
     assert not ok('session.list', query='Бывший владелец')
     assert {j['id'] for j in ok('jobs.list')} == previous | {j['id'] for j in jobs}

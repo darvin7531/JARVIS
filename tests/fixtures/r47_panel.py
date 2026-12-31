@@ -30,3 +30,61 @@ def exercise(ok,post,peer,goal,answer,destination,selected,usage):
     assert ok('session.open',id=result['session']['id'])['turns'][-1]['reply']==answer
     usage(calls+3,tools)
     print('R47: authenticated web turn, focused tab, single receipt and metered answer OK')
+
+
+def watch_delivery(page,ok,origin,sent,owner):
+    import r34_watch as source
+    from playwright.sync_api import expect
+
+    def response(op):
+        return page.expect_response(lambda r:r.url==origin+'/api' and r.request.post_data_json['op']==op,
+                                    timeout=14000)
+    def settled(previous):
+        for _ in range(120):
+            row=next(item for item in ok('watch.list') if item['id']==previous['id'])
+            if row['revision']>previous['revision'] and not row['running'] and row['checked']:
+                assert not row['error'],row
+                return dict(id=row['id'],revision=row['revision'])
+            page.wait_for_timeout(100)
+        raise AssertionError('watch did not settle')
+
+    start=len(sent)
+    row=settled(ok('watch.add',**dict(source.RULE,topic='Проверка канала')))
+    with response('panel.presence'):
+        page.goto(origin)
+    source.revision=81
+    with response('panel.received') as receipt:
+        ok('watch.check',**row)
+        row=settled(row)
+    assert receipt.value.json()=={'ok':True}
+    card=page.get_by_role('region',name='JARVIS',exact=True)
+    expect(card).to_contain_text('Atlas 81.0')
+    expect(card).to_contain_text(source.URL)
+    page.screenshot(path='target/r47-watch.png')
+    card.get_by_role('button',name='Закрыть уведомление').click()
+    assert len(sent)==start
+    chat=ok('session.list',query='Atlas 81.0')[0]
+    with response('session.seen'):
+        page.locator(f'#conversations [data-id="{chat["id"]}"]').click(timeout=15000)
+    expect(page.locator('.watch-notice').last).to_contain_text('Atlas 81.0')
+    with response('panel.presence') as left:
+        page.evaluate("window.dispatchEvent(new Event('blur'))")
+    assert left.value.request.post_data_json['data']['active'] is False
+    source.revision=82
+    ok('watch.check',**row)
+    row=settled(row)
+    # Background refresh must not acknowledge an unattended watch on the owner's behalf.
+    page.evaluate("document.querySelector('#content').watchUpdate(true)")
+    unread=ok('watch.badge',chat=chat['id'])['pending']
+    assert any(item['chat']==chat['id'] for item in unread),'inactive tab consumed a new finding'
+    for _ in range(100):
+        if len(sent)>start:
+            break
+        page.wait_for_timeout(100)
+    alert,=sent[start:]
+    assert alert['chat']['id']==owner and 'Atlas 82.0' in alert['text'] and source.URL in alert['text']
+    assert 'Atlas 81.0' not in alert['text']
+    ok('watch.delete',**row)
+    page.goto('about:blank')
+    print('R47: live watch in focused browser, unfocused open watch sent once via Bot API OK')
+    return alert
