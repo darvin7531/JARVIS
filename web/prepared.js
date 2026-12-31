@@ -29,39 +29,83 @@ export function prepared(ui,saved,view){
     const content=stack();
     const box=el('dialog',{className:'session-dialog panel',ariaLabel:title},
       stack(div('row spread',h(title),close),status,error,content));
-    box.onclose=()=>box.remove();
+    let timer,refresh,request=0;
+    const active=()=>box.open&&box.isConnected;
+    const resume=()=>{if(!document.hidden)refresh?.()};
+    window.addEventListener('focus',resume);
+    document.addEventListener('visibilitychange',resume);
+    box.onclose=()=>{
+      clearTimeout(timer);
+      window.removeEventListener('focus',resume);
+      document.removeEventListener('visibilitychange',resume);
+      box.remove();
+    };
     sidebar.dialog.close();view.append(box);box.showModal();
     try{render(await api('session.prepare',key))}
     catch(e){status.textContent='';error.textContent=explain(e)}
 
-    function render(state){
-      if(!box.open||!box.isConnected)return;
-      const {summary,target,enabled}=state;
+    function render(state,failure){
+      if(!active())return;
+      const {target,enabled}=state;
+      const usable=enabled?state.status==='ready':state.status==='local';
+      const summary=usable&&!failure?state.summary:'';
+      error.textContent=failure?explain(failure):'';
       status.textContent=`${statuses[state.status]} · До реплики: ${state.through} · Подходящих реплик: ${state.eligible} · Токенов: ${state.tokens}`;
       if(state.input_tokens!=null)status.textContent+=` · Вход последнего измеренного запроса: ${state.input_tokens}`;
+      if(failure)status.textContent='Не удалось проверить сводку.';
       const preview=el('pre',{className:'review',tabIndex:0,ariaLabel:'Текст сводки'});
       preview.textContent=summary||'Сводки пока нет.';
       const draft=view.querySelector('#draft');
-      const insert=button('Вставить в черновик',()=>{
+      const insert=button('Вставить в черновик',()=>refresh(true));
+      const available=()=>summary&&draft?.isConnected&&!draft.closest('[hidden]');
+      insert.disabled=!available();
+      function poll(){
+        if(enabled&&['running','waiting','ready'].includes(state.status))timer=setTimeout(resume,2000);
+      }
+      refresh=async(inserting=false)=>{
+        if(!active())return;
+        clearTimeout(timer);
+        const serial=++request;
+        if(inserting)insert.disabled=true;
+        try{
+          const next=await api('session.prepare',{...key,refresh:true});
+          if(!active()||serial!==request)return;
+          const current=saved.key();
+          if(current.id!==key.id||current.revision!==key.revision)throw Error('session_stale');
+          // A SQLite refresh cannot clear a provider mismatch detected on open.
+          if(state.status==='stale'&&next.enabled&&next.revision===state.revision)next.status='stale';
+          const changed=['revision','enabled','status','summary','through','eligible','tokens','input_tokens']
+            .some(field=>next[field]!==state[field]);
+          if(changed||failure){
+            render({...next,target});
+            if(inserting)error.textContent='Сводка изменилась. Проверьте текст перед вставкой.';
+            return;
+          }
+        }catch(e){
+          if(serial===request)render(state,e);
+          return;
+        }
+        insert.disabled=!available();
+        if(!inserting||insert.disabled)return poll();
         const details=draft.closest('details');
         if(details)details.open=true;
         draft.value+=(draft.value?'\n\n':'')+summary;
         draft.dispatchEvent(new Event('input',{bubbles:true}));
         box.close();draft.focus();
-      });
-      insert.disabled=!summary||!draft||!!draft.closest('[hidden]');
-      const consent=el('input',{type:'checkbox',autocomplete:'off',disabled:!target});
+      };
+      if(!failure)poll();
+      const consent=el('input',{type:'checkbox',autocomplete:'off',disabled:!target||!!failure});
       const save=button(enabled?'Отозвать согласие':'Включить сводки T2',async()=>{
         if(!enabled&&(!target||!consent.checked))return;
-        save.disabled=consent.disabled=true;
+        clearTimeout(timer);refresh=null;request++;
+        insert.disabled=save.disabled=consent.disabled=true;
         error.textContent='';
         try{
           render(await api('session.prepare.save',{...key,version:state.revision,enabled:!enabled,target:enabled?null:target}));
-          if(box.open)status.focus();
+          if(active())status.focus();
         }catch(e){
-          if(!box.open)return ui.toast(explain(e));
-          error.textContent=explain(e);
-          consent.checked=consent.disabled=false;save.disabled=!enabled;
+          if(!active())return ui.toast(explain(e));
+          render(state,e);
         }
       },enabled?'danger':'primary');
       save.disabled=!enabled;

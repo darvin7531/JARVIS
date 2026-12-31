@@ -2,6 +2,7 @@
 import http.server
 import r33_cloud
 import r49_tls
+import r49_other_tab
 import r49_controls
 import r49_cloud_preview
 import r34_watch
@@ -284,7 +285,7 @@ def exercise(page, state):
     usage(4, 1)
     assert not page.locator('#agent-result').count()
     print('R32: manual review stops before local read')
-    page.click('#agent-reject')
+    r49_other_tab.exercise(page,ok)
     expect(page.locator('#send')).to_be_enabled()
     def login():
         ok('login',password=password)
