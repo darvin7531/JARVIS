@@ -72,6 +72,20 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
         await self.agent.handle(self.core,"owner","agent.approve",dict(id=run["id"],ticket=run["ticket"]))
         await self.agent.worker
 
+    async def test_denied_notes_are_not_an_uncertain_side_effect(self):
+        async def core(op,data):
+            if op=='ctl.notes':raise ValueError('memory_denied')
+            if op=='panel.batch':return [dict(proposal=dict(name='memory',arguments=dict(query='AI')))]
+            return await self.core(op,data)
+        data=dict(text='Вспомни заметку',tier='t2',selected=cloud_chat.PUBLIC_TOOLS,autonomous=True,
+                  destination=dict(kind='openai',base_url='https://cloud.example',model='lab'),
+                  session=dict(id=None,revision=0,context=False))
+        data['class']='public'
+        run=await cloud_chat.start(self.agent,self.sessions,core,'owner',data)
+        await self.agent.worker
+        self.assertEqual(self.effects,['panel.charge'])
+        self.assertEqual(run['error'],'memory_denied')
+
     async def test_owner_excerpt_is_not_a_public_fetch(self):
         run = await self.review()
         original = dict(id=run['id'],ticket=run['ticket'])

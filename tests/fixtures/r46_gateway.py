@@ -68,6 +68,70 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.status['enabled'])
         await self.api('save',enabled=True,notices=False,current=self.status['current'])
 
+    def allow_search(self):
+        import focus
+        policy=self.jobs.autonomy.saved
+        focus.save(self.db,dict(focus.DEFAULT,history=True,public=True,endpoint='https://news.example/search',
+                                policy=policy['revision']),policy)
+        self.db.execute('DELETE FROM interest_scan')
+        self.db.commit()
+
+    async def test_addressed_tracking_is_local_and_durable(self):
+        self.allow_search()
+        req=update(41,'Можешь отслеживать теперь новости про ИИ, про ИИ технологии?')
+        await self.bot.receive(req)
+        await self.bot.receive(req)
+        await self.bot.flush()
+        self.assertFalse(self.jobs.rows(), 'direct tracking was sent to the model')
+        self.send.assert_awaited_once()
+        self.assertIn('искусственный интеллект',self.send.await_args.args[2].lower())
+        self.db.close()
+        self.open()
+        await self.bot.receive(req)
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        import focus
+        with self.db:
+            focus.reconcile(self.db,focus.get(self.db),int(time.time()))
+        watch,=self.jobs.watches.handle('watch.list',{})
+        self.assertTrue(watch['automatic'] and watch['enabled'])
+        self.assertEqual(watch['query'].lower(),'искусственный интеллект')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM turns').fetchone()[0],1)
+
+    async def test_news_search_only_topic_and_no_generation(self):
+        self.allow_search()
+        calls=[]
+        async def core(op,data):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                calls.append(op)
+                return True
+            return await self.core(op,data)
+        self.bot.core=core
+        event=update(41,'ну давай последние новости по поводу ИИ можешь мне собрать?')
+        hits=json.dumps(dict(results=[dict(title='AI Research',url='https://news.example/recent'),
+                                      dict(title='private',url='http://127.0.0.1/')])).encode()
+        with patch('research.post',return_value=hits) as post:
+            await self.bot.receive(event)
+            await self.bot.receive(event)
+            await self.bot.flush()
+            self.assertEqual(calls,['panel.charge'])
+            post.assert_awaited_once()
+            self.assertEqual(post.await_args.args[:2],('https://news.example/search',
+                dict(q='искусственный интеллект',format='json',time_range='week')))
+        self.assertFalse(self.jobs.rows())
+        self.send.assert_awaited_once()
+        answer=self.send.await_args.args[2]
+        self.assertIn('https://news.example/recent',answer)
+        self.assertNotIn('private',answer)
+
+    async def test_tracking_does_not_grant_search(self):
+        await self.bot.receive(update(41,'Отслеживай новости про ИИ'))
+        await self.bot.flush()
+        self.assertFalse(self.jobs.rows())
+        self.assertIn('Наблюдение',self.send.await_args.args[2])
+        self.assertFalse(self.jobs.watches.handle('watch.focus',{})['history'])
+
     async def test_only_linked_chat_and_no_replay_after_restart(self):
         await self.bot.receive(update(41,'not ours',who=12345679))
         group = update(42,'group')
