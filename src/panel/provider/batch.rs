@@ -17,7 +17,12 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
     } else {
         std::slice::from_ref(data)
     };
-    let saved = load(root)?.ok_or(INVALID)?;
+    let mut saved = load(root)?.ok_or(INVALID)?;
+    let configured = saved.settings.limit;
+    let mut ledger = SqliteStore::open(root).map_err(|_| "storage_failed")?;
+    if let Some(limit) = ledger.panel_limit().map_err(|_| "storage_failed")? {
+        saved.settings.limit = limit;
+    }
     let c = &saved.settings;
     if c.blocked(root) {
         return Err("local_only");
@@ -29,12 +34,14 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
     let amounts: Vec<_> = turns.iter().map(|t| t.input + t.max_output).collect();
     let credential = saved.secret(secrets)?;
     let key = credential.as_ref().map(|s| c.key(s)).transpose()?;
-    let pin = transport::prepare(c)?;
-    let mut ledger = SqliteStore::open(root).map_err(|_| BUDGET)?;
+    let pin = transport::prepare(&c.kind, &c.base_url)?;
     let ids = ledger
         .reserve_panel_batch(c.limit, &amounts)
-        .map_err(|_| BUDGET)?
+        .map_err(|_| "storage_failed")?
         .ok_or(BUDGET)?;
+    // Recheck the file against its original contents, not the effective Core limit.
+    saved.settings.limit = configured;
+    let c = &saved.settings;
     // Admission may wait for a writer. Nothing has left the process yet.
     if let Err(error) = recheck(root, &saved) {
         for id in ids {
@@ -57,13 +64,28 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
                 return Err(error);
             }
         }
-        let reply = transport::send(c, pin.as_deref(), key, turn, batch)?;
-        let tokens = reply.input.checked_add(reply.output).ok_or(FAILED)?;
-        settle(id, tokens)?;
-        if reply.input > turn.input || reply.output > turn.max_output {
-            return Err(BUDGET);
-        }
-        let mut result = json!({"tokens":tokens,"input_tokens":reply.input});
+        let reply = transport::send(c, pin.as_deref(), key, turn, batch);
+        let reserved = turn.input + turn.max_output;
+        let mut result = match &reply {
+            Ok(r) if !r.estimated => {
+                let tokens = r.input.checked_add(r.output).ok_or(FAILED)?;
+                settle(id, tokens)?;
+                if r.input > turn.input || r.output > turn.max_output {
+                    return Err(BUDGET);
+                }
+                json!({"tokens":tokens,"input_tokens":r.input})
+            }
+            _ if c.gentle => {
+                ledger
+                    .lock()
+                    .map_err(|_| BUDGET)?
+                    .estimate_panel_usage(id, reserved)
+                    .map_err(|_| BUDGET)?;
+                json!({"tokens":reserved,"estimated":true})
+            }
+            _ => return Err(FAILED),
+        };
+        let reply = reply.map_err(|_| "usage_estimated")?;
         if let Some(proposal) = reply.content? {
             result["proposal"] = proposal;
         }

@@ -39,15 +39,19 @@ async def charge(core):
     require(await core('panel.charge',{}),'tool_budget')
 
 
-async def search(core, data):
+async def search(core, data, *, recent=False, discover=False):
     require(set(data)=={'query','endpoint','class'} and data['class']=='public','public_required')
     endpoint = address(data['endpoint'])
     require(urlsplit(endpoint).path.endswith('/search'),'invalid_source')
     query = text(data['query'],512)
     await charge(core)
     try:
-        raw = await post(endpoint,dict(q=query,format='json'),{'Accept':'application/json'},512*1024)
-        results = json.loads(raw)['results']
+        fields = dict(q=query,format='json')
+        if recent:
+            fields['time_range'] = 'week'
+        raw = await post(endpoint,fields,{'Accept':'application/json'},512*1024)
+        response = json.loads(raw)
+        results = response['results']
         require(type(results) is list)
     except (ValueError,TypeError,KeyError,RecursionError):
         raise ValueError('search_failed') from None
@@ -67,8 +71,10 @@ async def search(core, data):
                 hits.setdefault(url,dict(url=url,title=title))
         except ValueError:
             continue
-        if len(hits)==10:
+        if len(hits)==(64 if discover else 10):
             break
+    if not hits and response.get('unresponsive_engines'):
+        raise ValueError('search_failed')
     return list(hits.values())
 
 

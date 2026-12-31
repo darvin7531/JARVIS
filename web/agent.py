@@ -168,6 +168,8 @@ class Agent:
         except Exception as error:
             if isinstance(error, ValueError) and str(error) in ('tool_budget','usage_pending','local_only','stale_review','disabled'):
                 raise
+            if event['name']=='memory' and isinstance(error,ValueError) and str(error)=='memory_denied':
+                raise
             raise ValueError('uncertain_result') from None
         finally:
             self.executing = False
@@ -207,6 +209,8 @@ class Agent:
                     call['text'] += '\nINVALID_CITATIONS: correct the answer using only existing references [n].'
                 reply, = await core('panel.batch', {'calls':[call]})
                 state['tokens'] += reply.get('tokens', 0)
+                if reply.get('estimated'):
+                    state['estimated'] = True
                 self.input_tokens = reply.get('input_tokens')
                 self.check_time()
                 if 'error' in reply:
@@ -256,7 +260,7 @@ class Agent:
                 return
             reason = code(error)
             if reason == 'team_failed':
-                specific = {'repeated_call','step_limit','agent_expired','missing_evidence','uncertain_result'}
+                specific = {'repeated_call','step_limit','agent_expired','missing_evidence','uncertain_result','memory_denied'}
                 reason = str(error) if isinstance(error,ValueError) and str(error) in specific else 'agent_failed'
             self.finish('failed', reason)
 

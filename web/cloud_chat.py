@@ -61,7 +61,8 @@ async def start(agent, conversations, core, session, data, *, review=False, admi
     # Snapshot consent at submission, not after a permission change in a second tab.
     commit = conversations.begin(data,selection,owner_length=owner_length,admission=admission)
     def save(answer,tokens):
-        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not agent.state['events'])
+        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not agent.state['events'],
+                      estimated=agent.state.get('estimated',False))
 
     agent.save_turn = save
     return agent.launch(core)

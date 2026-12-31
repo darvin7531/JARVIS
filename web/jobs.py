@@ -51,6 +51,7 @@ class Jobs:
         self.owner_waiting = False
         self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS owner_modules(name TEXT PRIMARY KEY, steps TEXT NOT NULL UNIQUE);
             CREATE TABLE IF NOT EXISTS agent_jobs(
                 id TEXT PRIMARY KEY, revision INTEGER NOT NULL, goal TEXT NOT NULL,
                 status TEXT NOT NULL, at INTEGER NOT NULL, parents TEXT NOT NULL,

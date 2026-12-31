@@ -49,12 +49,26 @@ UNSHARED = 'непереданный-маркер'
 
 class Peer(http.server.BaseHTTPRequestHandler):
     seen = []
+    catalog = 0
     key = secrets.token_urlsafe(24)
 
     def log_message(self, *args):
         pass
 
     def do_GET(self):
+        if self.path=='/v1/models':
+            assert self.headers['Host']=='cloud.example' and not self.headers.get('Content-Length')
+            assert self.headers['Accept']=='application/json'
+            if self.headers.get('Authorization')!='Bearer '+self.key:
+                self.send_error(401)
+                return
+            Peer.catalog += 1
+            self.send_response(200)
+            self.send_header('Content-Type','application/json')
+            self.end_headers()
+            ids=['lab/atlas:2','atlas-t1','atlas-t1','<bad>',self.key,'atlas-t3']
+            self.wfile.write(json.dumps({'data':[{'id':i} for i in ids]}).encode())
+            return
         if self.path=='/page':
             return r45_chat.serve(self)
         if self.path=='/notes':
@@ -73,6 +87,13 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if 'Уникальные строки по алфавиту' in body['messages'][0]['content']:
+            assert len(body['messages'])==1 and 'R49-approved' not in str(body)
+            return self.respond(dict(content='{"steps":["dedupe","sort"]}'),'stop')
+        if 'Перенеси мои сводки на 17 часов' in body['messages'][0]['content']:
+            assert len(body['messages'])==1 and 'tools' not in body
+            assert 'digest' in str(body) and 'R49-approved' not in str(body)
+            return self.respond(dict(content='{"action":"digest","value":17}'),'stop')
         if r49_tls.MARK in body['messages'][0]['content']:
             return self.respond(*r49_tls.respond(body))
         if any(q in body['messages'][0]['content'] for q in (r46_telegram.GOAL,r46_telegram.QUESTION,WEB_GOAL)):
@@ -190,11 +211,42 @@ def exercise(page, state):
     assert post('panel.received',tab='0'*32,ticket='x').status==401
     assert post('jobs.cloud').status==401
     assert post('agent.chat').status == 401
+    assert post('guide.apply').status==401
+    assert post('guide.ask').status==401
+    assert post('provider_models').status==401
     password=secrets.token_urlsafe(24)
     ok('setup', invite=(state/'invite').read_text().strip(), password=password)
+    from panel_nav import settings
+    page.goto(ORIGIN)
+    settings(page,'models')
+    page.fill('#endpoint',DEST['base_url'])
+    page.fill('#key',Peer.key)
+    page.fill('#t2','')
+    assert not Peer.catalog
+    page.click('#load-models')
+    for tier in ('t1','t2','t3'):
+        menu=page.locator('#'+tier+'-choices')
+        expect(menu).to_be_visible()
+        assert menu.locator('option').evaluate_all('xs=>xs.map(x=>x.value)')==['','atlas-t1','atlas-t3','lab/atlas:2']
+        assert page.input_value('#'+tier)==('' if tier=='t2' else 'gpt-4.1-nano' if tier=='t1' else 'gpt-4.1')
+        menu.select_option('lab/atlas:2')
+        expect(page.locator('#'+tier)).to_have_value('lab/atlas:2')
+    page.fill('#t1','manual')
+    page.fill('#key','wrong')
+    expect(page.locator('#t2-choices')).to_be_hidden()
+    page.click('#load-models')
+    expect(page.locator('#catalog-status')).to_contain_text('вручную')
+    expect(page.locator('#t1')).to_have_value('manual')
+    assert not ok('provider')['configured'] and Peer.catalog==1
+    usage(0,0)
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
+    query=dict(kind=DEST['kind'],base_url=DEST['base_url'])
+    assert ok('provider_models',**query)==['atlas-t1','atlas-t3','lab/atlas:2']
+    assert not post('provider_models',**dict(query,base_url='https://cloud.example/other')).ok
+    assert Peer.catalog==2 and not Peer.seen
+    print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
     # R47 reads a baseline and two revisions of the isolated watch source.
     ok('ctl.budget', kind='tool', expected=0, limit=63, offline=True)
     ok('ctl.register', host='web')
@@ -327,6 +379,57 @@ def exercise(page, state):
     r49_tls.exercise(page,ok,post,DEST,Peer,restart,chat)
     r49_controls.exercise(page)
     r49_cloud_preview.exercise(page)
+    count=len(Peer.seen)
+    chat()
+    page.fill('#draft','Что ты умеешь?')
+    page.click('#send')
+    expect(page.locator('.guide-answer').last).to_contain_text('Наблюдение')
+    assert len(Peer.seen)==count
+    page.fill('#draft','Можешь отслеживать теперь новости про ИИ, про ИИ технологии?')
+    page.click('#send')
+    expect(page.locator('.guide-answer')).to_have_count(2)
+    assert len(Peer.seen)==count
+    assert any('Можешь отслеживать теперь' in ok('session.open',id=entry['id'])['turns'][-1]['text']
+               for entry in ok('session.list') if entry['count'])
+    original=ok('watch.focus')
+    page.fill('#draft','/настрой Перенеси мои сводки на 17 часов')
+    page.click('#send')
+    page.click('#guide-ask')
+    page.wait_for_selector('#guide-apply')
+    assert len(Peer.seen)==count+1 and ok('watch.focus')==original
+    page.click('#guide-apply')
+    expect(page.locator('.guide-answer').last).to_contain_text('Сохранено')
+    assert ok('watch.focus')['digest']==17
+    assert not post('guide.apply',ticket='fake').ok
+    page.screenshot(path='target/r16-guide.png')
+    print('Panel guide: local catalog, one reviewed model call, scoped confirmation and readback')
+    count=len(Peer.seen)
+    def command(text):
+        page.fill('#draft',text)
+        page.click('#send')
+    for text in ('Мои задачи','Покажи очередь','Покажи лимиты'):
+        previous=page.locator('.guide-answer').count()
+        command(text)
+        expect(page.locator('.guide-answer')).to_have_count(previous+1)
+    expect(page.locator('.guide-answer').last).to_contain_text('Инструменты')
+    command('Погода в Казани')
+    expect(page.locator('#guide-lookup')).to_be_visible()
+    page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()
+    command('/модуль чистка: Уникальные строки по алфавиту')
+    expect(page.locator('#guide-ask')).to_have_text('Разрешить подготовку модуля')
+    assert len(Peer.seen)==count
+    page.click('#guide-ask')
+    expect(page.locator('#guide-apply')).to_have_text('Сохранить модуль')
+    assert len(Peer.seen)==count+1
+    page.click('#guide-apply')
+    expect(page.locator('.guide-answer').last).to_contain_text('Сохранено')
+    command('/запусти чистка: В\nА\nВ')
+    expect(page.locator('.guide-answer').last).to_have_text('А\nВ')
+    assert len(Peer.seen)==count+1
+    reply=page.locator('.guide-answer').last.bounding_box()
+    assert reply['y']+reply['height']<=page.locator('.compose').bounding_box()['y']+1
+    page.screenshot(path='target/r16-modules.png')
+    print('Owner modules: cancelled weather lookup, explicit permission, review and local replay')
     assert not errors
 
 

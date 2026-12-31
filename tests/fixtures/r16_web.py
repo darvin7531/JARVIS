@@ -17,6 +17,13 @@ from playwright.sync_api import sync_playwright
 class Peer(http.server.BaseHTTPRequestHandler):
     seen = []
 
+    def do_GET(self):
+        assert self.path == '/v1/models' and not self.headers.get('Authorization')
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"lab-t2"}]}')
+
     def do_POST(self):
         data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert self.path == '/v1/chat/completions' and not self.headers.get('Authorization')
@@ -56,20 +63,50 @@ def exercise(state, peer):
         password = secrets.token_urlsafe(21)
         page.fill('#password', password)
         page.click('#enter')
-        settings(page,'models');page.wait_for_selector('#kind')
+        welcome = page.locator('#welcome')
+        welcome.wait_for()
         assert not (state / 'invite').exists()
+        page.screenshot(path='target/r16-welcome.png')
+        before = post({'op': 'provider'}).json()['ok']
+        assert not before['configured'] and not before['allow_public']
+        welcome.get_by_role('button', name='Пропустить').click()
+        welcome.get_by_role('button', name='Автономность').click()
+        page.wait_for_selector('#preferences[open] .autonomy-form')
+        page.click('#settings-close')
+        welcome.get_by_role('button', name='Telegram').click()
+        page.wait_for_selector('#telegram-token')
+        assert post({'op': 'provider'}).json()['ok'] == before and not Peer.seen
+
+        settings(page)
+        page.get_by_role('button', name='Выйти', exact=True).click()
+        page.fill('#password', password)
+        page.click('#enter')
+        page.wait_for_selector('#draft', state='attached')
+        assert not welcome.count()
+        settings(page,'models');page.wait_for_selector('#kind')
         page.screenshot(path='target/r16-models.png')
+        settings(page)
+        page.click('#welcome-start')
+        welcome.get_by_role('button', name='Подключить модель').click()
+        assert not page.get_by_label('Разрешаю отправлять публичные сообщения').is_checked()
         page.click('#ollama-preset')
         assert page.input_value('#kind')=='local' and page.input_value('#endpoint')=='http://127.0.0.1:11434/v1'
         assert all(page.input_value('#'+tier)=='jarvis-tools:latest' for tier in ('t1','t2','t3'))
         assert not Peer.seen
         page.select_option('#kind', 'local')
         page.fill('#endpoint', f'http://127.0.0.1:{peer.server_port}/v1')
-        for tier in ['t1', 't2', 't3']:
+        for tier in ['t1', 't3']:
             page.fill('#' + tier, 'lab-' + tier)
+        page.click('#load-models')
+        page.select_option('#t2-choices', 'lab-t2')
+        assert page.input_value('#t2') == 'lab-t2' and not Peer.seen
+        page.check('#gentle')
         page.click('#save')
+        welcome.get_by_role('button', name='Завершить и открыть чат').click()
         page.fill('#draft', 'Проверка')
+        assert not welcome.count()
         previous = post({'op':'provider'}).json()['ok']
+        assert previous['gentle'] is True
         replacement = {k:previous[k] for k in ('kind','base_url','models','allow_public','limit','max_output')}
         replacement['models'] = dict(replacement['models'], t2='changed')
         assert post({'op':'save_provider','data':replacement}).status == 200

@@ -246,6 +246,48 @@ fn all_charged_at_first_dispatch_and_settled_as_each_finishes() {
 }
 
 #[test]
+fn gentle_accounts_only_its_failed_call_and_allows_the_next_wave() {
+    let mut lab = Lab::new("gentle", 100000);
+    lab.config["gentle"] = true.into();
+    let saved = lab.call("save_provider", &lab.config);
+    assert_eq!(saved["ok"]["gentle"], true);
+    let call = lab.turn("t2", "first", 24);
+    let wave = json!({"calls":[call]});
+    let mut child = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut child);
+    let pending = lab.pending();
+    let reserve = pending[0]["tokens"].as_u64().unwrap();
+    assert_eq!(lab.call("panel.batch", &wave)["error"], "budget_exhausted");
+    assert_eq!(lab.pending(), pending);
+    drop(peer);
+    assert_eq!(finish(child)["ok"][0]["error"], "usage_estimated");
+    assert!(lab.pending().is_empty());
+    assert_eq!(lab.used(), reserve);
+    assert!(lab.peer.accept().is_err());
+    let mut next = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut next);
+    reply(peer, json!({"content":"ok"}), "stop", Some((8, 2)));
+    assert_eq!(finish(next)["ok"][0]["tokens"], 10);
+    assert_eq!(lab.used(), reserve + 10);
+    let system = lab.call("ctl.system", &json!({}));
+    assert_eq!(
+        system["ok"]["estimated"],
+        json!({"calls":1,"tokens":reserve})
+    );
+    let mut missing = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut missing);
+    reply(peer, json!({"content":"done"}), "stop", None);
+    let result = finish(missing);
+    let reply = &result["ok"][0];
+    assert_eq!(reply["text"], "done");
+    assert_eq!(reply["estimated"], true);
+    assert_eq!(reply["tokens"], reserve);
+    assert!(reply.get("input_tokens").is_none());
+    assert_eq!(lab.used(), 2 * reserve + 10);
+    assert!(lab.pending().is_empty());
+}
+
+#[test]
 fn rejected_and_over_limit_results_settle_but_unknown_usage_blocks_replay() {
     let lab = Lab::new("partial", 100000);
     let calls = ["ok", "excess", "cut", "lost"].map(|text| lab.turn("t1", text, 2));
@@ -334,6 +376,28 @@ fn reject_entire_wave_before_dispatch_or_charge() {
     assert_eq!(lab.used(), 0);
     assert!(lab.pending().is_empty());
     assert!(lab.peer.accept().is_err());
+}
+
+#[test]
+fn core_limit_supersedes_stale_panel_settings_without_resetting_usage() {
+    let lab = Lab::new("core-limit", 1_024_000);
+    let mut db = SqliteStore::open(&lab.root).unwrap();
+    let id = db.reserve_tokens(512_000, 100).unwrap().unwrap();
+    db.settle_tokens(id, 100).unwrap();
+    assert_eq!(lab.call("provider", &json!({}))["ok"]["limit"], 512_000);
+    let wave = json!({"calls":[lab.turn("t2", "ok", 64)]});
+    let mut child = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut child);
+    reply(peer, json!({"content":"ok"}), "stop", Some((8, 2)));
+    assert_eq!(finish(child)["ok"][0]["tokens"], 10);
+    db.update_budget("inference", 512_000, 110).unwrap();
+    let saved = lab.call("save_provider", &lab.config);
+    assert_eq!(saved["ok"]["limit"], 110);
+    assert_eq!(lab.call("provider", &json!({})), saved);
+    assert_eq!(lab.call("panel.batch", &wave)["error"], "budget_exhausted");
+    assert!(lab.peer.accept().is_err());
+    assert_eq!(lab.used(), 110);
+    assert!(lab.pending().is_empty());
 }
 
 #[test]

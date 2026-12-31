@@ -78,12 +78,17 @@ impl<'a> Decoder<'a> {
             let input = usage["prompt_tokens"].as_u64().ok_or(FAILED)?;
             let output = usage["completion_tokens"].as_u64().ok_or(FAILED)?;
             let total = input.checked_add(output).ok_or(FAILED)?;
-            if self.complete.is_none() || !choices.is_empty() || usage["total_tokens"] != total {
+            let terminal = choices.len() == 1 && !choices[0]["finish_reason"].is_null();
+            if !(terminal || choices.is_empty() && self.complete.is_some())
+                || usage["total_tokens"] != total
+            {
                 return Err(FAILED);
             }
             self.input = Some(input);
             self.output = Some(output);
-            return Ok("");
+            if choices.is_empty() {
+                return Ok("");
+            }
         }
         let [choice] = choices.as_slice() else {
             return Err(FAILED);
@@ -207,6 +212,7 @@ fn emit(text: &str) -> Result<()> {
 }
 
 pub(super) struct Reply {
+    pub estimated: bool,
     pub input: u64,
     pub output: u64,
     pub text: String,
@@ -314,7 +320,22 @@ pub(super) fn read(
         emit(&pending[..end])?;
         pending.drain(..end);
     }
-    let (input, output, complete) = stream.result()?;
+    // A validated text-only stop can be distinguished from an interrupted stream.
+    // The dispatcher still rejects it unless the owner opted into estimates.
+    let estimated = !anthropic
+        && stream.done
+        && stream.complete == Some(true)
+        && stream.input.is_none()
+        && stream.output.is_none()
+        && stream.call.is_none()
+        && !stream.invalid_call
+        && total > 0
+        && total <= 262144;
+    let (input, output, complete) = if estimated {
+        (0, 0, true)
+    } else {
+        stream.result()?
+    };
     if !batch {
         emit(&pending)?;
     }
@@ -329,6 +350,7 @@ pub(super) fn read(
         Err(FAILED)
     };
     Ok(Reply {
+        estimated,
         input,
         output,
         text: pending,

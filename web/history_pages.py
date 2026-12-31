@@ -20,12 +20,15 @@ def page(sessions, data):
         require('before' not in data, 'invalid_request')
         return dict(sessions.handle('session.open', data), before=None)
 
-    rows = db.execute('''SELECT seq,text,reply,model,tokens,jobs FROM turns
+    rows = db.execute('''SELECT seq,text,reply,model,tokens,jobs,estimated_turns.seq AS estimated FROM turns
+        LEFT JOIN estimated_turns USING(chat,seq)
         LEFT JOIN chat_work USING(chat,seq)
         WHERE chat=? AND seq<? ORDER BY seq DESC LIMIT 32''', (chat['id'],before)).fetchall()
     turns = []
     for row in reversed(rows):
         turn = dict(text=row['text'],reply=row['reply'],model=row['model'],tokens=row['tokens'])
+        if row['estimated'] is not None:
+            turn['estimated'] = True
         if row['jobs'] is not None:
             turn['jobs'] = json.loads(row['jobs'])
         turns.append(turn)

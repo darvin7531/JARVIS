@@ -25,6 +25,7 @@ from owner import Owner, fail
 import speech
 import assistant
 import cloud_chat
+import guide
 import history_pages
 from extensions import Extensions, require
 from team import Team
@@ -137,12 +138,12 @@ async def invoke(request, op, data, review=None, save=None):
                     proposal = result['ok'].pop('proposal')
                     result['ok'].update(await review(proposal,result['ok']['tokens']))
                 elif save and 'ok' in result and chunks and not status:
-                    # Persist only complete, metered text. Proposals and partial deltas are not history.
+                    # Persist only complete, accounted text. Proposals and partial deltas are not history.
                     reply = ''.join(chunks)
                     if reply.strip():
                         try:
                             result['ok']['session'] = save(reply,result['ok']['tokens'],
-                                input_tokens=result['ok'].get('input_tokens'))
+                                input_tokens=result['ok'].get('input_tokens'),estimated=result['ok'].get('estimated',False))
                         except (sqlite3.Error, ValueError, OSError):
                             result['ok']['unsaved'] = True
                 if stream is None:
@@ -291,7 +292,7 @@ async def api(request):
             admission = conversations.prepared.admission(data)
         except sqlite3.Error:
             return fail('session_storage',503)
-    if jobs.preparing and op in ('chat','agent.chat','agent.start','agent.approve','agent.share','team.start',
+    if jobs.preparing and op in ('chat','guide.ask','guide.module','agent.chat','agent.start','agent.approve','agent.share','team.start',
                                  'jobs.approve','jobs.share'):
         # The ledger admits one wave. Let the owner submit while an older wave settles.
         jobs.owner_waiting = True
@@ -301,7 +302,7 @@ async def api(request):
     if jobs.watches.busy() and op in (
             'chat','agent.start','agent.chat','agent.approve','agent.share','jobs.approve','jobs.share',
             'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
-            'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup'):
+            'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup','guide.ask','guide.module','guide.lookup','guide.apply'):
         return fail('busy',429)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
@@ -310,7 +311,7 @@ async def api(request):
         return fail('busy',429)
     if agent.active() and op not in ('agent.status','agent.cancel','provider','team.status'):
         return fail('busy', 429)
-    if gate.locked() or (team.active() and op in ('chat', 'save_provider', 'ctl.budget', 'ctl.backup',
+    if gate.locked() or (team.active() and op in ('chat','guide.ask','guide.module', 'save_provider', 'ctl.budget', 'ctl.backup',
                                                   'agent.start', 'agent.chat', 'agent.approve', 'agent.share',
                                                   'jobs.approve','jobs.share','jobs.plan','jobs.reflect','jobs.search','jobs.cloud')):
         return fail('busy', 429)
@@ -330,6 +331,11 @@ async def api(request):
 
         session_id = owner.token
         try:
+            if op.startswith('guide.'):
+                result = await guide.handle(op,data,jobs,telegram,extensions,core,session_id)
+                if not owner.authorized(request) or owner.token!=session_id:
+                    return fail('login_required',401)
+                return web.json_response({'ok':result})
             if op in ('chat','agent.chat','jobs.cloud') and 'direct_send' in data:
                 # A second tab may have restored confirmation since the draft was submitted.
                 require('recall' not in data and 'prepared' not in data and data.pop('direct_send') is True
@@ -462,7 +468,7 @@ def run():
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
-    for name in ['app.js', 'prepared.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
+    for name in ['app.js', 'guide.js', 'prepared.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
                  'autonomy.js', 'autonomy.css', 'watch.js', 'watch.css', 'notices.js', 'notices.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',

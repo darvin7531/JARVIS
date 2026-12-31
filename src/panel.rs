@@ -76,7 +76,7 @@ fn dispatch(args: &[OsString]) -> Result<Value, &'static str> {
         ready(&root)?;
     }
     match op.as_str() {
-        "provider" | "save_provider" | "chat" | "panel.batch" => {
+        "provider" | "save_provider" | "provider_models" | "chat" | "panel.batch" => {
             provider::handle(&root, secrets, &op, &data)
         }
         "panel.online" => Ok(Value::Bool(!provider::local_only(&root))),

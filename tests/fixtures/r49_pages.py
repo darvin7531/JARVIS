@@ -29,6 +29,18 @@ class Pages(unittest.TestCase):
             key = dict(id=meta['id'],revision=meta['revision'])
         return key
 
+    def test_estimate_survives_reopen_in_both_history_views(self):
+        key = self.chat(1)
+        data = {'class':'public','text':'next','destination':{'model':'lab'}}
+        self.sessions.begin(data,dict(key,context=False))('reply',77,estimated=True)
+        self.sessions.db.close()
+        self.open()
+        request = dict(id=key['id'])
+        for chat in (self.sessions.handle('session.open',request),page(self.sessions,request)):
+            self.assertNotIn('estimated',chat['turns'][0])
+            self.assertIs(chat['turns'][1]['estimated'],True)
+            self.assertEqual(chat['turns'][1]['tokens'],77)
+
     def test_restore_and_prepend(self):
         key = self.chat(65,['queued'])
         self.sessions.db.close()

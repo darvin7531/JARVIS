@@ -1,4 +1,3 @@
-import {monitorJobs} from './jobs.js';
 import {renderAutonomy} from './autonomy.js';
 import {renderWatch} from './watch.js';
 
@@ -150,6 +149,6 @@ export function navigation({el,div,button,icon,api,go,pages,explain}){
     settings.classList.toggle('selected',key!=='chat');
     if(key!=='chat')load();
   }
-  function enable(){create.disabled=settings.disabled=false;monitorJobs(nav,{api,el},settings)}
+  function enable(){create.disabled=settings.disabled=false}
   return {aside,menu,backdrop,dialog,tools,enter,enable,load,current,watch};
 }

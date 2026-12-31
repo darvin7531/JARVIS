@@ -1,7 +1,7 @@
 //! Owner review only. Never return credentials, request bodies or arbitrary audit fields.
 use super::{Connection, SqliteStore, StorageError};
 use crate::tool_policy::{valid_action, ToolRequest};
-use rusqlite::{params, Params, Row};
+use rusqlite::{params, OptionalExtension, Params, Row};
 use serde_json::{json, Value};
 
 fn rows(
@@ -131,6 +131,48 @@ impl SqliteStore {
             "revision":revision,"progress":progress,"events":events,"evidence":evidence,
             "proposals":proposals,"executions":executions
         }))
+    }
+
+    /// Only the dispatcher owning this just-finished call may retain its full hold.
+    pub fn estimate_panel_usage(&mut self, id: i64, reserved: u64) -> Result<(), StorageError> {
+        let amount = i64::try_from(reserved).map_err(|_| StorageError::OperationFailed)?;
+        let tx = self.db.transaction()?;
+        if tx.execute(
+            "UPDATE inference_budget SET pending=0 WHERE id=?1 AND id>0 AND pending=1
+             AND tokens=?2 AND task_id IS NULL AND revision IS NULL",
+            params![id, amount],
+        )? != 1
+        {
+            return Err(StorageError::OperationFailed);
+        }
+        tx.execute(
+            "INSERT INTO budget_audit(kind,old_limit,new_limit,accounted,occurred_at)
+             VALUES ('panel_estimate:' || ?1,?2,?2,?2,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            params![id, amount],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn panel_estimates(&self) -> Result<Value, StorageError> {
+        Ok(self.db.query_row(
+            "SELECT count(*), coalesce(sum(accounted),0) FROM budget_audit
+             WHERE kind GLOB 'panel_estimate:*'",
+            [],
+            |r| Ok(json!({"calls":r.get::<_,i64>(0)?,"tokens":r.get::<_,i64>(1)?})),
+        )?)
+    }
+
+    pub fn panel_limit(&self) -> Result<Option<u64>, StorageError> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT tokens FROM inference_budget_limit WHERE id=1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|limit| limit as u64))
     }
 
     pub fn center_usage(&self) -> Result<Value, StorageError> {

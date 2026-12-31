@@ -68,6 +68,306 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.status['enabled'])
         await self.api('save',enabled=True,notices=False,current=self.status['current'])
 
+    async def test_digest_review_is_single_use_and_bound_to_all_rules(self):
+        import guide, focus, initiative
+        self.allow_search()
+        settings=focus.get(self.db)
+        plan=focus.plan(settings,'Godot')
+        item=self.jobs.watches.handle('watch.add',dict(topic='Godot',url='https://news.example/',query='',
+            minutes=360,terms=[],background=True,initiative=plan,**{'class':'public'}))
+        state=self.jobs.extensions
+        request=dict(text='Сводки на 17 часов',destination=self.status['current'],public=True)
+        async def core(op,data):
+            if op=='panel.batch':
+                call,=data['calls']
+                self.assertNotIn('Godot',call['text'])
+                self.assertNotIn('news.example',call['text'])
+                return [dict(text='{"action":"digest","value":17}',tokens=8)]
+            return await self.core(op,data)
+        async def ask():
+            out=await guide.handle('guide.ask',request,self.jobs,self.bot,state,core,'owner')
+            self.assertEqual(focus.get(self.db)['digest'],9)
+            return dict(ticket=out['ticket'])
+        async def apply(data,session='owner'):
+            return await guide.handle('guide.apply',data,self.jobs,self.bot,state,core,session)
+        stale=await ask()
+        self.jobs.watches.handle('watch.pause',dict(id=item['id'],revision=item['revision']))
+        with self.assertRaisesRegex(ValueError,'stale_review'):await apply(stale)
+        fresh=await ask()
+        with self.assertRaisesRegex(ValueError,'stale_review'):await apply(fresh,'other')
+        await apply(fresh)
+        with self.assertRaisesRegex(ValueError,'stale_review'):await apply(fresh)
+        self.assertEqual(focus.get(self.db)['digest'],17)
+        watch,=self.jobs.watches.handle('watch.list',{})
+        self.assertEqual(watch['initiative'],dict(plan,digest=17))
+        self.assertFalse(watch['enabled'])
+        self.assertEqual(self.jobs.autonomy.saved['revision'],1)
+
+    async def test_capability_is_not_consent_and_no_topics_from_quotes(self):
+        import chat_news
+        self.allow_search()
+        for query in ('Что ты умеешь?', 'Ты теперь можешь отслеживать новости про ИИ?',
+                      'Ты можешь отслеживать новости?'):
+            self.assertEqual(chat_news.intent(query),('help',''))
+        for query in ('НовосТИ про ИИ, токен: abc','Новости про мой проект', 'Новости про ИИ и Godot'):
+            self.assertEqual(chat_news.intent(query),('news',None))
+        await self.bot.receive(update(41,'Ты теперь можешь отслеживать новости про ИИ?'))
+        await self.bot.flush()
+        self.assertIn('фоне',self.send.await_args.args[2])
+        self.assertFalse(self.jobs.rows())
+        self.assertEqual(self.db.execute('SELECT count(*) FROM interest_signals').fetchone()[0],0)
+
+    async def test_mute_only_reviewed_channel_and_never_grant(self):
+        import guide
+        await self.api('save',enabled=True,notices=True,notice_text=True,tasks=True,task_text=True,
+                       feedback=True,replies=True,current=self.status['current'])
+        request=dict(text='Выключи уведомления о находках',destination=self.status['current'],public=True)
+        plan=dict(action='mute',value='notices')
+        async def core(op,data):
+            if op=='panel.batch':return [dict(text=json.dumps(plan),tokens=9)]
+            return await self.core(op,data)
+        async def call(op,data):
+            return await guide.handle('guide.'+op,data,self.jobs,self.bot,self.jobs.extensions,core,'session')
+        preview=await call('ask',request)
+        self.assertTrue(self.bot.settings['notices'])
+        await call('apply',dict(ticket=preview['ticket']))
+        self.assertFalse(any(self.bot.settings[k] for k in ('notices','notice_text','feedback')))
+        self.assertTrue(all(self.bot.settings[k] for k in ('tasks','task_text','replies','destination')))
+        for action,value in [('enable','notices'),('digest',True),('digest',24),('open','https://invalid')]:
+            plan.update(action=action,value=value)
+            with self.assertRaisesRegex(ValueError,'invalid_plan'):await call('ask',request)
+        self.assertFalse(self.bot.settings['notices'])
+
+    def allow_search(self):
+        import focus
+        policy=self.jobs.autonomy.saved
+        focus.save(self.db,dict(focus.DEFAULT,history=True,public=True,endpoint='https://news.example/search',
+                                policy=policy['revision']),policy)
+        self.db.execute('DELETE FROM interest_scan')
+        self.db.commit()
+
+    async def test_addressed_tracking_is_local_and_durable(self):
+        self.allow_search()
+        req=update(41,'Можешь отслеживать теперь новости про ИИ, про ИИ технологии?')
+        await self.bot.receive(req)
+        await self.bot.receive(req)
+        await self.bot.flush()
+        self.assertFalse(self.jobs.rows(), 'direct tracking was sent to the model')
+        self.send.assert_awaited_once()
+        self.assertIn('искусственный интеллект',self.send.await_args.args[2].lower())
+        self.db.close()
+        self.open()
+        await self.bot.receive(req)
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        import focus
+        with self.db:
+            focus.reconcile(self.db,focus.get(self.db),int(time.time()))
+        watch,=self.jobs.watches.handle('watch.list',{})
+        self.assertTrue(watch['automatic'] and watch['enabled'])
+        self.assertEqual(watch['query'].lower(),'искусственный интеллект')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM turns').fetchone()[0],1)
+
+    async def test_source_discovery_beyond_top_ten_uses_only_the_public_topic(self):
+        self.allow_search()
+        calls=[]
+        async def core(op,data):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                calls.append(op)
+                return True
+            return await self.core(op,data)
+        self.bot.core=core
+        hits=[dict(title=f'AI release {i}',url=f'https://wire.example/{i}') for i in range(12)]
+        hits += [dict(title='AI release 2',url='https://mirror.example/2'),
+                 dict(title='AI sponsored',url='https://ads.example/ad'),
+                 dict(title='Godot patch',url='https://other.example/else'),
+                 dict(title='AI research',url='https://lab.example/paper'),
+                 dict(title='ИИ: новая модель',url='https://press.example/ai'),
+                 dict(title='AI project',url='https://www.wire.example/reprint'),
+                 dict(title='AI release',url='https://127.0.0.1/private')]
+        with patch('research.post',return_value=json.dumps(dict(results=hits))) as post:
+            for i,text in enumerate(('Последние новости про ИИ','Подбери источники по ИИ'),41):
+                event=update(i,text)
+                await self.bot.receive(event)
+                await self.bot.receive(event)
+                await self.bot.flush()
+                answer=self.send.await_args.args[2]
+                self.assertIn('https://lab.example/paper',answer)
+                self.assertIn('https://press.example/ai',answer)
+                self.assertNotIn('mirror.example',answer)
+                self.assertNotIn('ads.example',answer)
+                self.assertNotIn('other.example',answer)
+                self.assertNotIn('127.0.0.1',answer)
+                if i==41:
+                    self.assertLess(answer.index('lab.example'),answer.rindex('wire.example/'))
+            self.assertEqual(answer.count('wire.example'),1)
+            self.assertEqual([a.args[1] for a in post.await_args_list],
+                [dict(q='искусственный интеллект',format='json',time_range='week'),
+                 dict(q='искусственный интеллект',format='json')])
+        self.assertEqual(calls,['panel.charge']*2)
+        self.assertEqual(self.send.await_count,2)
+        self.assertFalse(self.jobs.rows())
+        self.assertFalse(self.jobs.watches.handle('watch.list',{}))
+
+    def test_collection_intents_require_one_public_topic(self):
+        import chat_news
+        for kind,text in [('saved','Покажи источники по ИИ'),('saved','Какие источники ты отслеживаешь по ИИ?'),
+                          ('refresh','Обнови список источников по ИИ'),('filtered','Новости по ИИ из моих источников'),
+                          ('filtered','Найди новости по ИИ по ранее подобранным источникам'),
+                          ('sources','Подбери источники по ИИ')]:
+            self.assertEqual(chat_news.intent(text),(kind,'искусственный интеллект'))
+            self.assertEqual(chat_news.intent(text.replace('ИИ','ИИ и Godot')),(kind,None))
+        self.assertIsNone(chat_news.intent('Как работают источники?'))
+
+    async def collection(self):
+        import focus
+        self.allow_search()
+        await self.bot.receive(update(41,'Отслеживай новости про ИИ'))
+        await self.bot.flush()
+        self.send.reset_mock()
+        with self.db:
+            focus.reconcile(self.db,focus.get(self.db),int(time.time()))
+            self.db.execute("UPDATE watches SET snapshot='[\"before\"]',sources='[\"old.example\"]'")
+            self.db.execute("UPDATE focus_topics SET seen='[\"headline\"]'")
+        self.charges=[]
+        async def core(op,data):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                self.charges.append(op)
+                return True
+            return await self.core(op,data)
+        self.bot.core=core
+        watch,=self.jobs.watches.handle('watch.list',{})
+        return watch
+
+    async def test_saved_refresh_and_strict_weekly_search(self):
+        await self.collection()
+        def baseline():
+            return tuple(self.db.execute('SELECT snapshot,seen,due,checked FROM watches JOIN focus_topics ON watch=id').fetchone())
+        before=baseline()
+        async def ask(uid,text):
+            event=update(uid,text)
+            await self.bot.receive(event)
+            await self.bot.receive(event)
+            await self.bot.flush()
+            self.assertEqual(self.send.await_count,uid-41)
+            return self.send.await_args.args[2]
+        with patch('research.post') as post:
+            self.assertIn('old.example',await ask(42,'Какие источники ты отслеживаешь по ИИ?'))
+            self.assertIn('Наблюдение',await ask(43,'Новости по Godot из моих источников'))
+            post.assert_not_awaited()
+            self.assertFalse(self.charges)
+            post.return_value=json.dumps(dict(results=[dict(title='AI release',url='https://www.lab.example/a'),
+                                                      dict(title='AI sponsored',url='https://ads.example/ad')]))
+            self.assertIn('lab.example',await ask(44,'Обнови список источников по ИИ'))
+            self.assertEqual(self.jobs.watches.handle('watch.list',{})[0]['sources'],['lab.example'])
+            self.assertIn('lab.example',await ask(45,'Покажи источники по ИИ'))
+            other=[dict(title='AI patch',url='https://lab.example.evil.example/a'),
+                   dict(title='AI update',url='https://other.lab.example/a')]
+            post.return_value=json.dumps(dict(results=other+[dict(title='AI patch',url='https://lab.example/b')]))
+            answer=await ask(46,'Новости по ИИ из моих источников')
+            self.assertIn('https://lab.example/b',answer)
+            self.assertNotRegex(answer,'evil|other')
+            post.return_value=json.dumps(dict(results=other))
+            answer=await ask(47,'Найди новости по ИИ по ранее подобранным источникам')
+            self.assertIn('не нашлось',answer)
+            self.assertNotIn('https://',answer)
+            fields=dict(q='искусственный интеллект',format='json')
+            self.assertEqual([a.args[1] for a in post.await_args_list],[fields]+[dict(fields,time_range='week')]*2)
+        self.assertEqual(len(self.charges),3)
+        self.assertEqual(baseline(),before)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM turns').fetchone()[0],1)
+        self.assertFalse(self.jobs.rows())
+
+    async def test_collection_requires_live_consent_and_budget_before_post(self):
+        import chat_news, focus
+        await self.collection()
+        request=chat_news.intent('Новости по ИИ из моих источников')
+        async def deny(op,data):
+            if op=='panel.charge':return False
+            return await self.bot.core(op,data)
+        async def revoke(op,data):
+            if op=='ctl.inbox':
+                with self.db:
+                    focus.revoke(self.db)
+            return await self.bot.core(op,data)
+        with patch('research.post') as post:
+            self.assertIn('Лимит',await chat_news.respond(request,self.jobs,deny,self.config))
+            with self.db:
+                self.db.execute("UPDATE watches SET sources='[]'")
+            reply=await chat_news.respond(request,self.jobs,self.bot.core,self.config)
+            self.assertIn('нет сохранённых',reply)
+            request=chat_news.intent('Обнови список источников по ИИ')
+            reply=await chat_news.respond(request,self.jobs,revoke,self.config)
+            self.assertIn('изменились',reply)
+            self.assertFalse(self.jobs.watches.handle('watch.list',{}))
+            self.assertFalse(self.charges)
+            post.assert_not_awaited()
+
+    async def test_refresh_never_overwrites_on_failure_or_late_pause(self):
+        import guide
+        watch=await self.collection()
+        async def pause(*args):
+            self.jobs.watches.handle('watch.pause',dict(id=watch['id'],revision=watch['revision']))
+            return json.dumps(dict(results=[dict(title='AI release',url='https://late.example/post')]))
+        for effect in ('{"results":[]}',OSError(),pause):
+            with patch('research.post',side_effect=effect if callable(effect) else [effect]) as post:
+                result=await guide.handle('guide.local',dict(text='Обнови список источников по ИИ',session={}),
+                                          self.jobs,self.bot,self.jobs.extensions,self.bot.core,'owner')
+                post.assert_awaited_once()
+                self.assertNotIn('late.example',result['reply'])
+                self.assertEqual(self.jobs.watches.handle('watch.list',{})[0]['sources'],['old.example'])
+        self.assertEqual(len(self.charges),3)
+
+    async def test_news_search_only_topic_and_no_generation(self):
+        self.allow_search()
+        calls=[]
+        async def core(op,data):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                calls.append(op)
+                return True
+            return await self.core(op,data)
+        self.bot.core=core
+        event=update(41,'ну давай последние новости по поводу ИИ можешь мне собрать?')
+        hits=json.dumps(dict(results=[dict(title='AI Research',url='https://news.example/recent'),
+                                      dict(title='private',url='http://127.0.0.1/')])).encode()
+        with patch('research.post',return_value=hits) as post:
+            await self.bot.receive(event)
+            await self.bot.receive(event)
+            await self.bot.flush()
+            self.assertEqual(calls,['panel.charge'])
+            post.assert_awaited_once()
+            self.assertEqual(post.await_args.args[:2],('https://news.example/search',
+                dict(q='искусственный интеллект',format='json',time_range='week')))
+        self.assertFalse(self.jobs.rows())
+        self.send.assert_awaited_once()
+        answer=self.send.await_args.args[2]
+        self.assertIn('https://news.example/recent',answer)
+        self.assertNotIn('private',answer)
+
+    async def test_tracking_does_not_grant_search(self):
+        await self.bot.receive(update(41,'Отслеживай новости про ИИ'))
+        await self.bot.flush()
+        self.assertFalse(self.jobs.rows())
+        self.assertIn('Наблюдение',self.send.await_args.args[2])
+        self.assertFalse(self.jobs.watches.handle('watch.focus',{})['history'])
+
+    async def test_budget_message_does_not_expose_a_raw_code_or_replay(self):
+        event=update(41,'What changed?')
+        await self.bot.receive(event)
+        work,=self.db.execute('SELECT jobs FROM chat_work').fetchall()
+        for job in json.loads(work['jobs']):
+            self.jobs.finish(self.jobs.get(job),'failed',error='budget_exhausted')
+        await self.bot.receive(event)
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        answer=self.send.await_args.args[2]
+        self.assertIn('остаток токенов',answer)
+        self.assertIn('лимит ответа',answer)
+        self.assertNotIn('budget_exhausted',answer)
+
     async def test_only_linked_chat_and_no_replay_after_restart(self):
         await self.bot.receive(update(41,'not ours',who=12345679))
         group = update(42,'group')

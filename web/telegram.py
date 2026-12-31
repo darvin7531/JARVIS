@@ -5,6 +5,8 @@ import secrets
 import time
 
 import cloud_chat
+import chat_news
+import owner_commands as commands
 from extensions import require
 from owner import atomic
 from panel_delivery import PanelDelivery
@@ -246,6 +248,44 @@ class Telegram:
 
         try:
             require(await checked('panel.online',{}),'local_only')
+            request = None if quote else chat_news.intent(source[2])
+            simple = None if quote else commands.transform(source[2].strip())
+            weather = None if quote else commands.weather(source[2].strip())
+            if request or simple or weather:
+                config = await checked('provider',{})
+                require(self.status(config)['ready'],'stale_review')
+                require(self.channel()['offset']<=uid,'stale_review')
+                if simple or weather or request[0] in ('news','sources','filtered','saved','refresh'):
+                    # No chat transcript, tool output or quote goes to a model for a headline lookup.
+                    def claim():
+                        require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
+                        with self.db:
+                            advance()
+                    if simple:
+                        answer = commands.run([simple[0]],simple[1])
+                        if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
+                    elif weather:
+                        city,explicit=weather
+                        if city and explicit:
+                            claim()
+                            try:
+                                answer=await commands.current_weather(checked,city)
+                            except ValueError:
+                                answer='Погода недоступна. Проверьте подключение и лимит инструментов.'
+                        else:
+                            answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
+                    else:
+                        answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
+                    if s is self.settings and await checked('panel.online',{}):
+                        if self.channel()['offset']<=uid:
+                            claim()
+                        await api.send(self.token,link['chat'],answer)
+                    return
+                answer = await chat_news.respond(request,self.jobs,checked,config)
+                local = dict(data,destination=dict(model='JARVIS'))
+                save = self.sessions.begin(local,data['session'])
+                save(answer,0,on_turn=commit,plain=False)
+                return
             await cloud_chat.enqueue(self.jobs,self.sessions,checked,data,on_turn=commit,quote=quote)
         except ValueError as exc:
             if s is not self.settings or self.channel()['offset']>uid:

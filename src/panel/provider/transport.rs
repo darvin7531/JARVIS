@@ -1,5 +1,5 @@
 use super::{stream, Result, Settings, Turn, FAILED, INVALID};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::os::unix::process::CommandExt;
@@ -7,10 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-pub(super) fn endpoint(c: &Settings) -> Result<&str> {
-    if c.kind == "local" {
-        let authority = c
-            .base_url
+pub(super) fn endpoint<'a>(kind: &str, base_url: &'a str) -> Result<&'a str> {
+    if kind == "local" {
+        let authority = base_url
             .strip_prefix("http://")
             .and_then(|s| s.strip_suffix("/v1"))
             .ok_or(INVALID)?;
@@ -22,10 +21,10 @@ pub(super) fn endpoint(c: &Settings) -> Result<&str> {
         }
         return Ok(host);
     }
-    let base = c.base_url.strip_prefix("https://").ok_or(INVALID)?;
+    let base = base_url.strip_prefix("https://").ok_or(INVALID)?;
     let (host, path) = base.split_once('/').ok_or(INVALID)?;
     let tld = host.rsplit('.').next().ok_or(INVALID)?;
-    if !matches!(c.kind.as_str(), "openai" | "anthropic")
+    if !matches!(kind, "openai" | "anthropic")
         || host.len() > 253
         || !host.contains('.')
         || host.ends_with(".localhost")
@@ -106,9 +105,9 @@ fn pin(host: &str) -> Result<String> {
     })
 }
 
-pub(super) fn prepare(c: &Settings) -> Result<Option<String>> {
-    let host = endpoint(c)?;
-    (c.kind != "local").then(|| pin(host)).transpose()
+pub(super) fn prepare(kind: &str, base_url: &str) -> Result<Option<String>> {
+    let host = endpoint(kind, base_url)?;
+    (kind != "local").then(|| pin(host)).transpose()
 }
 
 fn command(pin: Option<&str>) -> Command {
@@ -122,7 +121,6 @@ fn command(pin: Option<&str>) -> Command {
         "--noproxy",
         "*",
         "--http1.1",
-        "--include",
         "--connect-timeout",
         "5",
         "--max-time",
@@ -133,8 +131,6 @@ fn command(pin: Option<&str>) -> Command {
         "Content-Type: application/json",
         "--header",
         "Expect:",
-        "--header",
-        "Accept: text/event-stream",
     ]);
     if let Some(address) = pin {
         cmd.args(["--proto", "=https", "--resolve", address]);
@@ -166,14 +162,7 @@ impl Drop for Curl {
     }
 }
 
-pub(super) fn send(
-    c: &Settings,
-    pin: Option<&str>,
-    key: Option<&[u8]>,
-    turn: &Turn<'_>,
-    batch: bool,
-) -> Result<stream::Reply> {
-    let anthropic = c.kind == "anthropic";
+fn headers(anthropic: bool, key: Option<&[u8]>) -> Vec<u8> {
     let mut config = Vec::new();
     if let Some(key) = key {
         if anthropic {
@@ -185,6 +174,76 @@ pub(super) fn send(
         config.extend_from_slice(key);
         config.extend_from_slice(b"\"\n");
     }
+    config
+}
+
+fn launch(mut cmd: Command, mut config: Vec<u8>) -> Result<Curl> {
+    let mut curl = Curl(cmd.spawn().map_err(|_| FAILED)?);
+    let sent = curl.0.stdin.take().ok_or(FAILED)?.write_all(&config);
+    config.fill(0);
+    sent.map_err(|_| FAILED)?;
+    Ok(curl)
+}
+
+pub(super) fn catalog(
+    kind: &str,
+    base: &str,
+    pin: Option<&str>,
+    key: Option<&[u8]>,
+) -> Result<Value> {
+    let mut config = headers(kind == "anthropic", key);
+    let base = base.replace("http://localhost:", "http://127.0.0.1:");
+    writeln!(config, "url = \"{base}/models\"").map_err(|_| FAILED)?;
+    let mut cmd = command(pin);
+    cmd.args([
+        "--max-time",
+        "12",
+        "--header",
+        "Accept: application/json",
+        "--write-out",
+        "\n%{http_code}",
+    ]);
+    let mut curl = launch(cmd, config)?;
+    let mut bytes = Vec::new();
+    curl.0
+        .stdout
+        .take()
+        .ok_or(FAILED)?
+        .take(4 * 1024 * 1024 + 5)
+        .read_to_end(&mut bytes)
+        .map_err(|_| FAILED)?;
+    if bytes.len() > 4 * 1024 * 1024 + 4 || !curl.0.wait().map_err(|_| FAILED)?.success() {
+        return Err(FAILED);
+    }
+    let body = bytes.strip_suffix(b"\n200").ok_or(FAILED)?;
+    let response: Value = serde_json::from_slice(body).map_err(|_| FAILED)?;
+    if !response["error"].is_null() {
+        return Err(FAILED);
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    let key = key.and_then(|k| std::str::from_utf8(k).ok());
+    for row in response["data"].as_array().ok_or(FAILED)? {
+        if let Some(id) = row["id"].as_str() {
+            if super::valid_model(id) && !key.is_some_and(|k| id.contains(k)) {
+                ids.insert(id);
+            }
+        }
+        if ids.len() > 4096 {
+            return Err(FAILED);
+        }
+    }
+    Ok(json!(ids))
+}
+
+pub(super) fn send(
+    c: &Settings,
+    pin: Option<&str>,
+    key: Option<&[u8]>,
+    turn: &Turn<'_>,
+    batch: bool,
+) -> Result<stream::Reply> {
+    let anthropic = c.kind == "anthropic";
+    let mut config = headers(anthropic, key);
     let path = if anthropic {
         "messages"
     } else {
@@ -193,10 +252,9 @@ pub(super) fn send(
     let base = c.base_url.replace("http://localhost:", "http://127.0.0.1:");
     writeln!(config, "data-binary = {}", json!(turn.body)).map_err(|_| FAILED)?;
     writeln!(config, "url = \"{base}/{path}\"").map_err(|_| FAILED)?;
-    let mut curl = Curl(command(pin).spawn().map_err(|_| FAILED)?);
-    let sent = curl.0.stdin.take().ok_or(FAILED)?.write_all(&config);
-    config.fill(0);
-    sent.map_err(|_| FAILED)?;
+    let mut cmd = command(pin);
+    cmd.args(["--include", "--header", "Accept: text/event-stream"]);
+    let mut curl = launch(cmd, config)?;
     let output = curl.0.stdout.take().ok_or(FAILED)?;
     let reader = BufReader::new(output.take(4 * 1024 * 1024 + 1));
     let result = stream::read(reader, &turn.model, anthropic, key, &turn.names, batch)?;

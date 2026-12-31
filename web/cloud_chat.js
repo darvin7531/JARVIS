@@ -154,7 +154,7 @@ export function followCloud(ui,thread,state,saved,turn,draw,unlock){
   function finish(result){
     area.remove();
     if(result?.status==='done'){
-      turn.reply=result.answer;turn.tokens=result.tokens;
+      turn.reply=result.answer;turn.tokens=result.tokens;turn.estimated=result.estimated;
       if(result.saved)saved.commit(result.saved);
       else turn.failed='Ответ не сохранён: чат изменился или нет места. Скопируйте ответ.';
     }else{
