@@ -251,3 +251,24 @@ with TemporaryDirectory() as state:
     send('Stop tracking Godot. Thanks!')
     assert not ranked(),ranked()
     db.close()
+
+
+with TemporaryDirectory() as state:
+    start()
+    change('learn',enabled=True)
+    send('Меня интересует Godot')
+    owner = 'Меня интересует оптика. Не следи за Godot Engine.'
+    commit = sessions.begin({'class':'public','text':owner+'\n\nНе следи за оптикой.','destination':{'model':'local'}},
+                            dict(id=None,revision=0,context=False),owner_length=len(owner))
+    commit('OK',1)
+    renewed = send('Мне снова интересен годот')
+    with db:
+        # The old parser learned the first interest but missed the independent refusal.
+        db.execute('DELETE FROM interest_declined')
+        db.execute('ALTER TABLE interest_scan DROP COLUMN learn_through')
+    db.close()
+    start()
+    assert set(ranked())=={'Godot','оптика'},ranked()
+    sessions.handle('session.delete',dict(id=renewed,revision=sessions.get(renewed)['revision']))
+    assert set(ranked())=={'оптика'},ranked()
+    db.close()

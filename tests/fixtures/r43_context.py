@@ -281,6 +281,29 @@ class Context(unittest.TestCase):
         self.say('Отменил проект Atlas')
         self.assertEqual(self.tick(self.now+10*memory.DAY),['Записка отозвана.'])
 
+    def test_project_move_follows_the_matching_deadline_without_replay(self):
+        first,moved,other = (memory.date_text(self.now//memory.DAY+n) for n in (1,4,7))
+        export = self.say('Нужно подготовить экспорт CSV в проекте Atlas к '+first)
+        self.say('I need to import JSON in project Atlas by '+other)
+        self.learn()
+        message, = self.tick(self.now)
+        self.assertIn('CSV',message)
+        self.say(f'I rescheduled project Atlas from {first} to {moved}')
+        self.assertEqual(self.tick(self.now),['Записка отозвана.'])
+        goals = {r['chat']:r['summary'] for r in memory.context(self.db,'Мои цели по Atlas')}
+        self.assertIn(moved,goals[export])
+        self.say(f'Перенёс срок задачи в проекте Atlas: экспорт CSV с {moved} на {first}')
+        cancelled = self.say('Отменил экспорт CSV в проекте Atlas')
+        self.refresh()
+        remaining, = memory.context(self.db,'Что дальше по Atlas?')
+        with self.subTest(task='JSON'):
+            self.assertIn(other,remaining['summary'])
+        self.sessions.handle('session.delete',dict(id=cancelled,revision=self.sessions.get(cancelled)['revision']))
+        self.refresh()
+        tasks = {r['chat']:r['summary'] for r in memory.context(self.db,'What’s next for Atlas?')}
+        self.assertIn(first,tasks[export])
+        self.assertEqual(self.tick(self.now+memory.DAY),['Записка отозвана.'])
+
     def test_decline_before_delivery(self):
         self.say('Моя цель — перенести Atlas на SQLite')
         self.say('В проекте Boreal уже настроил SQLite')

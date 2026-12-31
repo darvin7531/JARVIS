@@ -32,6 +32,14 @@ def exercise(page, ok, post, origin):
             reads.append(body['data'])
         route.continue_()
 
+    def refocus_with_history(enabled):
+        # Another tab changed consent. Wait for this tab to apply the refreshed policy.
+        nonlocal history
+        history = enabled
+        with page.expect_response(lambda r:r.url==origin+'/api' and r.request.post_data_json['op']=='watch.focus'):
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+        expect(context).to_be_visible(visible=enabled)
+
     page.route(origin+'/api', intercept)
     try:
         expect(send).to_be_enabled()
@@ -108,8 +116,14 @@ def exercise(page, ok, post, origin):
         draft.press('Enter')
         expect(preview).to_have_text(translation)
         expect(submit).to_be_enabled()
+        expect(dialog.locator('.memory-preview')).to_have_count(0)
+        refocus_with_history(False)
+        expect(dialog).to_be_visible()
+        expect(preview).to_have_text(translation)
+        expect(submit).to_be_enabled()
         page.keyboard.press('Escape')
         assert not attempts
+        history = True
         ok('save_provider', **fields, direct_send=True)
 
         # Return to a saved conversation, not the scratch thread of local answers.
@@ -175,6 +189,19 @@ def exercise(page, ok, post, origin):
             else:
                 assert 'recall' not in data
             attempts.clear()
+
+        context.click()
+        expect(submit).to_be_enabled()
+        add.click()
+        expect(preview).to_have_text(combined)
+        expect(submit).to_be_enabled()
+        refocus_with_history(False)
+        expect(dialog).to_be_hidden()
+        expect(send).to_be_enabled()
+        expect(draft).to_have_value(text)
+        assert not attempts
+
+        refocus_with_history(True)
         history = False
         with page.expect_response(lambda r:r.url==origin+'/api' and r.request.post_data_json['op']=='watch.focus'):
             settings(page)

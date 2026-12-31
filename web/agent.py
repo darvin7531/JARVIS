@@ -122,6 +122,8 @@ class Agent:
                 and (config['kind']=='local' or config['has_key']), 'invalid_provider')
         require((config['kind'],config['base_url'],config['models'][self.state['tier']]) ==
                 (dest['kind'],dest['base_url'],dest['model']), 'provider_changed')
+        if self.save_turn and config['max_output'] < self.call['max_output']:
+            self.call['max_output'] = self.state['max_output'] = config['max_output']
 
     def observation(self, value):
         require(isinstance(value, str) and value.strip(), 'invalid_request')

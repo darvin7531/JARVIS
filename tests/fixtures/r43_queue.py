@@ -176,6 +176,36 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.jobs.enqueue([self.entry('a'),self.entry('b')])
         self.assertEqual(len(await self.api('list')),64)
 
+    def test_reopened_chat_matches_only_the_original_draft(self):
+        policy = self.jobs.autonomy.saved
+        focus.save(self.db,dict(focus.get(self.db),history=True,policy=policy['revision'],public=False),policy)
+        session = dict(id=None,revision=0,context=False)
+
+        def say(text,recall=None):
+            data = {'class':'public','text':text,'destination':dict(model='lab')}
+            length = cloud_chat.reviewed_length(self.db,data,recall)
+            return self.sessions.begin(data,session,owner_length=length)('OK',1)['id']
+
+        source = say('Не могу включить Vulkan в Godot')
+        with self.db:
+            self.assertFalse(initiative_context.refresh(self.db,int(time.time())))
+        original = 'Продолжим работу с Godot'
+        chosen, = initiative_context.context(self.db,original)
+        message = original+'\n\n'+chosen['summary']
+        chat = say(message,dict(text=original,notes=[chosen]))
+        unrelated = say('Предпочитаю Vulkan')
+        control = say('Предпочитаю Godot для прототипов')
+        self.sessions.handle('session.delete',dict(id=source,revision=self.sessions.get(source)['revision']))
+        self.db.close()
+        self.open()
+        with self.db:
+            self.assertFalse(initiative_context.refresh(self.db,int(time.time())))
+        self.assertEqual([n['chat'] for n in initiative_context.context(self.db,'Vulkan')],[unrelated])
+        turn, = self.sessions.handle('session.open',dict(id=chat))['turns']
+        self.jobs.watches.relate(turn,chat)
+        self.assertEqual(turn['text'],message)
+        self.assertEqual([n['chat'] for n in turn['related']],[control])
+
     async def test_only_reviewed_memory_enters_the_cloud_plan(self):
         config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
                       base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)
