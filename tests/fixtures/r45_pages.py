@@ -6,20 +6,18 @@ import ssl
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'web'))
-browser = SimpleNamespace(available=Mock(), render=AsyncMock())
-sys.modules['web_browser'] = browser
 import mcp_remote as client
 import research
 import watch
 import watch_research
+import web_browser as browser
 
 
 BASE = 'https://peer.example'
@@ -34,9 +32,8 @@ class Pages(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.paths = []
         self.core = AsyncMock(return_value=True)
-        browser.available.return_value = True
-        browser.render.reset_mock(side_effect=True)
-        browser.render.return_value = RENDERED
+        self.enterContext(patch.object(browser, 'available', return_value=True))
+        self.enterContext(patch.object(browser, 'render', return_value=RENDERED))
         app = web.Application()
         app.router.add_route('*', '/{path:.*}', self.serve)
         peer = TestServer(app)
@@ -100,8 +97,10 @@ class Pages(unittest.IsolatedAsyncioTestCase):
 
     async def test_url_drift(self):
         # The HTTP client normalizes the path to /page before sending it.
-        with self.assertRaises(ValueError):
-            await client.document(BASE + '/alias/../page', 256)
+        for enabled in (True, False):
+            browser.available.return_value = enabled
+            with self.subTest(enabled=enabled), self.assertRaises(ValueError):
+                await client.document(BASE + '/alias/../page', 256)
         browser.render.assert_not_called()
 
     async def test_oversized_input(self):

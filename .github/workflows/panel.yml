@@ -6,6 +6,22 @@ on:
 permissions:
   contents: read
 jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Isolated Kitesurf and rendered evidence
+        run: bash tests/fixtures/r45_kitesurf.sh
+      - name: Chromium owner-selected excerpt
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install playwright==1.51.0
+          python3 -m playwright install --no-shell chromium
+          python3 tests/fixtures/r45_chromium.py
   panel:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

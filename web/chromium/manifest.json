@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "minimum_chrome_version": "121",
+  "name": "JARVIS — выдержка из вкладки",
+  "version": "1.0",
+  "permissions": ["activeTab", "scripting", "storage"],
+  "action": {"default_popup": "popup.html"},
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'"
+  }
+}

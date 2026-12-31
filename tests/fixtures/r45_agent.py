@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-WEB = Path(__file__).resolve().parents[2]/"web"
-sys.path.insert(0,str(WEB))
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/"web"))
 import cloud_chat
+import web_browser
 from agent import Agent
 from extensions import Extensions
 from sessions import Sessions
@@ -26,10 +26,8 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
         self.online = True
         self.effects = []
         self.calls = []
-        if (WEB/"web_browser.py").is_file():
-            import web_browser
-            self.enterContext(patch.object(web_browser,"available",return_value=True))
-            self.enterContext(patch.object(web_browser,"read",self.read))
+        self.available = self.enterContext(patch.object(web_browser,"available",return_value=True))
+        self.enterContext(patch.object(web_browser,"read",self.read))
 
     async def read(self,url):
         self.effects.append(url)
@@ -71,6 +69,24 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
     async def approve(self,run):
         await self.agent.handle(self.core,"owner","agent.approve",dict(id=run["id"],ticket=run["ticket"]))
         await self.agent.worker
+
+    async def test_unavailable_before_charge(self):
+        extensions = self.agent.extensions
+        self.assertIs((await extensions.handle(self.core,"owner","ext.list",{}))["browser"],True)
+        run = await self.review()
+        self.available.return_value = False
+        self.assertNotIn("browser",await extensions.handle(self.core,"owner","ext.list",{}))
+        with self.assertRaisesRegex(ValueError,"disabled"):
+            extensions.catalog([dict(builtin="browser")])
+        await self.approve(run)
+        self.assertEqual((run["status"],run.get("error")),("failed","disabled"))
+        self.assertEqual(self.effects,[])
+
+    async def test_only_exact_url(self):
+        for args in (dict(url="https://docs.example:443/page"),dict(url=URL,profile="private")):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                await self.agent.extensions.propose(self.core,"owner",dict(builtin="browser"),args)
+        self.assertEqual(self.effects,[])
 
     async def test_local_only_before_charge(self):
         run = await self.review()

@@ -38,7 +38,7 @@ async def start(agent, conversations, core, session, data, *, review=False):
     selected = data['selected']
     require(type(selected) is list and 1<=len(selected)<=32,'invalid_request')
     for item in selected:
-        require(type(item) is dict and (item in PUBLIC_TOOLS
+        require(type(item) is dict and (item in PUBLIC_TOOLS or item==dict(builtin='browser')
                 or set(item) in ({'project','tool'},{'name','revision','tool'})),'invalid_request')
     config = await core('provider',{})
     require(config['kind']==dest['kind'],'provider_changed')

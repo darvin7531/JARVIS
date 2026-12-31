@@ -11,6 +11,7 @@ import r42_focus
 import r42_browser
 import r43_gateway
 import r43_browser
+import r45_chat
 import r37_browser
 import r37_research
 import json
@@ -46,6 +47,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path=='/page':
+            return r45_chat.serve(self)
         if self.path=='/notes':
             return r37_research.serve(self)
         r34_watch.serve(self)
@@ -60,6 +63,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if r45_chat.GOAL in body['messages'][0]['content']:
+            return self.respond(*r45_chat.response(body))
         if r43_gateway.active:
             return self.respond(*r43_gateway.response(body))
         if len(self.seen)>24:
@@ -132,7 +137,7 @@ def exercise(page, state):
     def record(request):
         if request.url == ORIGIN+'/api' and request.method == 'POST':
             body = request.post_data_json
-            if body['op'] in ('chat', 'agent.chat', 'agent.approve', 'agent.share'):
+            if body['op'] in ('chat', 'agent.chat', 'agent.approve', 'agent.share', 'jobs.cloud'):
                 requests.append(body)
 
     def post(op, **data):
@@ -258,6 +263,7 @@ def exercise(page, state):
     draft(GOAL)
     page.click('#chat-public')
     page.wait_for_selector('#agent-approve')
+    expect(page.locator('#agent-approve')).to_have_text('Выполнить один раз')
     usage(4, 1)
     assert not page.locator('#agent-result').count()
     print('R32: manual review stops before local read')
@@ -294,6 +300,7 @@ def exercise(page, state):
     r42_browser.exercise(page,ok,ORIGIN)
     r43_gateway.exercise(page,ok,post,state,restart,login,ORIGIN,Peer)
     r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
+    r45_chat.exercise(page,ok,work,restart,chat,draft,usage,Peer,requests)
     assert not errors
 
 

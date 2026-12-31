@@ -1,0 +1,10 @@
+body{width:360px;margin:18px;background:#101416;color:#e9efef;font:14px/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+h1{font-size:19px;margin:0 0 12px}
+#route{color:#9ba9ae}
+bdi{display:block;color:#e9efef;margin-bottom:8px;font-weight:600;direction:ltr}
+p{margin:12px 0 0}
+textarea,button{box-sizing:border-box;width:100%;margin-top:12px;padding:10px;border-radius:9px;font:inherit}
+textarea{resize:none;background:#171d20;border:1px solid #354044;color:inherit;unicode-bidi:plaintext}
+button{cursor:pointer;background:#82edce;color:#0a2520;border:0;font-weight:600}
+button:disabled{opacity:.55;cursor:default}
+:focus-visible{outline:2px solid #82edce;outline-offset:3px}
