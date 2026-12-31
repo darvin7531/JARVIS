@@ -87,6 +87,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if 'Уникальные строки по алфавиту' in body['messages'][0]['content']:
+            assert len(body['messages'])==1 and 'R49-approved' not in str(body)
+            return self.respond(dict(content='{"steps":["dedupe","sort"]}'),'stop')
         if 'Перенеси мои сводки на 17 часов' in body['messages'][0]['content']:
             assert len(body['messages'])==1 and 'tools' not in body
             assert 'digest' in str(body) and 'R49-approved' not in str(body)
@@ -400,6 +403,26 @@ def exercise(page, state):
     assert not post('guide.apply',ticket='fake').ok
     page.screenshot(path='target/r16-guide.png')
     print('Panel guide: local catalog, one reviewed model call, scoped confirmation and readback')
+    count=len(Peer.seen)
+    def command(text):
+        page.fill('#draft',text)
+        page.click('#send')
+    command('Погода в Казани')
+    expect(page.locator('#guide-lookup')).to_be_visible()
+    page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()
+    command('/модуль чистка: Уникальные строки по алфавиту')
+    expect(page.locator('#guide-ask')).to_have_text('Разрешить подготовку модуля')
+    assert len(Peer.seen)==count
+    page.click('#guide-ask')
+    expect(page.locator('#guide-apply')).to_have_text('Сохранить модуль')
+    assert len(Peer.seen)==count+1
+    page.click('#guide-apply')
+    expect(page.locator('.guide-answer').last).to_contain_text('Сохранено')
+    command('/запусти чистка: В\nА\nВ')
+    expect(page.locator('.guide-answer').last).to_have_text('А\nВ')
+    assert len(Peer.seen)==count+1
+    page.screenshot(path='target/r16-modules.png')
+    print('Owner modules: cancelled weather lookup, explicit permission, review and local replay')
     assert not errors
 
 
