@@ -24,10 +24,16 @@ class Telegram:
         self.db.execute("""CREATE TABLE IF NOT EXISTS telegram_channel(
             id INTEGER PRIMARY KEY CHECK(id=1), settings TEXT NOT NULL, offset INTEGER NOT NULL,
             room TEXT REFERENCES chats(id) ON DELETE SET NULL, marker INTEGER NOT NULL)""")
+        if 'task_marker' not in {r[1] for r in self.db.execute('PRAGMA table_info(telegram_channel)')}:
+            self.db.execute('ALTER TABLE telegram_channel ADD COLUMN task_marker INTEGER NOT NULL DEFAULT 0')
+        self.db.execute("""CREATE TABLE IF NOT EXISTS telegram_jobs(
+            job TEXT PRIMARY KEY REFERENCES agent_jobs(id) ON DELETE CASCADE,
+            bot INTEGER NOT NULL, update_id INTEGER NOT NULL)""")
         delivery.init(self.db)
         row = self.db.execute('SELECT settings FROM telegram_channel').fetchone()
         self.settings = json.loads(row[0]) if row else dict(revision=secrets.token_urlsafe(18),
             bot=None,linked=None,destination=None,notices=False)
+        self.settings.setdefault('tasks',False)
         self.token = None
         if self.settings['bot']:
             try:
@@ -53,7 +59,7 @@ class Telegram:
         return dict(bot=s['bot'],revision=s['revision'],candidate=self.pair.candidate(),
                     linked=dict(user=link['user'],name=link['name']) if link else None,
                     enabled=bool(s['destination']),notices=s['notices'],current=current,
-                    ready=ready,error=self.error)
+                    tasks=s['tasks'],ready=ready,error=self.error)
 
     def change(self,**changes):
         old = self.settings
@@ -68,17 +74,19 @@ class Telegram:
                 delivery.clear(self.db)
             if old['bot']!=new['bot']:
                 self.db.execute('DELETE FROM telegram_channel')
-            self.db.execute('INSERT INTO telegram_channel VALUES(1,?,0,NULL,?) '
+            self.db.execute('INSERT INTO telegram_channel(id,settings,offset,room,marker) VALUES(1,?,0,NULL,?) '
                             'ON CONFLICT(id) DO UPDATE SET settings=excluded.settings',
                             (json.dumps(new),delivery.notice_marker(self.db)))
             if new['linked']!=old['linked']:
                 self.db.execute('UPDATE telegram_channel SET room=NULL')
             if new['notices']!=old['notices']:
                 self.db.execute('UPDATE telegram_channel SET marker=?',(delivery.notice_marker(self.db),))
+            if new['tasks']!=old['tasks']:
+                self.db.execute('UPDATE telegram_channel SET task_marker=?',(delivery.task_marker(self.db),))
         self.settings = new
         self.error = None
         if self.jobs.current in ids and self.jobs.runner and self.jobs.runner.state:
-            self.jobs.runner.state['stopping'] = True
+            self.jobs.runner.stop()
         if ids:
             self.jobs.wake.set()
         self.restart()
@@ -97,17 +105,19 @@ class Telegram:
             require(not fields,'invalid_request')
             self.pair.clear()
             self.change(bot=None if op=='telegram.disconnect' else s['bot'],linked=None,
-                        destination=None,notices=False)
+                        destination=None,notices=False,tasks=False)
             if op=='telegram.disconnect':
                 self.token = None
                 self.file.unlink(missing_ok=True)
             return self.status()
         if op=='telegram.save':
-            require(s['linked'] and self.token and fields=={'enabled','notices','current'}
-                    and type(data['enabled']) is bool and type(data['notices']) is bool,'invalid_request')
+            tasks = data.get('tasks',s['tasks'])
+            require(s['linked'] and self.token and fields-{'tasks'}=={'enabled','notices','current'}
+                    and type(data['enabled']) is bool and type(data['notices']) is bool
+                    and type(tasks) is bool,'invalid_request')
             # Revocation must not depend on network permission or a healthy provider.
-            if not data['enabled'] and (not data['notices'] or s['notices']):
-                self.change(destination=None,notices=data['notices'])
+            if not data['enabled'] and (not data['notices'] or s['notices']) and (not tasks or s['tasks']):
+                self.change(destination=None,notices=data['notices'],tasks=tasks)
                 return await self.handle('telegram.status',{},core)
         config = await core('provider',{})
         require(await core('panel.online',{}),'local_only')
@@ -136,13 +146,13 @@ class Telegram:
                 require(status['ready'] and status['current']==data['current'],'stale_review')
                 dest = status['current']
             since = s['since'] if dest and dest==s['destination'] else int(time.time())
-            self.change(destination=dest,notices=data['notices'],since=since)
+            self.change(destination=dest,notices=data['notices'],tasks=tasks,since=since)
         else:
             raise ValueError('invalid_request')
         return self.status(config)
 
     def channel(self):
-        return self.db.execute('SELECT offset,room,marker FROM telegram_channel').fetchone()
+        return self.db.execute('SELECT offset,room,marker,task_marker FROM telegram_channel').fetchone()
 
     async def receive(self,update):
         s = self.settings
@@ -159,7 +169,9 @@ class Telegram:
             self.pair.claim(message)
         if (not source or not link or source[:2]!=(link['user'],link['chat']) or not s['destination']
                 or source[2].lstrip().startswith('/') or type(message.get('date')) is not int
-                or message['date']<s['since']):
+                or message['date']<s['since'] or self.db.execute(
+                    'SELECT 1 FROM telegram_jobs WHERE bot=? AND update_id=? LIMIT 1',
+                    (s['bot']['id'],uid)).fetchone()):
             with self.db:
                 advance()
             return
@@ -174,6 +186,9 @@ class Telegram:
             if room is None:
                 self.db.execute("UPDATE chats SET title='Telegram' WHERE id=?",(chat,))
                 self.db.execute('UPDATE telegram_channel SET room=?',(chat,))
+            self.db.execute("""INSERT INTO telegram_jobs(job,bot,update_id)
+                SELECT value,?,? FROM chat_work w,json_each(w.jobs) WHERE w.chat=? AND w.seq=?""",
+                (s['bot']['id'],uid,chat,seq))
             delivery.track(self.db,chat,seq)
             advance()
 
@@ -204,7 +219,8 @@ class Telegram:
         channel = self.channel()
         marker = delivery.notice_marker(self.db) if s['notices'] else channel['marker']
         pending = s['destination'] and self.db.execute('SELECT 1 FROM telegram_outbox LIMIT 1').fetchone()
-        if not pending and marker==channel['marker']:
+        tasks = s['tasks'] and delivery.task_marker(self.db)!=channel['task_marker']
+        if not pending and not tasks and marker==channel['marker']:
             return
         require(await self.core('panel.online',{}),'local_only')
         if s is not self.settings:
@@ -216,6 +232,11 @@ class Telegram:
                 self.db.execute('UPDATE telegram_channel SET marker=?',(marker,))
                 if notice:
                     text = 'Новое уведомление в JARVIS. Откройте панель, чтобы посмотреть.'
+            if not text and tasks:
+                marker,done = delivery.new_tasks(self.db,channel['task_marker'])
+                self.db.execute('UPDATE telegram_channel SET task_marker=?',(marker,))
+                if done:
+                    text = 'Задача выполнена. Результат доступен в панели JARVIS.'
         if text:
             await api.send(self.token,s['linked']['chat'],text)
 

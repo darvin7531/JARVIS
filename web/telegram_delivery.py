@@ -10,6 +10,14 @@ def init(db):
         UNIQUE(chat,seq), FOREIGN KEY(chat,seq) REFERENCES watch_notices(chat,seq) ON DELETE CASCADE)''')
     db.execute('''CREATE TRIGGER IF NOT EXISTS telegram_notice_added AFTER INSERT ON watch_notices
         BEGIN INSERT INTO telegram_notices(chat,seq) VALUES(NEW.chat,NEW.seq); END''')
+    db.execute('''CREATE TABLE IF NOT EXISTS telegram_tasks(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT NOT NULL UNIQUE REFERENCES agent_jobs(id) ON DELETE CASCADE)''')
+    # Jobs.finish settles the turn and removes chat_work immediately after this update.
+    db.execute('''CREATE TRIGGER IF NOT EXISTS telegram_task_done AFTER UPDATE OF status ON agent_jobs
+        WHEN NEW.status='done' AND OLD.status!='done' AND NEW.unread=1 AND NOT EXISTS(
+            SELECT 1 FROM telegram_outbox o JOIN chat_work w USING(chat,seq), json_each(w.jobs) j
+            WHERE j.value=NEW.id)
+        BEGIN INSERT INTO telegram_tasks(job) VALUES(NEW.id); END''')
 
 
 def track(db,chat,seq):
@@ -48,4 +56,15 @@ def new_notices(db,marker) -> tuple[int,bool]:
     latest = notice_marker(db)
     found = db.execute('''SELECT 1 FROM telegram_notices n JOIN watch_notices w USING(chat,seq)
                           WHERE n.id>? AND n.id<=? AND w.unread=1 LIMIT 1''',(marker,latest)).fetchone()
+    return latest,found is not None
+
+
+def task_marker(db) -> int:
+    return db.execute("SELECT coalesce(max(seq),0) FROM sqlite_sequence WHERE name='telegram_tasks'").fetchone()[0]
+
+
+def new_tasks(db,marker) -> tuple[int,bool]:
+    latest = task_marker(db)
+    found = db.execute('''SELECT 1 FROM telegram_tasks t JOIN agent_jobs a ON a.id=t.job
+                          WHERE t.id>? AND t.id<=? AND a.status='done' AND a.unread=1 LIMIT 1''',(marker,latest)).fetchone()
     return latest,found is not None

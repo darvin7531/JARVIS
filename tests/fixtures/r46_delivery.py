@@ -1,4 +1,5 @@
 """Telegram delivery against the saved chat, job and watch tables, without a network."""
+import asyncio
 from pathlib import Path
 import sys
 import tempfile
@@ -53,9 +54,54 @@ class Delivery(unittest.TestCase):
             self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='final',tokens=1))
             self.turn('web after',chat)
             self.assertEqual(self.claim(),'final')
+            self.assertEqual(delivery.task_marker(self.db),0)
             self.db.close()
             self.open()
             self.assertIsNone(self.claim())
+
+    def test_only_new_unread_completed_tasks(self):
+        def finish(key,status='done'):
+            self.jobs.enqueue([(key,dict(goal='private goal'),0,[],None)])
+            self.jobs.finish(self.jobs.get(key),status,progress=dict(answer='private result',tokens=1))
+
+        finish('old')
+        marker = delivery.task_marker(self.db)
+        self.assertGreater(marker,0)
+        self.jobs.finish(self.jobs.get('old'),'done')
+        for status in ('failed','cancelled','blocked','checkpoint'):
+            finish(status,status)
+        self.assertEqual(delivery.new_tasks(self.db,marker),(marker,False))
+        for action in ('jobs.ack','jobs.delete'):
+            finish(action)
+            data = dict(id=action,revision=self.jobs.get(action)['revision'])
+            asyncio.run(self.jobs.handle(action,data,None))
+            latest,found = delivery.new_tasks(self.db,marker)
+            self.assertGreater(latest,marker)
+            self.assertIs(found,False)
+            marker = latest
+        self.assertIsNone(self.db.execute("SELECT 1 FROM telegram_tasks WHERE job='jobs.delete'").fetchone())
+        finish('fresh')
+        self.db.close()
+        self.open()
+        latest,found = delivery.new_tasks(self.db,marker)
+        self.assertIs(found,True)
+        self.assertEqual(delivery.new_tasks(self.db,latest),(latest,False))
+        self.assertEqual(self.jobs.get('fresh')['unread'],1)
+        self.assertEqual(delivery.notice_marker(self.db),0)
+        self.assertIsNone(self.claim())
+
+    def test_exclude_only_the_tracked_turn(self):
+        self.jobs.enqueue([(key,dict(goal=key),0,[],None) for key in ('one','two','panel')])
+        chat,seq = self.turn('',jobs=['one','two'])
+        with self.db:
+            delivery.track(self.db,chat,seq)
+        for key in ('one','two'):
+            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer=key,tokens=1))
+        self.assertEqual(delivery.task_marker(self.db),0)
+        self.turn('',chat,['panel'])
+        self.jobs.finish(self.jobs.get('panel'),'done',progress=dict(answer='private',tokens=1))
+        self.assertEqual(self.claim(),'two')
+        self.assertIs(delivery.new_tasks(self.db,0)[1],True)
 
     def test_rollback_revoke_and_delete(self):
         turn = self.turn('answer')

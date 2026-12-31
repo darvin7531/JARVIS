@@ -294,6 +294,8 @@ def browser():
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r21-terminal.png',full_page=True)
         assert not errors,errors
+        # The remaining checks are API-only; stop periodic settings reads racing the gateway lock.
+        page.goto('about:blank')
         policy = project_plan(ok,post,task,policy)
         item = dict(item,project=policy['revision'])
         # Kill only the disposable gateway after the isolated interpreter actually starts.

@@ -31,7 +31,7 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
   }
   const check=(box,label)=>el('label',{className:'check'},box,label);
   const checkbox=(id,checked=false)=>el('input',{id,type:'checkbox',autocomplete:'off',checked});
-  function render({bot,candidate,linked,enabled,notices,current,ready,link,revision:next}){
+  function render({bot,candidate,linked,enabled,notices,tasks=false,current,ready,link,revision:next}){
     if(next===revision&&!link)link=body.querySelector('a')?.href;
     body.replaceChildren();
     if(!bot){
@@ -70,18 +70,21 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
     const chat=checkbox('telegram-chat',enabled&&ready&&!!current);
     chat.disabled=!ready||!current;
     const notify=checkbox('telegram-notices',notices);
-    const save=button('Сохранить',()=>run('save',{enabled:chat.checked,notices:notify.checked,current}),'primary');
-    const update=()=>{save.disabled=chat.checked===enabled&&notify.checked===notices};
-    chat.onchange=notify.onchange=update;
+    const completed=checkbox('telegram-tasks',tasks);
+    const save=button('Сохранить',()=>run('save',{enabled:chat.checked,notices:notify.checked,tasks:completed.checked,current}),'primary');
+    const update=()=>{save.disabled=chat.checked===enabled&&notify.checked===notices&&completed.checked===tasks};
+    chat.onchange=notify.onchange=completed.onchange=update;
     update();
     body.append(row(el('bdi',{},linked.name),el('strong',{},'ID '+linked.user)),
       muted('Telegram видит ваши сообщения и ответы JARVIS. Пишите только публичный текст.'));
-    if(chat.disabled)body.append(div('warn','Для чата подключите облачную модель и разрешите публичные сообщения в «Моделях». В «Автономности» сохраните режим «Самостоятельный».'));
+    if(enabled&&!ready)body.append(div('warn','Чат приостановлен. Если вы сменили модель, сохраните настройки с выключенным чатом, проверьте режим в «Автономности» и заново подтвердите отправку сообщений новой модели.'));
+    else if(chat.disabled)body.append(div('warn','Для чата подключите облачную модель и разрешите публичные сообщения в «Моделях». В «Автономности» сохраните режим «Самостоятельный».'));
     const consent=el('span',{},'Включить чат и разрешить отправку моих сообщений облачной модели T2');
     if(!chat.disabled)consent.append(': ',el('bdi',{dir:'ltr'},current.model),el('br'),
       el('small',{},current.kind==='anthropic'?'Anthropic':'OpenAI API',' · ',el('bdi',{dir:'ltr'},current.base_url)));
     body.append(check(chat,consent),
       check(notify,'Получать уведомления о наблюдениях без содержимого, даже если чат выключен.'),
+      check(completed,'Получать уведомления о завершении задач без текста и результатов, даже если чат выключен.'),
       row(save),div('row rule',button('Отвязать аккаунт',()=>{
         if(confirm('Отключить чат и уведомления? Бот останется в JARVIS.'))run('unlink');
       }),disconnect));

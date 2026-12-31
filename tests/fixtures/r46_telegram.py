@@ -17,9 +17,9 @@ changed = threading.Condition()
 replay = threading.Event()
 
 
-def push(number, text, user=OWNER):
+def push(number, text, user=OWNER, *, username='anna_renamed'):
     message = dict(message_id=number, date=int(time.time()), text=text, chat=dict(id=user, type='private'))
-    message['from'] = dict(id=user, is_bot=False, first_name='Анна')
+    message['from'] = dict(id=user, is_bot=False, first_name='Анна', username=username)
     with changed:
         updates.append(dict(update_id=number, message=message))
         changed.notify_all()
@@ -79,7 +79,7 @@ def exercise(page, ok, restart, usage, peer, destination, login):
     def claim(link):
         match = re.fullmatch(r'https://t\.me/JarvisFixtureBot\?start=([A-Za-z0-9_-]+)', link)
         assert match
-        push(100, '/start ' + match[1])
+        push(100, '/start ' + match[1], username='anna_owner')
         for _ in range(120):
             candidate = ok('telegram.status')['candidate']
             if candidate:
@@ -91,7 +91,8 @@ def exercise(page, ok, restart, usage, peer, destination, login):
     def linked():
         status = ok('telegram.status')
         assert status['bot'] == BOT and status['linked']['user'] == OWNER and not status['candidate']
-        assert status['enabled'] and status['notices'] and status['ready'] and status['current'] == destination
+        assert status['enabled'] and status['ready'] and status['current'] == destination
+        assert status['notices'] is True and status['tasks'] is True
         assert TOKEN not in str(status)
         return status
 
@@ -99,8 +100,9 @@ def exercise(page, ok, restart, usage, peer, destination, login):
     page.wait_for_selector('#content:not([aria-busy])')
     page.goto('about:blank')
     linked()
-    push(101, 'Сообщение постороннего', OWNER + 1)
+    push(101, 'Сообщение постороннего', OWNER + 1, username='anna_0wner')
     wait(lambda: 102 in polls, 'stranger not acknowledged')
+    assert not sent
     assert {j['id'] for j in ok('jobs.list')} == previous
     assert not ok('session.list', query='Сообщение постороннего')
     usage(calls, tools)
@@ -108,7 +110,8 @@ def exercise(page, ok, restart, usage, peer, destination, login):
     ok('logout')
     push(102, GOAL)
     wait(lambda: (OWNER, ANSWER) in sent and 103 in polls, 'missing private reply or offset')
-    assert all(chat == OWNER for chat, _ in sent) and sent.count((OWNER, ANSWER)) == 1
+    deliveries = [(OWNER, ANSWER)]
+    assert sent == deliveries
     assert [body['model'] for body in peer.seen[calls:]] == [destination['model']] * 3
     assert TOKEN not in str(peer.seen[calls:])
     login()
@@ -121,7 +124,6 @@ def exercise(page, ok, restart, usage, peer, destination, login):
     assert turn['text'] == GOAL and turn['reply'] == ANSWER and turn['tokens'] == 3 * 23
 
     # A stale delivery must not cause another job, charge or answer.
-    deliveries = sent.copy()
     with changed:
         first = len(polls)
         replay.set()
@@ -136,7 +138,7 @@ def exercise(page, ok, restart, usage, peer, destination, login):
     status = linked()
     assert sent == deliveries
     status = ok('telegram.unlink', revision=status['revision'])
-    assert status['linked'] is None and not status['enabled'] and not status['notices']
+    assert status['linked'] is None and not status['enabled'] and not status['notices'] and not status['tasks']
     push(103, 'Бывший владелец')
     wait(lambda: 104 in polls, 'unlinked message not acknowledged')
     status = ok('telegram.status')
