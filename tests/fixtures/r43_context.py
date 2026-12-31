@@ -421,5 +421,74 @@ class Context(unittest.TestCase):
         self.assertFalse(memory.context(self.db,'Мои цели'))
         self.assertFalse(memory.context(self.db,'Что дальше по Atlas?'))
 
+    def test_watch_matches_a_project_dependency_in_a_later_digest_item(self):
+        task = self.say('Не могу включить Vulkan в проекте Boreal на Godot')
+        self.learn()
+        self.assertIn('Vulkan',str(memory.context(self.db,'Boreal')))
+        def news(text):
+            with self.db:
+                notice(self.db,'Сводка · Godot',[dict(text=text,url='https://news.example/release')],self.now)
+        for title in ('Godot: исправлены шрифты','Unity: добавлена поддержка Vulkan',
+                      'Godot: добавлена поддержка звука без Vulkan','Godot: Vulkan запланирован',
+                      'Godot: исправлены шрифты\nСовпадение с вашей задачей: Vulkan.'):
+            news(title)
+            self.assertFalse(self.tick(self.now),title)
+        news('Godot: обновление звука\n\nGodot 4.5: добавлена поддержка Vulkan')
+        message, = self.tick(self.now)
+        for term in ('Boreal','Godot','4.5','Vulkan'):
+            self.assertIn(term,message)
+        self.assertNotIn('звука',message)
+        self.db.close()
+        self.open()
+        self.assertEqual(self.tick(self.now+memory.DAY),[message])
+        self.sessions.handle('session.delete',dict(id=task,revision=self.sessions.get(task)['revision']))
+        self.assertEqual(self.tick(self.now+memory.DAY),['Записка отозвана.'])
+
+    def test_retracted_change_is_not_a_reason_to_resume(self):
+        self.say('Вернусь к Atlas, когда появится поддержка Vulkan')
+        self.learn()
+        with self.db:
+            notice(self.db,'Atlas',[dict(text='Atlas: вышло обновление без Vulkan',
+                                         url='https://news.example/no')],self.now)
+        self.assertFalse(self.tick(self.now))
+        with self.db:
+            notice(self.db,'Atlas',[dict(text='Atlas: добавлена поддержка Vulkan',
+                                         url='https://news.example/release')],self.now)
+            notice(self.db,'Atlas',[dict(text='Atlas: поддержка Vulkan отозвана',
+                                         url='https://news.example/correction')],self.now)
+        self.assertFalse(self.tick(self.now))
+        with self.db:
+            notice(self.db,'Atlas',[dict(text='Atlas: добавлена поддержка Vulkan',
+                                         url='https://news.example/fixed')],self.now)
+        message, = self.tick(self.now)
+        self.assertIn('Vulkan',message)
+
+    def test_project_pause_suppresses_next_steps_until_resume(self):
+        self.say('Работаю над проектом Atlas: экспорт CSV')
+        self.say('Не могу настроить импорт JSON в проекте Atlas')
+        self.say('Отложил проект Atlas')
+        self.learn()
+        self.assertFalse(memory.context(self.db,'Что дальше по Atlas?'))
+        self.assertIn('Отложил',str(memory.context(self.db,'Atlas')))
+        self.say('Возобновил проект Atlas')
+        self.refresh()
+        self.assertIn('JSON',str(memory.context(self.db,'Что дальше по Atlas?')))
+
+    def test_upgrade_reindexes_old_fragment_numbers_before_recall(self):
+        self.say('Предпочитаю Python. Моя цель — перенести Atlas на SQLite.')
+        self.learn()
+        with self.db:
+            self.db.execute('UPDATE context_slots SET part=99 WHERE part=1')
+            if 'parser' in {row[1] for row in self.db.execute('PRAGMA table_info(context_scan)')}:
+                self.db.execute('ALTER TABLE context_scan DROP COLUMN parser')
+        self.db.close()
+        self.open()
+        self.assertFalse(memory.ready(self.db))
+        self.refresh()
+        self.assertIn('SQLite',str(memory.context(self.db,'Atlas')))
+        self.db.close()
+        self.open()
+        self.assertTrue(memory.ready(self.db))
+
 if __name__=='__main__':
     unittest.main(verbosity=2)
