@@ -104,7 +104,7 @@ class Transport(unittest.IsolatedAsyncioTestCase):
             await self.denied(api.updates(TOKEN, 0))
 
     async def test_plain_send(self):
-        self.assertIsNone(await api.send(TOKEN, CHAT, TEXT))
+        self.assertEqual(await api.send(TOKEN, CHAT, TEXT), SENT['message_id'])
         self.assertEqual(self.calls, [('sendMessage', dict(chat_id=CHAT, text=TEXT,
                                                            link_preview_options=dict(is_disabled=True)))])
 
