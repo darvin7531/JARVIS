@@ -1,4 +1,3 @@
-.jobs-badge{margin-left:auto;background:var(--accent);color:var(--bg);font-size:13px;font-weight:650;min-width:22px;border-radius:20px;padding:1px 6px}
 .jobs{display:grid;grid-template-columns:minmax(230px,30%) minmax(0,1fr);gap:20px;align-items:start}
 .jobs-list,.jobs-after{gap:8px;max-height:max(210px,calc(100dvh - 220px));overflow:auto;padding:5px;margin:-5px}
 .jobs-after{max-height:190px}

@@ -1,26 +1,6 @@
 import {agentError,agentPanels,jobTime,labels} from './agent.js';
 import {researchReport} from './research.js';
 
-export function monitorJobs(nav,{api,el},settings){
-  const badges=[settings,nav.querySelector('[data-page=jobs]')].map(parent=>{
-    const badge=el('span',{className:'jobs-badge',hidden:true,ariaLive:'polite'});
-    parent.append(badge);return badge;
-  });
-  async function poll(){
-    if(!nav.isConnected)return;
-    try{
-      const count=await api('jobs.badge');
-      for(const badge of badges)if(badge.textContent!==String(count)){
-        badge.hidden=!count;
-        badge.ariaLabel=`Непрочитанных заданий: ${count}`;
-        badge.textContent=String(count);
-      }
-    }catch{for(const badge of badges){badge.hidden=true;badge.textContent=''}}
-    if(nav.isConnected)setTimeout(poll,4000);
-  }
-  queueMicrotask(poll);
-}
-
 export function jobPermissions({el,muted},{selected,grants,brief}){
   const lines=[];
   if(brief?.auto_reads)lines.push(muted(brief.coordinator.destination.kind!=='local'?`До ${brief.auto_reads} чтений. Передача только с подтверждением.`:`Автоматически: до ${brief.auto_reads} выз. на весь план. Дальше JARVIS спросит разрешение.`));
