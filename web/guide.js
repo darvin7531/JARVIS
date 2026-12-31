@@ -24,7 +24,7 @@ export async function guide(ui,thread,draft,saved){
   thread.append(div('bubble mine',text),area);
   if(local){
     if(!local.lookup&&!local.ticket){show(div('bubble',local.reply));return true}
-    const confirm=button(local.lookup?'Открыть сайт':'Удалить модуль',async()=>{
+    const confirm=button(local.lookup?'Подтвердить запрос':'Удалить модуль',async()=>{
       if(!fresh())return show(muted('Запрос устарел.'));
       show(muted('Выполняю…'));
       try{

@@ -50,6 +50,66 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.charges,self.batches),(1,0))
         self.assertEqual(self.db.execute('SELECT count(*) FROM owner_modules').fetchone()[0],0)
 
+    async def test_one_off_web_search_is_reviewed_and_never_becomes_a_module(self):
+        import focus
+        self.charges=self.batches=0
+        with self.db:
+            focus.store(self.db,dict(focus.get(self.db),endpoint='https://news.example/search'))
+        with patch('research.post',return_value='{"results":[]}') as post:
+            preview=await self.local('Найди в интернете расписание музеев Казани')
+            self.assertIn('news.example',preview['reply'])
+            post.assert_not_awaited()
+            result=await self.call('lookup',ticket=preview['lookup'])
+            self.assertIn('не нашлось',result['reply'])
+            self.assertEqual(post.await_args.args[1],{'q':'расписание музеев Казани','format':'json'})
+            again=await self.local('Найди в интернете расписание музеев Казани')
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
+            with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('lookup',ticket=again['lookup'])
+            self.assertNotIn('lookup',await self.local('Найди в интернете пароль от почты'))
+            self.assertEqual(post.await_count,1)
+        self.assertEqual((self.charges,self.batches),(1,0))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM owner_modules').fetchone()[0],0)
+
+    async def test_bound_telegram_weather_and_local_math_no_cloud(self):
+        self.charges=0
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                self.charges+=1
+                return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        with patch('owner_commands.forecast',return_value='Казань: +3°C') as fetch:
+            for i,text in enumerate(('Посчитай 23-5','Погода в Казани','Погода в Казани через wttr.in'),41):
+                event=r46_gateway.update(i,text)
+                await self.bot.receive(event)
+                await self.bot.receive(event)
+            self.assertEqual(self.send.await_count,3)
+            self.assertEqual(self.send.await_args_list[0].args[2],'18')
+            self.assertIn('wttr.in',self.send.await_args_list[1].args[2])
+            self.assertIn('+3°C',self.send.await_args.args[2])
+            fetch.assert_awaited_once_with('Казани')
+            self.assertEqual(self.charges,1)
+            self.assertFalse(self.jobs.rows())
+
+    async def test_weather_site_returns_only_short_plain_measurement(self):
+        from contextlib import asynccontextmanager
+        import owner_commands
+        import mcp_remote
+        from unittest.mock import MagicMock
+        @asynccontextmanager
+        async def session(url,headers):
+            self.assertEqual(url,'https://wttr.in/New+York')
+            self.assertEqual(headers,{'Accept':'text/plain'})
+            yield client,url
+        client=MagicMock()
+        with patch.object(mcp_remote,'_session',session),patch.object(mcp_remote,'_check'),patch.object(mcp_remote,'_read') as read:
+            read.return_value='New York: ☀ +19°C 8km/h\n'.encode()
+            self.assertIn('+19°C',await owner_commands.forecast('New York'))
+            self.assertFalse(client.get.call_args.kwargs['allow_redirects'])
+            read.return_value=b'<html>Access denied</html>'
+            with self.assertRaises(ValueError):await owner_commands.forecast('New York')
+
     async def test_owner_only_local_pipeline_and_restart(self):
         self.batches=0
         self.assertEqual((await self.local('Посчитай (2+3)*4'))['reply'],'20')
@@ -79,6 +139,10 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,'invalid_plan'):
             await self.call('module',**dict(spec,text='/модуль другой: Составь перечень'))
         self.assertNotIn('ticket',await self.local('Статистика текста: private-input'))
+        self.plan=dict(steps=['dedupe','sort'])
+        self.assertNotIn('ticket',await self.call('module',**dict(spec,text='/модуль второй: Список по алфавиту')))
+        self.plan=dict(steps=['stats'])
+        self.assertNotIn('ticket',await self.call('module',**dict(spec,text='/модуль длина: Сосчитать символы')))
         removal=await self.local('/удали модуль список')
         await self.call('remove',ticket=removal['ticket'])
         self.assertNotIn('список:',(await self.local('/модули'))['reply'])

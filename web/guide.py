@@ -91,7 +91,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
     if op in ('guide.lookup','guide.remove'):
         require(type(data.get('ticket')) is str,'invalid_request')
         value=tickets.take(session,op,data)
-        if op=='guide.lookup':return await commands.lookup(core,value)
+        if op=='guide.lookup':return await commands.lookup(core,jobs.db,*value)
         with jobs.db:
             require(jobs.db.execute('DELETE FROM owner_modules WHERE name=? AND steps=?',value).rowcount==1,'stale_review')
         return dict(reply='Модуль удалён.')

@@ -250,7 +250,7 @@ class Telegram:
             require(await checked('panel.online',{}),'local_only')
             request = None if quote else chat_news.intent(source[2])
             simple = None if quote else commands.transform(source[2].strip())
-            weather = None if quote else commands.WEATHER.fullmatch(source[2].strip())
+            weather = None if quote else commands.weather(source[2].strip())
             if request or simple or weather:
                 config = await checked('provider',{})
                 require(self.status(config)['ready'],'stale_review')
@@ -265,7 +265,15 @@ class Telegram:
                         answer = commands.run([simple[0]],simple[1])
                         if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
                     elif weather:
-                        answer = 'Для разового запроса погоды укажите город в веб-чате и подтвердите отправку на wttr.in.'
+                        city,explicit=weather
+                        if city and explicit:
+                            claim()
+                            try:
+                                answer=await commands.current_weather(checked,city)
+                            except ValueError:
+                                answer='Погода недоступна. Проверьте подключение и лимит инструментов.'
+                        else:
+                            answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
                     else:
                         answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):

@@ -517,6 +517,9 @@ async function chat(view,requested){
       if(withContext){draft.focus();toast('Напишите сообщение, чтобы найти похожие обсуждения.')}
       return;
     }
+    if((withContext||!agentMode())&&/^\/(?:модул|запусти|удали модуль)/i.test(draft.value.trim())){
+      toast('Откройте обычный сохранённый чат без вложений и контекста. Команда не отправлена.');return;
+    }
     if(!withContext&&agentMode()){
       const before=draft.value;
       pending=send.disabled=true;saved.busy(true);

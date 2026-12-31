@@ -407,6 +407,11 @@ def exercise(page, state):
     def command(text):
         page.fill('#draft',text)
         page.click('#send')
+    for text in ('Мои задачи','Покажи очередь','Покажи лимиты'):
+        previous=page.locator('.guide-answer').count()
+        command(text)
+        expect(page.locator('.guide-answer')).to_have_count(previous+1)
+    expect(page.locator('.guide-answer').last).to_contain_text('Инструменты')
     command('Погода в Казани')
     expect(page.locator('#guide-lookup')).to_be_visible()
     page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()

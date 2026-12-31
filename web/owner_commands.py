@@ -5,6 +5,7 @@ from urllib.parse import quote_plus
 
 import basic_tools
 import interests
+import focus
 import mcp_remote
 import research
 from extensions import require
@@ -47,6 +48,18 @@ def modules(db):
     return dict(db.execute('SELECT name,steps FROM owner_modules ORDER BY name'))
 
 
+def weather(text):
+    explicit=text.casefold().endswith(' через wttr.in')
+    m=WEATHER.fullmatch(text[:-len(' через wttr.in')] if explicit else text)
+    if not m:return None
+    city=m[1] or ''
+    if (not re.fullmatch(r'[а-яёa-z]{2,30}(?:[ -][а-яёa-z]{1,25}){0,3}',city,re.I)
+            or interests.PRIVATE.search(city) or interests.LOCAL.search(city)
+            or re.search(r'завтра|недел|послезавтра|выходн|сегодня|сейчас|здесь|улице|у меня',city,re.I)):
+        city=''
+    return city,explicit
+
+
 def local(text,db,tickets,session):
     if match:=transform(text):
         return dict(reply=run([match[0]],match[1]))
@@ -66,14 +79,21 @@ def local(text,db,tickets,session):
         return dict(reply=f'Удалить модуль «{name}»?',ticket=tickets.issue(session,'guide.remove',(name,rows[name])))
     if text.casefold().startswith(('/модул','/запусти','/удали модуль')):
         return dict(reply='Команды: /модули · /запусти имя: данные · /модуль имя: описание · /удали модуль имя')
-    if m:=WEATHER.fullmatch(text):
-        city=m[1] or ''
-        if (not re.fullmatch(r'[а-яёa-z]{2,30}(?:[ -][а-яёa-z]{1,25}){0,3}',city,re.I)
-                or interests.PRIVATE.search(city) or interests.LOCAL.search(city)
-                or re.search(r'завтра|недел|послезавтра|выходн|сегодня|сейчас|здесь|улице|у меня',city,re.I)):
-            return dict(reply='Для текущей погоды укажите город, например «Погода в Казани».')
+
+    if request:=weather(text):
+        city,_=request
+        if not city:return dict(reply='Для текущей погоды укажите город, например «Погода в Казани».')
         return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
-                    lookup=tickets.issue(session,'guide.lookup',city))
+                    lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
+    if m:=re.fullmatch(r'(?:найди|поищи) в интернете(?:[: ]+(.+))?',text,re.I|re.S):
+        query=(m[1] or '').strip()
+        if (not query.isprintable() or not 1<=len(query.encode())<=512 or interests.PRIVATE.search(query)
+                or interests.LOCAL.search(query)):
+            return dict(reply='Укажите короткий публичный запрос без личных данных.')
+        prefs=focus.get(db)
+        if not prefs['endpoint']:return dict(reply='Укажите поисковик в разделе «Наблюдение».')
+        return dict(reply=f"Отправить «{query}» на {prefs['endpoint']}? Один вызов инструмента, без истории и модели.",
+                    lookup=tickets.issue(session,'guide.lookup',('search',query,prefs)))
 
 
 async def forecast(city):
@@ -87,19 +107,37 @@ async def forecast(city):
     return line+'\n'+url
 
 
-async def lookup(core,city):
+async def lookup(core,db,kind,query,prefs):
+    if kind=='search':
+        def current():require(focus.get(db)==prefs,'stale_review')
+        async def guarded(op,args):
+            current()
+            result=await core(op,args)
+            current()
+            return result
+        require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
+        hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':query,'class':'public'},discover=True)
+        current()
+        links=[h['title']+'\n'+h['url'] for h in focus.diverse(hits)[:5]]
+        return dict(reply='Результаты поиска · страницы не проверены.\n\n'+'\n\n'.join(links) if links
+                    else 'По этому запросу ничего не нашлось.')
+    return dict(reply=await current_weather(core,query))
+
+
+async def current_weather(core,city):
     require(not (await core('ctl.inbox',{}))['paused'],'watch_paused')
     await research.charge(core)
     try:
         answer=await forecast(city)
     except (ValueError,OSError):
-        return dict(reply='Не удалось получить текущую погоду с wttr.in. Попробуйте позже.')
+        return 'Не удалось получить текущую погоду с wttr.in. Попробуйте позже.'
     require(await core('panel.online',{}),'local_only')
-    return dict(reply=answer)
+    return answer
 
 
 def existing(db,name,goal):
     if name in modules(db):return f'Модуль «{name}» уже есть. /запусти {name}: данные'
+    if name in basic_tools.ACTIONS:return 'Встроенное действие: '+basic_tools.ACTIONS[name]
     if re.search(r'погод|прогноз|новост|источник|интернет|найди|поищи|посмотри|узнай|сайт|курс валют|сейчас|weather|search|online',goal,re.I):
         return 'Это запрос информации. Используйте поиск, «Исследование» или «Погода в Казани». Модуль не нужен.'
     if match:=transform(goal):return 'Уже умею: '+basic_tools.ACTIONS[match[0]]
