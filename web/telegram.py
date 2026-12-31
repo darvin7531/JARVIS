@@ -46,7 +46,8 @@ class Telegram:
         if config and config.get('kind') in ('openai','anthropic') and config.get('configured'):
             current = dict(kind=config['kind'],base_url=config['base_url'],model=config['models']['t2'])
             policy = self.jobs.autonomy
-            ready = bool(current['model'] and policy.saved['mode']=='independent' and not policy.stale(config)
+            ready = bool((not s['destination'] or s['destination']==current) and current['model']
+                         and policy.saved['mode']=='independent' and not policy.stale(config)
                          and config['allow_public'] and config['has_key'] and not config['blocked'])
         link = s['linked']
         return dict(bot=s['bot'],revision=s['revision'],candidate=self.pair.candidate(),
@@ -101,6 +102,13 @@ class Telegram:
                 self.token = None
                 self.file.unlink(missing_ok=True)
             return self.status()
+        if op=='telegram.save':
+            require(s['linked'] and self.token and fields=={'enabled','notices','current'}
+                    and type(data['enabled']) is bool and type(data['notices']) is bool,'invalid_request')
+            # Revocation must not depend on network permission or a healthy provider.
+            if not data['enabled'] and (not data['notices'] or s['notices']):
+                self.change(destination=None,notices=data['notices'])
+                return await self.handle('telegram.status',{},core)
         config = await core('provider',{})
         require(await core('panel.online',{}),'local_only')
         require(s is self.settings and authorized(),'stale_review')
@@ -122,8 +130,6 @@ class Telegram:
             require(self.token and not s['linked'] and fields=={'request'},'stale_review')
             self.change(linked=self.pair.confirm(data['request']))
         elif op=='telegram.save':
-            require(s['linked'] and self.token and fields=={'enabled','notices','current'}
-                    and type(data['enabled']) is bool and type(data['notices']) is bool,'invalid_request')
             status = self.status(config)
             dest = None
             if data['enabled']:

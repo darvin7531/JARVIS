@@ -79,6 +79,9 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         work, = self.db.execute('SELECT * FROM chat_work').fetchall()
         chat = self.sessions.get(work['chat'])
         self.assertEqual(chat['title'],'Telegram')
+        mapped = self.db.execute('SELECT job FROM telegram_jobs WHERE bot=? AND update_id=?',
+                                 (BOT['id'],43)).fetchall()
+        self.assertCountEqual([row[0] for row in mapped],json.loads(work['jobs']))
         self.db.close()
         self.open()
         await self.bot.receive(event)
@@ -150,6 +153,43 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.open()
         await self.bot.flush()
         self.send.assert_awaited_once_with(TOKEN,USER,'reply')
+
+    async def test_relink_during_delivery_never_forwards_old_reply(self):
+        await self.bot.receive(update(41,'first account'))
+        for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+            self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='old reply',tokens=7))
+        async def change_account(op,data):
+            self.assertEqual(op,'panel.online')
+            await self.api('unlink')
+            link = (await self.api('begin'))['link']
+            await self.bot.receive(update(42,'/start '+link.split('start=')[1],who=12345679))
+            request = (await self.api('status'))['candidate']['request']
+            await self.api('confirm',request=request)
+            await self.api('save',enabled=True,notices=False,current=self.status['current'])
+            return True
+        self.bot.core = change_account
+        await self.bot.flush()
+        self.bot.core = self.core
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        self.assertEqual(self.status['linked']['user'],12345679)
+
+    async def test_task_notices_without_chat_or_watch_content(self):
+        def finish(key):
+            self.jobs.enqueue([(key,dict(goal='private goal'),0,[],None)])
+            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='sensitive',tokens=8))
+        finish('earlier')
+        self.assertFalse(self.status['tasks'])
+        await self.api('save',enabled=False,notices=False,tasks=True,current=None)
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        finish('later')
+        self.db.close()
+        self.open()
+        await self.bot.flush()
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        self.assertNotRegex(self.send.await_args.args[2],'private|sensitive|later')
 
     async def test_disconnect_stops_polling(self):
         self.bot.started = True

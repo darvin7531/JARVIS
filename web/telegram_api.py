@@ -57,7 +57,11 @@ async def updates(token: str, offset: int) -> list:
                 or not offset <= update['update_id'] < 2**31 - 1):
             raise ValueError('telegram_unavailable')
         offset = update['update_id'] + 1
-    return [update for update in batch if isinstance(update.get('message'), dict)]
+    messages = [update for update in batch if isinstance(update.get('message'), dict)]
+    # A trailing unsupported update still needs acknowledgement, without its payload.
+    if batch and not isinstance(batch[-1].get('message'), dict):
+        messages.append(dict(update_id=batch[-1]['update_id']))
+    return messages
 
 
 async def send(token: str, chat_id: int, text: str) -> None:
