@@ -50,7 +50,7 @@ header h1{font-size:clamp(19px,2.4vw,27px);min-width:0;letter-spacing:-.025em}
 .compose #send{width:44px;border-radius:50%}
 .compose .danger{max-width:48%}
 #cloud-confirm[open]{display:grid;grid-template-rows:minmax(0,1fr) auto;grid-template-columns:minmax(0,1fr);gap:14px;overflow:hidden}
-#cloud-confirm>.stack{overflow:auto;overscroll-behavior:contain}
+#cloud-confirm>.stack{overflow:auto;overscroll-behavior:contain;grid-auto-rows:max-content}
 #cloud-confirm .stack{gap:10px}
 #cloud-confirm .stack:empty{display:none}
 #cloud-confirm pre{max-height:25dvh;margin:0}

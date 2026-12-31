@@ -112,10 +112,11 @@ async def document(url: str, limit: int):
     async with _session(url, {'Accept':'text/html, text/plain'}) as (session, target):
         async with session.get(target, allow_redirects=False) as response:
             _check(response)
-            if response.content_type not in ('text/html','text/plain'):
+            mime = response.content_type
+            if str(response.url) != url or mime not in ('text/html', 'text/plain'):
                 raise ValueError()
-            raw = await _read(response, limit)
-            return str(response.url), response.content_type, raw.decode('utf-8-sig')
+            body = (await _read(response, limit)).decode('utf-8-sig')
+            return url, mime, body
 
 
 async def post(url: str, fields: dict, headers: dict, limit: int) -> bytes:

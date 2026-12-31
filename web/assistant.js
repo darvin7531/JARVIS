@@ -137,7 +137,11 @@ export function monitor(ui,area,ids,onFinish){
       const list=await api('jobs.list');
       if(stale())return;
       const jobs=ids.map(id=>list.find(job=>job.id===id));
-      if(jobs.includes(undefined))throw Error('stale_review');
+      // A linked job can leave the queue only after the chat turn has settled.
+      if(jobs.includes(undefined)){
+        root.replaceChildren(error);
+        await onFinish();return;
+      }
       progress.hidden=true;
       const last=jobs.at(-1);
       final={id:last.id,revision:last.revision};stop.disabled=false;

@@ -11,6 +11,7 @@ import {renderProject} from './project.js';
 import {sessions} from './sessions.js';
 import {renderAgent} from './agent.js';
 import {renderTeam} from './team.js';
+import {renderTelegram} from './telegram.js';
 import {extensionUI, intent} from './extensions.js';
 import {renderControls} from './controls.js';
 import {renderVoice, micButton, speakButton} from './voice.js';
@@ -71,6 +72,7 @@ function orbit(){
 let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
 const messages={
+  usage_pending:'Расход по прошлому запросу ещё не подтверждён. Если работа уже завершена, откройте «Система» и сверьте незакрытые резервы. Не повторяйте запрос.',
   agent_exists:'Есть незавершённое задание. Откройте «Агент», чтобы продолжить или очистить его.',
   invalid_source:'Проверьте HTTPS-адреса. Для исследования нужны от 2 до 5 разных страниц без параметров и якорей.',
   search_failed:'Поиск не ответил в формате JSON. Проверьте адрес /search и разрешённые форматы SearXNG.',
@@ -90,7 +92,7 @@ const messages={
   revision_failed:'Координатор отклонил ответ и после доработки. Проверьте замечания перед новым запуском.',
   invalid_background:'Для фоновой работы выберите локальную модель и подтвердите запуск.',
   invalid_schedule:'Проверьте время, интервал и число запусков.',invalid_dependency:'Выберите до восьми разных заданий из очереди.',
-  queue_full:'В очереди нет места. Удалите завершённые задания.',job_referenced:'Сначала удалите зависимые задания.',
+  queue_full:'Очередь заполнена. Дождитесь завершения работы или остановите ненужные задания.',job_referenced:'Сначала удалите зависимые задания.',
   agent_interrupted:'Работа прервана. Автоматического повтора не будет.',dependency_failed:'Предыдущее задание не завершилось успешно.',
   project_unknown:'Связь с исполнителем прервалась. Проверьте результат, прежде чем повторить действие.',
   project_offline:'Исполнитель проекта недоступен. Проверьте сервис project.',
@@ -105,7 +107,8 @@ const messages={
   no_tools:'Сервер не предоставил инструменты.',remote_failed:'Проверьте HTTPS-адрес, доступ и протокол MCP.',
   extension_failed:'Проверьте источник, формат и доступность исполнителя.',invalid_extension:'Проверьте имя, адрес и параметры расширения.',
   invalid_skill_metadata:'Ожидается заголовок с name и description. Для текста без заголовка задайте имя.',
-  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
+  budget_exhausted:'Проверьте лимит ответа для этого запроса и общий лимит токенов в разделе «Система».',
+  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
 const explain=e=>messages[e.message]||'Операция не выполнена: '+e.message;
 async function api(op,data={},delta){
   const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'1'},body:JSON.stringify({op,data})});
@@ -146,6 +149,9 @@ let sidebar;
 async function mount(){
   sidebar=navigation({el,div,button,icon,api,go,pages,explain});
   const {aside,menu,backdrop,dialog}=sidebar;
+  const refreshContext=()=>$('chat-context')?.refresh();
+  dialog.addEventListener('close',refreshContext);
+  window.addEventListener('focus',refreshContext);
   const head=el('header',{className:'row spread'},row(menu,el('h1',{id:'title'})),el('span',{id:'mode',className:'pill'}));
   const view=div('stack');view.id='content';
   $('root').replaceChildren(el('div',{id:'shell'},aside,backdrop,el('main',{},head,view),dialog));
@@ -202,7 +208,7 @@ async function go(key,link){
           link('Supertonic 3 · Open RAIL-M','https://huggingface.co/supertone-oss-archive/supertonic-3/blob/aafc6e32416a594460b32413efc49d7fe4ce6d46/LICENSE')),row(install)));
       }
     }
-    else if(key==='security')security(view);
+    else if(key==='security')await security(view);
     else await renderControls(key,view,helpers);
   }catch(e){view.replaceChildren(div('panel stack',div('failure',explain(e)),button('Повторить',()=>go(key))))}
   finally{view.removeAttribute('aria-busy')}
@@ -265,10 +271,82 @@ function models(view){
 async function chat(view,requested){
   const ui={api,el,row,div,stack,panel,button,field,input,select,h,muted,toast,go,explain,config,sidebar};
   const thread=div('thread');
-  function watch(text){
+  // Private recall is a local answer, never a provider turn or an implicit draft.
+  async function recall(input,send,temporary){
+    const text=input.value.trim();
+    const query=text.replace(/\s+/g,' ').replace(/^(?:пожалуйста|please),? /i,'')
+      .replace(/^напомни(?: мне)?(?:, | (?=какие (?:у меня|мои) ))/i,'')
+      .replace(/^какие мои /i,'мои ').replace(/^напомни мне /i,'напомни ')
+      .replace(/^(что (?:ты )?знаешь) про меня/i,'$1 обо мне')
+      .replace(/^remind me (?:of |about )?my /i,'my ')
+      .replace(/^what is next for /i,"what's next for ")
+      .replace(/^(что дальше|какой следующий шаг) (?:для|в) /i,'$1 по ');
+    const ru=/^(?:что (?:ты )?помнишь|что (?:ты )?знаешь (?:обо мне|о моих)|на ч[её]м (?:мы )?остановились|что мы (?:решили|обсуждали)|(?:какие у меня|мои) (?:цели|проекты|предпочтения|интересы)|напомни (?:мои|на ч[её]м|что мы))(?:\s|[?.!,]|$)/i;
+    const en=/^(?:what do you remember|what do you know about (?:me|my)|where did we leave off|what did we (?:decide|discuss)|(?:what are )?my (?:goals|preferences|projects|interests))\b/i;
+    const next=/^(?:что у меня (?:дальше|в работе)(?:[?.!]| |$)|(?:что дальше|какой следующий шаг) по \S|what['’]s next for \S)/i;
+    if(!ru.test(query)&&!en.test(query)&&!next.test(query))return false;
+    if(temporary?.checked){toast('Память недоступна во временном чате. Откройте сохранённый чат.');return true}
+    pending=true;
+    if(send)send.disabled=true;
+    try{
+      const notes=await api('watch.context',{text:query});
+      if(!input.isConnected||temporary?.checked||input.value.trim()!==text)return true;
+      thread.querySelector('.empty')?.remove();
+      const answer=div('reply',muted('JARVIS · Память на сервере'));
+      if(notes.length)answer.append(recalled(notes));
+      else answer.append(div('bubble','В доступной памяти совпадений нет. Учитывать сохранённые чаты можно в настройках наблюдения.'));
+      input.value='';
+      thread.append(div('bubble mine',text),answer);
+      answer.scrollIntoView({block:'nearest'});
+    }catch(e){toast(explain(e))}
+    finally{pending=false;if(send)send.disabled=false}
+    return true;
+  }
+  function recalled(notes){
+    const box=div('stack recalled');
+    for(const note of notes){
+      const open=button(note.topic,()=>go('chat',{id:note.chat}),'ghost');
+      open.title='Открыть исходный чат';
+      box.append(div('memory-source',open,div('bubble',note.summary)));
+    }
+    return box;
+  }
+  async function watch(input,send){
+    const text=input.value;
     const match=text.trim().match(/^(?:\/watch|\/наблюдение|следи за|отслеживай|наблюдай за|мониторь)(?:\s+|$)([\s\S]*)/i);
-    if(match)sidebar.watch(match[1]);
-    return !!match;
+    if(match){sidebar.watch(match[1]);return true}
+    // Only the local parser decides whether this is a refusal.
+    const ru=/(?:^|\s)(?:не\s*интерес|не\s+(?:следи|отслеживай|показывай|предлагай|хочу\s+видеть|сообщай)|перестань\s+(?:следить|показывать)|останови\s+наблюдение|забудь\s+)/i;
+    const en=/\b(?:(?:not|no\s+longer)\s+interest|(?:stop|quit)\s+(?:track|follow|show|watch)|(?:do\s+not|don['’]t)\s+(?:track|follow|show|want\s+to\s+(?:see|follow|hear))|forget\s+)/i;
+    if(!ru.test(text)&&!en.test(text))return false;
+    pending=true;
+    if(send)send.disabled=true;
+    try{
+      let result=await api('watch.decline',{text});
+      if(result.status==='ignored'){
+        if(!input.isConnected||input.value!==text)return true;
+        // Review an unresolved owner request, not a quotation inside another task.
+        const request=text.trim().replace(/\s+/g,' ').replace(/^(?:пожалуйста|please),? /i,'')
+          .replace(/^(?:мне|меня|я|i(?: am|['’]m)?) /i,'').replace(/^(?:уже|больше) /i,'');
+        const trailingRefusal=/ (?:(?:мне|меня) (?:(?:уже|больше) )?не ?интерес(?:ен|на|но|ны|ует|уют)|no longer interests? me)[.!]*$/i;
+        return send&&(request.search(ru)===0||request.search(en)===0||trailingRefusal.test(request))?'review':false;
+      }
+      if(result.status==='confirm'){
+        const {id,revision,topic,pending:count}=result;
+        if(!input.isConnected||input.value!==text)return true;
+        if(!confirm(`Остановить наблюдение «${topic}» и удалить отложенные сообщения (${count})?`))return true;
+        result=await api('watch.decline',{text,id,revision});
+      }
+      if(result.status==='stopped'){
+        if(input.value===text)input.value='';
+        toast(`Больше не слежу за темой «${result.topic}».`);
+      }else{
+        toast('Выберите наблюдение, которое нужно остановить.');
+        sidebar.watch();
+      }
+    }catch(e){toast(explain(e))}
+    finally{pending=false;if(send)send.disabled=false}
+    return true;
   }
   if(!ready()){
     const saved=await sessions(ui,null,null,requested);
@@ -278,10 +356,10 @@ async function chat(view,requested){
     const reason=config?.blocked?'На сервере включён локальный режим.':config?.configured?'Выберите модель и разрешите отправку публичных сообщений.':'Подключите провайдера для первого сообщения.';
     const command=el('textarea',{placeholder:'Подключи MCP https://example.org/mcp',id:'draft',rows:2});
     observe(view,saved,ui,display,()=>false);
-    const run=()=>{if(watch(command.value))return;const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
+    const run=async()=>{if(pending||await watch(command)||await recall(command))return;const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
     command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run()}};
     view.append(div('empty',orbit(),h('Настройте JARVIS'),muted(reason),muted('Откройте «Настройки» → «Модели».'),
-      el('details',{},el('summary',{},'Подключить расширение без модели'),command,row(button('Открыть проверку',run)))));return;
+      el('details',{},el('summary',{},'Память, наблюдения и расширения без модели'),command,row(button('Открыть проверку',run)))));return;
   }
   const draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
   const tier=select('tier',Object.fromEntries(Object.entries(config.models).map(([id,name])=>[id,`${id.toUpperCase()} · ${name}`])));
@@ -294,12 +372,19 @@ async function chat(view,requested){
     if(turn.source){thread.append(notice(ui,turn));return}
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
     const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
-    thread.append(mine,div('reply',info,reply));
+    const answer=div('reply',info,reply);
+    thread.append(mine,answer);
+    if(turn.related?.length)answer.append(el('details',{className:'memory-links'},
+      el('summary',{},'Из прошлых обсуждений'),recalled(turn.related)));
     if(turn.jobs){
       reply.textContent='Работаю над поручением…';
       return;
     }
     function draw(){
+      if(turn.failed&&turn.related===null){
+        mine.textContent=turn.text;
+        answer.querySelector('.memory-links')?.remove();
+      }
       reply.textContent=turn.reply||'…';
       if(turn.failed)reply.append(div('failure',turn.failed));
       else if(turn.tokens!=null)meta.append(muted(`${fmt(turn.tokens)} токенов`),speakButton(turn.reply,helpers));
@@ -308,7 +393,7 @@ async function chat(view,requested){
   }
   const empty=div('empty',orbit(),h('Чем помочь?'));
   if(!saved.turns.length)thread.append(empty);else for(const turn of saved.turns)display(turn);
-  const send=button('',submit,'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
+  const send=button('',()=>submit(),'primary');send.id='send';send.ariaLabel=send.title='Отправить';send.append(icon('M12 20V4m-7 7 7-7 7 7'));
   const cloud=config.kind!=='local';
   if(cloud&&config.direct_send){
     draft.placeholder='Публичное сообщение в облако';
@@ -318,6 +403,7 @@ async function chat(view,requested){
   const plain=el('input',{id:'text-only',type:'checkbox',autocomplete:'off'});
   const basic=el('label',{className:'check'},plain,'Только текст, без инструментов');
   const {temporary}=saved;
+  const agentMode=()=>!temporary.checked&&!plain.checked&&!tools.selection().length;
   plain.onchange=()=>{tools.consume();tools.toggle.disabled=plain.checked};
   sidebar.tools.append(h('Текущий чат'),saved.bar,field('Модель',tier),basic,saved.context,tools.toggle,tools.sheet);
   let working=false,offer;
@@ -342,31 +428,38 @@ async function chat(view,requested){
   }
 
   draft.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit()}};
-  async function submit(){
-    if(pending||working||!draft.value.trim())return;
-    if(watch(draft.value))return;
-    const command=draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
+  async function submit(withContext=false){
+    if(pending||working||withContext&&!agentMode())return;
+    if(!draft.value.trim()){
+      if(withContext){draft.focus();toast('Напишите сообщение, чтобы найти похожие обсуждения.')}
+      return;
+    }
+    const watchResult=!withContext&&await watch(draft,send);
+    if(watchResult===true)return;
+    if(await recall(draft,send,temporary))return;
+    const command=!withContext&&draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
     if(command){
       const page=/research|исследование/i.test(command[1])?'research':/agent|агент/i.test(command[1])?'agent':'team';
       return go(page,draft.value.trim().slice(command[0].length));
     }
-    const link=intent(draft.value);if(link)return go('extensions',link);
+    const link=!withContext&&intent(draft.value);if(link)return go('extensions',link);
     if(!cloud&&/(?:запусти|создай|используй|подключи|поручи|привлеки|делегируй|распредели|раздай|собери|use|spawn|delegate).{0,70}(?:с[ау]багент|команд[ауе] агент|агентам|между агент|нескольк.{1,4} агент|subagents?)/i.test(draft.value))return go('team',draft.value);
     const text=draft.value;
     const selected=tools.selection(),choice=tier.value,isTemporary=temporary.checked,textOnly=plain.checked;
-    const useAgent=!textOnly&&!isTemporary&&!selected.length;
+    const useAgent=agentMode();
     let consent;
     if(cloud){
       pending=send.disabled=true;
-      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected)}
+      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected,{withContext,reviewDecline:watchResult==='review'})}
       catch(e){return toast(explain(e))}
       finally{pending=send.disabled=false}
       if(!consent||!view.isConnected||draft.value!==text||tier.value!==choice||selected!==tools.selection()||
         textOnly!==plain.checked||isTemporary!==temporary.checked)return;
     }
     const selectedTier=cloud?consent.tier:tier.value;
-    const turn={text,model:config.models[selectedTier],reply:''};
+    const turn={text:consent?.text??text,model:config.models[selectedTier],reply:'',related:consent?.related};
     const selection=saved.request(),manual=tools.consume();
+    if(selected.length)$('chat-context')?.refresh();
     const automatic=!cloud&&useAgent;
     const interactive=cloud&&useAgent;
     offer?.remove();
@@ -377,6 +470,7 @@ async function chat(view,requested){
       const request={tier:selectedTier,text:turn.text,class:'public',destination:{kind:config.kind,base_url:config.base_url,model:turn.model}};
       if(consent?.direct)request.direct_send=true;
       if(interactive){
+        if(consent.recall)request.recall=consent.recall;
         const {items:selected,background,revision}=consent;
         if(background){
           const started=await api('jobs.cloud',{...request,session:selection,selected,background,revision});
@@ -418,12 +512,35 @@ async function chat(view,requested){
         window.scrollTo(0,document.body.scrollHeight);
       }
     }catch(e){
+      if(consent?.recall&&['stale_review','session_stale'].includes(e.message)){
+        turn.text=text;turn.related=null;
+        $('chat-context')?.refresh();
+      }
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
-      if((interactive||e.message==='session_stale'||e.message==='stale_review')&&!draft.value)draft.value=turn.text;
+      if((interactive||['busy','usage_pending','session_stale','stale_review'].includes(e.message))&&!draft.value)draft.value=text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
   const composer=div('panel compose',draft,mic,send);
   view.append(div('chat',thread,composer));
+  if(cloud){
+    const context=button('Из прошлых чатов',()=>submit(true));
+    context.id='chat-context';context.ariaHasPopup='dialog';context.hidden=true;
+    context.prepend(icon('M3 4v6h6 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2'));
+    context.refresh=async()=>{
+      if(!agentMode()){context.hidden=true;return}
+      try{
+        const {history}=await api('watch.focus');
+        context.hidden=!history||!agentMode();
+        if(!history){
+          const review=view.querySelector('#cloud-confirm[open]');
+          if(review?.querySelector('.memory-preview'))review.dispatchEvent(new Event('cancel',{cancelable:true}));
+        }
+      }catch{context.hidden=true}
+    };
+    temporary.addEventListener('change',context.refresh);
+    draft.after(context);
+    context.refresh();
+  }
   if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
   else if(cloud){
     const state=await api('agent.status');
@@ -476,11 +593,14 @@ function security(view){
       }else{session=result;toast('Настройки безопасности сохранены');await go('security')}
     }catch(e){toast(explain(e))}
   });
+  const telegram=el('fieldset',{id:'telegram',className:'panel stack',ariaLabel:'Telegram'});
   view.append(panel(h('Защита аккаунта'),muted('Владелец · один активный сеанс. Повторный вход завершит предыдущий.'),
     field('Текущий пароль',pass),session.twofactor?field('Код приложения',code):null,
     row(div('pill',session.twofactor?'2FA включена':'2FA выключена'),session.twofactor?action('Отключить 2FA','otp.disable'):action('Настроить 2FA','otp.begin')),box,
     field('Новый пароль · от 12 символов',next),row(action('Сменить пароль','password'))),
+    telegram,
     panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Сохранённые чаты, фоновые задания и их результаты хранятся на сервере. История передаётся только локальной модели с вашего согласия. В режиме JARVIS она также видит доступные инструменты, имена специалистов и навыков.'),row(button('Настроить отправку',()=>go('models')))));
+  return renderTelegram(telegram,{api,el,div,row,button,field,input,muted});
 }
 try{session=await (await fetch('/session')).json();if(session.active)await mount();else login()}
 catch{ $('root').replaceChildren(div('auth',panel(h('Нет связи с сервером'),button('Повторить',()=>location.reload())))) }

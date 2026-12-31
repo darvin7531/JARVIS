@@ -93,7 +93,7 @@ def exercise(ok, request, wait, ref, restart, task):
     request('jobs.approve',ref(review),True)
     assert '782' in shared['events'][0]['result']
     ok('jobs.share',**ref(shared),**{'class':'public','text':'editor excerpt'})
-    assert wait(final,'done')['answer']=='published'
+    assert wait(final,'done')['answer']=='Lookup: updated [1]\n\nFormat: published'
     assert wait(first,'done')['tokens']==115 and not wait(second,'done')['selected']
     assert ok('ctl.summary')['usage']['inference']['used']==23*len(seen)
     first,second,final = run('auto',auto)

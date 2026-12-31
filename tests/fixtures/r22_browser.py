@@ -136,7 +136,21 @@ def exercise(state, peer):
         page.screenshot(path='target/r22-schedule.png',full_page=True)
         page.click('#job-cancel');page.wait_for_selector('#job-delete')
         assert any(x['status']=='cancelled' for x in ok('jobs.list')) and len(Model.seen)==2
-        assert not errors,errors
+        # Fill the queue with future work so the oldest finished investigation moves to the archive.
+        task={'class':'public','goal':'Проверка архива','tier':'t2','max_output':256,'steps':2,
+              'selected':[dict(builtin='memory',host='web')],'grants':[],
+              'destination':dict(kind='local',base_url=f'http://127.0.0.1:{peer.server_port}/v1',model='lab')}
+        for count in (12,12,12,12,12,2):
+            ok('jobs.add',task=task,background=True,at=at,after=[],count=count,interval=60)
+        assert len(ok('jobs.list'))==64
+        page.get_by_role('button',name='Архив',exact=True).click()
+        expect(page.get_by_text('Архив · 1',exact=True)).to_be_visible()
+        expect(page.locator('#agent-answer')).to_have_text(ANSWER)
+        expect(page.locator('#job-delete')).to_be_disabled()
+        page.screenshot(path='target/r43-archive.png')
+        page.get_by_role('button',name='К очереди',exact=True).click()
+        expect(page.get_by_text('Архив · 1',exact=True)).to_be_hidden()
+        assert len(Model.seen)==2 and not errors,errors
         browser.close()
 
 

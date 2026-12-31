@@ -4,3 +4,19 @@
 .watch-notice .bubble{margin:0;padding:0;white-space:pre-wrap}
 .watch-notice a{color:var(--text);text-decoration:underline;text-underline-offset:3px}
 .watch-notice a:hover{color:var(--accent)}
+.compose #chat-context{margin-right:auto;gap:6px;border-radius:20px}
+.compose #chat-context:not(:disabled):hover{color:var(--accent)}
+.compose:has(.danger) #chat-context{display:none}
+@media(max-width:680px){
+  .compose:has(#chat-context:not([hidden])){flex-wrap:wrap}
+  .compose:has(#chat-context:not([hidden])) #draft{flex-basis:100%}
+}
+.memory-preview{border-left:2px solid var(--accent);padding-left:12px;min-width:0}
+.memory-preview button[aria-pressed=true]{color:var(--accent);background:var(--soft)}
+.memory-excerpt{flex:1 1 140px;min-width:0;overflow-wrap:anywhere;white-space:pre-wrap;unicode-bidi:plaintext}
+.memory-links{margin-top:10px;color:var(--muted);max-width:100%}
+.memory-links summary{cursor:pointer}
+.recalled{margin-top:8px;overflow-wrap:anywhere;min-width:0}
+.memory-source{border-left:2px solid var(--accent);padding-left:12px;min-width:0}
+.memory-source button{padding:4px 0;color:var(--accent);font-weight:600;white-space:normal;text-align:left}
+.memory-source .bubble{margin:0;padding:4px 0;white-space:pre-wrap;color:var(--text)}

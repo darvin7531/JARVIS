@@ -10,7 +10,12 @@ export JARVIS_ORIGIN=${JARVIS_ORIGIN:-http://127.0.0.1:8787}
 export JARVIS_HOST=${JARVIS_ORIGIN#*://}
 unset COMPOSE_PROFILES
 compose() { docker compose --env-file /dev/null -p "${COMPOSE_PROJECT_NAME:-jarvis-web}" -f compose.yaml "$@"; }
-all() { compose --profile ollama "$@"; }
+all() { compose --profile ollama --profile browser "$@"; }
+start_browser() {
+    local image="$JARVIS_IMAGE-browser"
+    docker image inspect "$image" >/dev/null 2>&1 || compose --profile browser build browser
+    up browser
+}
 up() { compose up -d --wait --wait-timeout 60 "$@"; }
 model=qwen3:4b-instruct-2507-q4_K_M
 digest=0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0
@@ -41,6 +46,12 @@ case ${1:-} in
     trap - EXIT
     printf 'Ollama ready: http://127.0.0.1:11434/v1 · jarvis-tools:latest\n' ;;
   ollama-off) disable ;;
+  browser)
+    [[ -n $(compose ps -q panel) ]] || { printf 'Start the panel first.\n' >&2; exit 1; }
+    start_browser ;;
+  browser-off)
+    all rm --stop --force browser
+    compose run --rm -T --no-deps --entrypoint rm browser -f /run/browser/worker.sock ;;
   init|build)
     sha256sum --strict -c SHA256SUMS
     work=$(mktemp -d .web.XXXXXXXX)
@@ -60,9 +71,10 @@ case ${1:-} in
   invite) compose exec -T panel cat /data/private/invite ;;
   up)
     # A stopped sidecar retains the opt-in across releases; its volume alone does not.
+    if [[ -n $(all ps -aq browser) ]]; then start_browser; fi
     sidecar=$(all ps -aq ollama)
     if [[ -n $sidecar ]]; then
-        all up -d --wait --wait-timeout 60
+        compose --profile ollama up -d --wait --wait-timeout 60
         has_model && all exec -T ollama ollama show jarvis-tools:latest >/dev/null || {
             printf 'Run bash start.sh ollama to repair or bash start.sh ollama-off to disable.\n' >&2
             exit 1
@@ -73,5 +85,5 @@ case ${1:-} in
   stop) all stop ;;
   pause) compose stop core ;;
   status) all ps ;;
-  *) printf 'Usage: bash start.sh init|invite|status|stop|up|pause|build|ollama|ollama-off\n' >&2; exit 2 ;;
+  *) printf 'Usage: bash start.sh init|invite|status|stop|up|pause|build|ollama|ollama-off|browser|browser-off\n' >&2; exit 2 ;;
 esac

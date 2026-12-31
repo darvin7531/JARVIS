@@ -52,9 +52,34 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+  browser:
+    <<: *runtime
+    profiles: [browser]
+    image: ${JARVIS_IMAGE}-browser
+    runtime: jarvis-runsc
+    network_mode: none
+    volumes: [browser_socket:/run/browser]
+    cpus: 1.0
+    mem_limit: 896m
+    memswap_limit: 896m
+    entrypoint: ["/usr/bin/python3", "-I", "/opt/web/browser_worker.py"]
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM ghcr.io/cloudflare/kitesurf@sha256:1eb607fb2cf06866323eb72e911829c3ca9c682eebea15d3460013e7d5d0ee67 AS kitesurf
+        FROM ${JARVIS_IMAGE}
+        COPY --from=kitesurf /usr/local/bin/workerd /usr/local/bin/workerd
+        COPY --from=kitesurf /opt/kitesurf /opt/kitesurf
+        COPY --from=kitesurf /usr/share/doc/kitesurf /usr/share/doc/kitesurf
+        USER 10001:10001
+    healthcheck:
+      test: [CMD, /usr/bin/python3, -I, /opt/web/browser_worker.py, health]
+      interval: 10s
+      timeout: 4s
+      retries: 5
   panel:
     <<: *runtime
-    volumes: [state:/data, stdio:/run/stdio:ro, project_socket:/run/project:ro]
+    volumes: [state:/data, stdio:/run/stdio:ro, project_socket:/run/project:ro, browser_socket:/run/browser:ro]
     depends_on:
       stdio:
         condition: service_healthy
@@ -91,4 +116,5 @@ volumes:
   stdio:
   workspace:
   project_socket:
+  browser_socket:
   ollama:

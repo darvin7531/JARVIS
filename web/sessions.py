@@ -7,6 +7,7 @@ import sqlite3
 import stat
 import time
 
+import interests
 from extensions import require
 
 
@@ -67,6 +68,7 @@ def revision(value):
 
 class Sessions:
     def __init__(self, state):
+        self.changed = None
         path = state / 'sessions.sqlite3'
         fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
@@ -97,6 +99,8 @@ class Sessions:
                 chat TEXT PRIMARY KEY, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
         ''')
+        if 'watch_id' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
+            self.db.execute('ALTER TABLE watch_notices ADD COLUMN watch_id TEXT')
 
     async def close(self, app):
         self.db.close()
@@ -159,6 +163,8 @@ class Sessions:
             if op == 'session.delete':
                 require(not self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(chat['id'],)).fetchone(),'busy')
                 self.db.execute('DELETE FROM chats WHERE id=?', (chat['id'],))
+                if self.changed:
+                    self.changed()
                 return True
             title = data['title']
             require(isinstance(title, str) and 1 <= len(title.strip()) <= 96 and title.isprintable(),
@@ -167,7 +173,7 @@ class Sessions:
                             (title.strip(), time.time(), chat['id']))
             return self.get(chat['id'])
 
-    def begin(self, data, selection):
+    def begin(self, data, selection, *, owner_length=None):
         require(type(selection) is dict and set(selection) == {'id','revision','context'}, 'invalid_request')
         context = selection['context']
         require(type(context) is bool and data.get('class') == 'public', 'invalid_request')
@@ -175,13 +181,14 @@ class Sessions:
         require(type(dest) is dict and (not context or dest.get('kind') == 'local'), 'invalid_request')
         prompt = data.get('text')
         require(isinstance(prompt, str) and prompt.strip() and len(prompt.encode()) <= 32768, 'invalid_prompt')
+        owner_text = prompt[:owner_length]
         identity = selection['id']
         rev = revision(selection['revision'])
         total, count = self.db.execute('SELECT coalesce(sum(bytes),0),count(*) FROM chats').fetchone()
         if identity is None:
             require(rev == 0, 'session_stale')
             require(count < 256, 'sessions_full')
-            chat = dict(id=secrets.token_urlsafe(18), title=' '.join(prompt.split())[:72],
+            chat = dict(id=secrets.token_urlsafe(18), title=' '.join(owner_text.split())[:72],
                         revision=0, count=0, bytes=0)
         else:
             chat = self.get(identity, rev)
@@ -196,7 +203,7 @@ class Sessions:
             pairs, compacted = project([dict(row) for row in rows], prompt)
             data['history'] = pairs
 
-        def commit(reply, tokens, jobs=None):
+        def commit(reply, tokens, jobs=None, *, on_turn=None):
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
@@ -207,14 +214,26 @@ class Sessions:
                 require(changed.rowcount == 1, 'session_stale')
                 self.db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',
                     (chat['id'],chat['count']+1,dest['model'],tokens,prompt,reply))
+                if owner_length is not None:
+                    # Preserve the reviewed message, but never learn its quoted material as a new decision.
+                    self.db.execute('UPDATE interest_turns SET owner_length=? WHERE chat=? AND seq=?',
+                                    (owner_length,chat['id'],chat['count']+1))
                 if jobs:
                     self.db.execute('INSERT INTO chat_work VALUES(?,?,?)',
                                     (chat['id'],chat['count']+1,json.dumps(jobs)))
-                return dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
+                if on_turn:
+                    # A channel must acknowledge its inbound event in this same transaction.
+                    on_turn(chat['id'],chat['count']+1)
+                meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
+            if not data.get('attachments') and not data.get('files'):
+                interests.observe(self.db,chat['id'],chat['count']+1,owner_text)
+                if self.changed:
+                    self.changed()
+            return meta
         return commit
 
 
-def notice(db,topic,updates,now):
+def notice(db,topic,updates,now,*,watch_id=None):
     """Append assistant-only turns and their provenance inside the snapshot transaction."""
     total,count = db.execute('SELECT coalesce(sum(bytes),0),count(*) FROM chats').fetchone()
     chat = db.execute("""SELECT * FROM chats WHERE id IN (SELECT chat FROM watch_notices)
@@ -234,7 +253,8 @@ def notice(db,topic,updates,now):
             chat = dict(id=key,count=0,bytes=0)
         key,seq = chat['id'],chat['count']+1
         db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',(key,seq,'JARVIS',0,topic,reply))
-        db.execute('INSERT INTO watch_notices(chat,seq,source,created) VALUES(?,?,?,?)',(key,seq,item['url'],now))
+        db.execute('INSERT INTO watch_notices(chat,seq,source,created,watch_id) VALUES(?,?,?,?,?)',
+                   (key,seq,item['url'],now,watch_id))
         db.execute('UPDATE chats SET updated=?,count=?,revision=revision+1,bytes=bytes+? WHERE id=?',
                    (time.time(),seq,length,key))
         chat = dict(id=key,count=seq,bytes=chat['bytes']+length)
@@ -254,6 +274,9 @@ def deliver(db, job):
         first = json.loads(rows[0]['progress'])
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
+    elif any(r['error']=='usage_pending' for r in rows):
+        reply = ('Задание не завершено. Расход токенов не подтверждён. '
+                 'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
     else:
         error = next((r['error'] for r in rows if r['status']=='failed'),None)
         reply = ('Задание не завершено: '+error+'. Проверьте ход работы в очереди.' if error

@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 import time
 
+import web_browser
 from autonomy import automatic_read
 from extensions import require
 from mcp_remote import ToolReportedError
@@ -60,6 +61,8 @@ class Agent:
         return self.worker is not None and not self.worker.done()
 
     def invalidate(self):
+        if self.state['events'] and self.state['events'][-1].get('owner_excerpt'):
+            self.state['events'][-1].pop('result', None)
         ticket = self.state.pop('ticket', None)
         if ticket:
             self.extensions.pending.pop(ticket, None)
@@ -122,6 +125,8 @@ class Agent:
                 and (config['kind']=='local' or config['has_key']), 'invalid_provider')
         require((config['kind'],config['base_url'],config['models'][self.state['tier']]) ==
                 (dest['kind'],dest['base_url'],dest['model']), 'provider_changed')
+        if self.save_turn and config['max_output'] < self.call['max_output']:
+            self.call['max_output'] = self.state['max_output'] = config['max_output']
 
     def observation(self, value):
         require(isinstance(value, str) and value.strip(), 'invalid_request')
@@ -131,7 +136,7 @@ class Agent:
         self.observations.append(row)
         event.update(shared=value, status='sent')
 
-    async def execute(self, core):
+    async def execute(self, core, excerpt=None):
         await self.check_provider(core)
         state = self.state
         event = state['events'][-1]
@@ -139,8 +144,20 @@ class Agent:
         self.executing = True
         try:
             async with asyncio.timeout(70):
-                result = await self.extensions.execute(core, self.session, {'ticket':state.pop('ticket')},
-                                                       purpose='agent.approve')
+                ticket = {'ticket':state.pop('ticket')}
+                if event.get('read_failed'):
+                    # Resume the same charged read. This ticket cannot dispatch a tool.
+                    self.extensions.take(self.session, 'agent.excerpt', ticket)
+                    await self.extensions.online(core)
+                    result = excerpt
+                else:
+                    result = await self.extensions.execute(core, self.session, ticket,
+                                                           purpose='agent.approve', excerpt=excerpt)
+        except web_browser.PageUnavailable:
+            self.check_time()
+            event.update(status='review', needs_tab=True, read_failed=True)
+            state.update(status='review', ticket=self.extensions.issue(self.session, 'agent.excerpt', None))
+            return
         except ToolReportedError:
             # Never forward the peer's diagnostics. A new request still needs its own grant.
             event['error'] = 'tool_reported_error'
@@ -149,12 +166,14 @@ class Agent:
             state['notice'] = 'uncertain_result'
             raise
         except Exception as error:
-            if isinstance(error, ValueError) and str(error) in ('tool_budget','local_only','stale_review','disabled'):
+            if isinstance(error, ValueError) and str(error) in ('tool_budget','usage_pending','local_only','stale_review','disabled'):
                 raise
             raise ValueError('uncertain_result') from None
         finally:
             self.executing = False
         self.check_time()
+        if excerpt is not None:
+            event.update(owner_excerpt=True, label='Браузер / Выдержка владельца')
         event['result'] = result
         if event['auto'] and state['destination']['kind']=='local':
             try:
@@ -167,11 +186,11 @@ class Agent:
         event['status'] = 'share'
         state.update(status='share', ticket=secrets.token_urlsafe(24))
 
-    async def run(self, core, approved):
+    async def run(self, core, approved, excerpt=None):
         state = self.state
         try:
             if approved:
-                await self.execute(core)
+                await self.execute(core, excerpt)
             while state['status'] == 'running':
                 self.check_time()
                 catalog = self.extensions.catalog(self.selected) if self.selected else {}
@@ -214,6 +233,8 @@ class Agent:
                 require(identity not in self.seen, 'repeated_call')
                 self.seen.add(identity)
                 review = await self.extensions.propose(core, self.session, item, args, purpose='agent.approve')
+                if item == dict(builtin='browser') and web_browser.needs_tab(state['goal']):
+                    review['needs_tab'] = True
                 state['ticket'] = review.pop('ticket')
                 self.check_time()
                 # Cloud chat may read these locally, never disclose the result without review.
@@ -238,10 +259,10 @@ class Agent:
                 reason = str(error) if isinstance(error,ValueError) and str(error) in specific else 'agent_failed'
             self.finish('failed', reason)
 
-    def launch(self, core, approved=False):
+    def launch(self, core, approved=False, excerpt=None):
         self.state.update(status='running')
         self.state.pop('notice', None)
-        self.worker = asyncio.create_task(self.run(core, approved))
+        self.worker = asyncio.create_task(self.run(core, approved, excerpt))
         return self.state
 
     async def prepare(self, core, session, data, *, specialist=None, brief=None, config=None):
@@ -326,10 +347,17 @@ class Agent:
             self.observation(data['text'])
             self.invalidate()
             return self.launch(core)
+        if op=='agent.approve' and set(data)=={'id','ticket','excerpt'}:
+            require(state['status']=='review' and state['events'][-1]['name']=='browser','stale_review')
+            value = data['excerpt']
+            require(isinstance(value,str) and value.strip() and len(value)<=8000,'invalid_request')
+            require(len(value.encode())<=16384,'too_large')
+            return self.launch(core, approved=True, excerpt=value)
         require(state['status']=='review' and set(data)=={'id','ticket'}, 'stale_review')
         if op=='agent.reject':
             self.finish('cancelled')
             state['events'][-1]['status'] = 'rejected'
             return state
         require(op=='agent.approve', 'invalid_request')
+        require(not state['events'][-1].get('needs_tab'), 'stale_review')
         return self.launch(core, approved=True)

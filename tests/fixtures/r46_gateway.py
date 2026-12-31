@@ -1,0 +1,241 @@
+"""One bot, one owner, one durable turn. No external traffic or inference."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'web'))
+import telegram
+from extensions import Extensions
+from jobs import Jobs
+from sessions import Sessions
+
+TOKEN = '123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi'
+BOT = dict(id=123456789,username='JarvisFixtureBot')
+USER = 12345678
+
+
+def update(n,text,who=USER):
+    message = dict(message_id=n,date=int(time.time()),chat=dict(type='private',id=who),text=text)
+    message['from'] = dict(id=who,is_bot=False,first_name='Test')
+    return dict(update_id=n,message=message)
+
+
+class Gateway(unittest.IsolatedAsyncioTestCase):
+    def open(self):
+        self.sessions = Sessions(self.path)
+        self.db = self.sessions.db
+        self.addCleanup(self.db.close)
+        self.jobs = Jobs(self.db,Extensions(self.path,'http://127.0.0.1'),self.core,lambda:False)
+        self.bot = telegram.Telegram(self.path,self.sessions,self.jobs,self.core)
+
+    async def core(self,op,data):
+        if op=='provider':
+            return self.config
+        self.assertEqual(op,'panel.online')
+        return self.online
+
+    async def api(self,op,**args):
+        if op!='status':
+            args.setdefault('revision',self.status['revision'])
+        self.status = await self.bot.handle('telegram.'+op,args,self.core)
+        self.assertNotIn(TOKEN,str(self.status))
+        return self.status
+
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        self.config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
+                           base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)
+        self.online = True
+        self.open()
+        policy = self.jobs.autonomy
+        policy.save(dict(revision=0,mode='independent',limit=2,reads=[],specialists=False,replan=False,
+                         current=policy.describe(self.config)['current']),self.config,self.jobs)
+        self.identify = self.enterContext(patch.object(telegram.api,'identify',return_value=BOT))
+        self.send = self.enterContext(patch.object(telegram.api,'send'))
+        await self.api('status')
+        await self.api('connect',token=TOKEN)
+        link = (await self.api('begin'))['link']
+        await self.bot.receive(update(40,'/start '+link.split('start=')[1]))
+        candidate = (await self.api('status'))['candidate']
+        self.assertEqual(candidate['id'],USER)
+        await self.api('confirm',request=candidate['request'])
+        self.assertFalse(self.status['enabled'])
+        await self.api('save',enabled=True,notices=False,current=self.status['current'])
+
+    async def test_only_linked_chat_and_no_replay_after_restart(self):
+        await self.bot.receive(update(41,'not ours',who=12345679))
+        group = update(42,'group')
+        group['message']['chat']['type'] = 'group'
+        await self.bot.receive(group)
+        self.assertFalse(self.jobs.rows())
+        event = update(43,'What changed?')
+        await self.bot.receive(event)
+        work, = self.db.execute('SELECT * FROM chat_work').fetchall()
+        chat = self.sessions.get(work['chat'])
+        self.assertEqual(chat['title'],'Telegram')
+        mapped = self.db.execute('SELECT job FROM telegram_jobs WHERE bot=? AND update_id=?',
+                                 (BOT['id'],43)).fetchall()
+        self.assertCountEqual([row[0] for row in mapped],json.loads(work['jobs']))
+        self.db.close()
+        self.open()
+        await self.bot.receive(event)
+        self.assertEqual(len(self.jobs.rows()),len(json.loads(work['jobs'])))
+        for job in json.loads(work['jobs']):
+            self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='Only once',tokens=7))
+        await self.bot.flush()
+        await self.bot.flush()
+        self.send.assert_awaited_once_with(TOKEN,USER,'Only once')
+        self.assertEqual(self.sessions.get(chat['id'])['count'],1)
+        self.assertNotIn(TOKEN,self.path.joinpath('sessions.sqlite3').read_bytes().decode('latin1'))
+
+    async def test_revoke_cancels_pending_and_discards_late_reply(self):
+        await self.bot.receive(update(41,'stop this'))
+        revision = self.status['revision']
+        self.online = False
+        await self.api('unlink')
+        self.assertIsNone(self.status['linked'])
+        self.assertTrue(self.jobs.rows())
+        self.assertTrue(all(row['status']=='cancelled' for row in self.jobs.rows()))
+        self.online = True
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.api('save',revision=revision,enabled=True,notices=True,current=self.status['current'])
+        await self.bot.receive(update(42,'ignore'))
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        await self.api('disconnect')
+        self.assertFalse(self.status['bot'])
+        self.assertFalse((self.path/'telegram-token.json').exists())
+
+    async def test_revoke_while_checking_provider(self):
+        original = self.bot.core
+        async def revoke(op,data):
+            if op=='provider':
+                await self.api('unlink')
+            return await original(op,data)
+        self.bot.core = revoke
+        await self.bot.receive(update(41,'do not queue'))
+        self.assertFalse(self.jobs.rows())
+        self.send.assert_not_awaited()
+
+    async def test_notices_are_separate_and_never_include_contents(self):
+        from sessions import notice
+        def add():
+            with self.db:
+                notice(self.db,'private topic',[dict(text='sensitive',url='https://news.example/')],42)
+        add()
+        await self.api('save',enabled=False,notices=True,current=None)
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        await self.bot.receive(update(42,'not for cloud'))
+        self.assertFalse(self.jobs.rows())
+        add()
+        await self.bot.flush()
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        token,chat,text = self.send.await_args.args
+        self.assertEqual((token,chat),(TOKEN,USER))
+        self.assertNotRegex(text,'private|sensitive|news.example')
+
+    async def test_dropped_send_is_not_replayed(self):
+        await self.bot.receive(update(41,'question'))
+        for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+            self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='reply',tokens=7))
+        self.send.side_effect = ValueError('telegram_unavailable')
+        with self.assertRaisesRegex(ValueError,'telegram_unavailable'):
+            await self.bot.flush()
+        self.db.close()
+        self.open()
+        await self.bot.flush()
+        self.send.assert_awaited_once_with(TOKEN,USER,'reply')
+
+    async def test_relink_during_delivery_never_forwards_old_reply(self):
+        await self.bot.receive(update(41,'first account'))
+        for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+            self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='old reply',tokens=7))
+        async def change_account(op,data):
+            self.assertEqual(op,'panel.online')
+            await self.api('unlink')
+            link = (await self.api('begin'))['link']
+            await self.bot.receive(update(42,'/start '+link.split('start=')[1],who=12345679))
+            request = (await self.api('status'))['candidate']['request']
+            await self.api('confirm',request=request)
+            await self.api('save',enabled=True,notices=False,current=self.status['current'])
+            return True
+        self.bot.core = change_account
+        await self.bot.flush()
+        self.bot.core = self.core
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        self.assertEqual(self.status['linked']['user'],12345679)
+
+    async def test_task_notices_without_chat_or_watch_content(self):
+        def finish(key):
+            self.jobs.enqueue([(key,dict(goal='private goal'),0,[],None)])
+            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='sensitive',tokens=8))
+        finish('earlier')
+        self.assertFalse(self.status['tasks'])
+        await self.api('save',enabled=False,notices=False,tasks=True,current=None)
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        finish('later')
+        self.db.close()
+        self.open()
+        await self.bot.flush()
+        await self.bot.flush()
+        self.send.assert_awaited_once()
+        self.assertNotRegex(self.send.await_args.args[2],'private|sensitive|later')
+
+    async def test_disconnect_stops_polling(self):
+        self.bot.started = True
+        await self.api('disconnect')
+        try:
+            self.assertFalse(self.bot.tasks)
+        finally:
+            await self.bot.close(None)
+
+    async def test_no_hidden_provider_change(self):
+        self.config['models'] = dict(self.config['models'],t2='other')
+        await self.bot.receive(update(41,'not for other'))
+        self.assertFalse(self.jobs.rows())
+        self.assertFalse((await self.api('status'))['ready'])
+        policy = self.jobs.autonomy
+        policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,reads=[],
+                         specialists=False,replan=False,current=policy.describe(self.config)['current']),
+                    self.config,self.jobs)
+        changed = await self.api('status')
+        self.assertFalse(changed['ready'])
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.api('save',enabled=True,notices=True,current=changed['current'])
+        await self.api('save',enabled=False,notices=False,current=changed['current'])
+        self.assertTrue(self.status['ready'])
+        await self.api('save',enabled=True,notices=False,current=changed['current'])
+        await self.bot.receive(update(42,'now allowed'))
+        self.assertTrue(self.jobs.rows())
+
+    async def test_offline_pause_revokes_delivery(self):
+        await self.bot.receive(update(41,'pause'))
+        self.online = False
+        await self.api('save',enabled=False,notices=False,current=None)
+        self.assertFalse(self.status['enabled'])
+        self.assertTrue(all(j['status']=='cancelled' for j in self.jobs.rows()))
+        self.send.assert_not_awaited()
+
+    async def test_atomic_update_and_queue(self):
+        event = update(41,'once')
+        with patch.object(telegram.delivery,'track',side_effect=RuntimeError()):
+            with self.assertRaises(RuntimeError):
+                await self.bot.receive(event)
+        self.assertFalse(self.jobs.rows())
+        self.assertFalse(self.sessions.listing(''))
+        await self.bot.receive(event)
+        self.assertTrue(self.jobs.rows())
+
+
+if __name__=='__main__':
+    unittest.main(verbosity=2)

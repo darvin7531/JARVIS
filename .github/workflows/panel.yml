@@ -6,6 +6,28 @@ on:
 permissions:
   contents: read
 jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Isolated Kitesurf and rendered evidence
+        run: bash tests/fixtures/r45_kitesurf.sh
+      - name: Chromium owner-selected excerpt
+        if: ${{ !cancelled() }}
+        run: |
+          python3 -m pip install playwright==1.51.0
+          python3 -m playwright install --no-shell chromium
+          python3 tests/fixtures/r45_chromium.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: r45-chromium
+          path: target/r45-chromium-*.png
+          retention-days: 1
   panel:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -30,7 +52,19 @@ jobs:
           /usr/bin/python3 -I tests/fixtures/r17_oauth.py
           /usr/bin/python3 -I tests/fixtures/r17_skills.py
           /usr/bin/python3 -I tests/fixtures/r17_extensions.py
+          failed=0
+          python3 tests/fixtures/r43_budget.py || failed=1
+          for suite in tests/fixtures/r42_memory.py tests/fixtures/r43_{join,review,context,delivery,focus,queue,research}.py \
+                       tests/fixtures/r44_{language,longevity}.py tests/fixtures/r45_{agent,pages}.py \
+                       tests/fixtures/r46_{transport,pairing,delivery,gateway}.py \
+                       tests/fixtures/r47_{thread,content,routing}.py \
+                       tests/fixtures/r48_{origin,thread,content,feedback}.py; do
+            /usr/bin/python3 -I "$suite" || failed=1
+          done
           bash tests/fixtures/r30_cloud.sh
+          exit "$failed"
+      - name: Saved conversations and agent lifecycle
+        run: |
           python3 tests/fixtures/r28_research.py
           python3 tests/fixtures/r22_queue.py
           python3 tests/fixtures/r22_browser.py
@@ -68,4 +102,11 @@ jobs:
             target/r34-*.png
             target/r35-*.png
             target/r36-*.png
+            target/r37-*.png
+            target/r42-*.png
+            target/r43-*.png
+            target/r44-*.png
+            target/r45-*.png
+            target/r46-*.png
+            target/r47-*.png
           retention-days: 1

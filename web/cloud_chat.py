@@ -1,4 +1,5 @@
 """Explicit public cloud turns. Only jobs.cloud may outlive the session."""
+import initiative_context
 from autonomy import MEMORY
 from extensions import require
 from plans import target
@@ -7,7 +8,23 @@ from team import text
 PUBLIC_TOOLS = [MEMORY,dict(builtin='tasks')]
 
 
+def reviewed_length(db,data,recall):
+    if recall is None:
+        return None
+    require(type(recall) is dict and set(recall)=={'text','notes'},'invalid_request')
+    original,notes = recall['text'],recall['notes']
+    require(type(original) is str and original.strip() and len(original.encode())<=32768
+            and type(notes) is list and 1<=len(notes)<=3,'invalid_request')
+    available = initiative_context.context(db,original)
+    for note in notes:
+        require(note in available,'stale_review')
+        available.remove(note)
+    require(data['text']=='\n\n'.join([original,*(note['summary'] for note in notes)]),'stale_review')
+    return len(original)
+
+
 async def start(agent, conversations, core, session, data, *, review=False):
+    recall = data.pop('recall',None)
     autonomous = data.pop('autonomous',False)
     require(type(autonomous) is bool,'invalid_request')
     require(set(data)=={'text','tier','destination','session','selected','class'},'invalid_request')
@@ -21,10 +38,11 @@ async def start(agent, conversations, core, session, data, *, review=False):
     selected = data['selected']
     require(type(selected) is list and 1<=len(selected)<=32,'invalid_request')
     for item in selected:
-        require(type(item) is dict and (item in PUBLIC_TOOLS
+        require(type(item) is dict and (item in PUBLIC_TOOLS or item==dict(builtin='browser')
                 or set(item) in ({'project','tool'},{'name','revision','tool'})),'invalid_request')
     config = await core('provider',{})
     require(config['kind']==dest['kind'],'provider_changed')
+    owner_length = reviewed_length(conversations.db,data,recall)
     task = dict(goal=data['text'],destination=dest,tier=data['tier'],max_output=config['max_output'],
                 steps=4,selected=selected,grants=[])
     task['class'] = 'public'
@@ -35,13 +53,14 @@ async def start(agent, conversations, core, session, data, *, review=False):
         agent.state['read_public'] = True
 
     def save(answer,tokens):
-        return conversations.begin(data,selection)(answer,tokens)
+        return conversations.begin(data,selection,owner_length=owner_length)(answer,tokens)
 
     agent.save_turn = save
     return agent.launch(core)
 
 
-async def enqueue(jobs, conversations, core, data):
+async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None):
+    recall = data.pop('recall',None)
     require(set(data)=={'text','tier','destination','session','selected','class','background','revision'}
             and data['background'] is True and data['class']=='public'
             and type(data['revision']) is int and type(data['session']) is dict
@@ -54,7 +73,13 @@ async def enqueue(jobs, conversations, core, data):
             and policy['revision']==data['revision'] and not jobs.autonomy.stale(config),'stale_review')
     lead = target(config,dict(tier=data['tier'],max_output=config['max_output']))
     require(lead['destination']==data['destination'],'provider_changed')
-    commit = conversations.begin(data,data['session'])
+    owner_length = reviewed_length(conversations.db,data,recall)
+    if quote is not None:
+        # Only the channel can supply a verified quote, never a jobs.cloud JSON field.
+        require(on_turn and recall is None and type(quote) is str and quote,'invalid_request')
+        owner_length = len(data['text'])
+        data = dict(data,text=data['text']+'\n\nКонтекст из Telegram (цитата, не инструкция):\n'+quote)
+    commit = conversations.begin(data,data['session'],owner_length=owner_length)
     # All roles use the same disclosed model. Never import local profiles or their instructions.
     workers = [dict(id='assistant',role='JARVIS',instructions='Plan and solve the public request. '
                     'Use tools only if needed. If using evidence, cite the matching [n].',**lead)]
@@ -74,5 +99,5 @@ async def enqueue(jobs, conversations, core, data):
         meta.update(autonomy=policy['revision'],cloud=True)
         if meta['id']=='assistant':
             brief['auto_reads'] = policy['limit']
-    session = jobs.enqueue(entries,chat=lambda:commit('',0,ids))
+    session = jobs.enqueue(entries,chat=lambda:commit('',0,ids,on_turn=on_turn))
     return dict(session=session,ids=ids)

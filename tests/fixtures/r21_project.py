@@ -128,7 +128,8 @@ def project_plan(ok, post, task, policy):
         ok('jobs.share',**ref(share),**{'class':'public','text':value})
     wait(last,'done')
     chat=ok('session.open',id=launched['session']['id'])
-    assert chat['turns'][0]['reply']=='Finished' and 'private-field' not in str(chat)
+    # The peer deliberately omitted every citation at JOIN. Deliver the verified report instead.
+    assert chat['turns'][0]['reply']=='JARVIS: Ready [1] [2] [3] [4]' and 'private-field' not in str(chat),chat
     assert ok('ctl.summary')['usage']['tool']['used']==start+9
     print('R29: chat to isolated create, read, status, terminal receipt and delivered answer OK')
     info=ok('autonomy.get')
@@ -293,6 +294,8 @@ def browser():
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r21-terminal.png',full_page=True)
         assert not errors,errors
+        # The remaining checks are API-only; stop periodic settings reads racing the gateway lock.
+        page.goto('about:blank')
         policy = project_plan(ok,post,task,policy)
         item = dict(item,project=policy['revision'])
         # Kill only the disposable gateway after the isolated interpreter actually starts.

@@ -29,6 +29,7 @@ from extensions import Extensions, require
 from team import Team
 from agent import Agent
 from sessions import Sessions
+from telegram import Telegram
 from jobs import Jobs, READ_ONLY
 
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8'}
@@ -77,7 +78,7 @@ async def metrics(root):
 
 
 async def background_core(op, data):
-    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes','ctl.inbox'):
+    if op not in ('provider','panel.batch','panel.charge','panel.online','panel.node','ctl.notes','ctl.tasks','ctl.inbox'):
         raise ValueError('invalid_background')
     response = await invoke(None, op, data)
     result = json.loads(response.body)
@@ -118,6 +119,19 @@ async def invoke(request, op, data, review=None, save=None):
                 status = await proc.wait()
                 if status != 0 and 'error' not in result:
                     raise ValueError()
+                # Pending is workspace-wide. Check once per failed wave and keep successful turns.
+                failures = []
+                if op in ('chat', 'panel.batch'):
+                    replies = result['ok'] if op == 'panel.batch' and 'ok' in result else [result]
+                    failures = [r for r in replies if r.get('error') in ('budget_exhausted', 'provider_failed')]
+                elif op == 'panel.charge' and result.get('ok') is False:
+                    failures = [result]
+                if failures:
+                    health = json.loads((await invoke(request, 'ctl.system', {})).body)
+                    if health.get('ok', {}).get('pending'):
+                        for failure in failures:
+                            failure.pop('ok', None)
+                            failure['error'] = 'usage_pending'
                 if review and 'proposal' in result.get('ok', {}):
                     proposal = result['ok'].pop('proposal')
                     result['ok'].update(await review(proposal,result['ok']['tokens']))
@@ -164,6 +178,8 @@ async def api(request):
         session_id = owner.token
         response = await owner.account(request, op, data)
         if session_id != owner.token:
+            telegram.pair.clear()
+            telegram.panel.clear()
             jobs.plans.preview = None
             agent.forget()
             if team.active():
@@ -173,8 +189,29 @@ async def api(request):
         return response
     if not owner.authorized(request):
         return fail('login_required', 401)
+    # A heartbeat never refreshes the owner's login or enters the Core gate.
+    if op in ('panel.presence','panel.received'):
+        try:
+            return web.json_response({'ok':telegram.panel.handle(op,data)})
+        except ValueError:
+            return fail('invalid_request',400)
+        except sqlite3.Error:
+            return fail('session_storage',503)
     if op not in READ_ONLY and op not in ('session.seen','session.list','session.open'):
         owner.seen = time.monotonic()
+    if op.startswith('telegram.'):
+        session_id = owner.token
+        def authorized():
+            return owner.token==session_id and owner.authorized(request)
+        try:
+            result = await telegram.handle(op,data,background_core,authorized)
+            if not authorized():
+                return fail('login_required',401)
+            return web.json_response({'ok':result})
+        except (ValueError,OSError,sqlite3.Error,TypeError) as error:
+            allowed = {'telegram_token','telegram_webhook','telegram_unavailable','telegram_rejected',
+                       'invalid_request','stale_review','local_only'}
+            return fail(str(error) if str(error) in allowed else 'telegram_unavailable',409)
     if op == 'speech.install':
         # No client-supplied URLs, executable names or installation paths.
         if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
@@ -194,24 +231,41 @@ async def api(request):
                 and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
-    if op in ('watch.pause','watch.delete'):
+    if op in ('watch.pause','watch.delete','watch.decline','watch.context'):
         try:
-            return web.json_response({'ok':jobs.watches.handle(op,data,jobs.autonomy.saved['mode'])})
+            return web.json_response({'ok':jobs.watches.handle(op,data)})
+        except sqlite3.Error:
+            return fail('session_storage',503)
         except ValueError:
             return fail('stale_review',409)
     if op in READ_ONLY:
         try:
-            return web.json_response({'ok':await jobs.handle(op,data,None)})
+            result = await jobs.handle(op,data,None)
+            if op=='watch.badge' and telegram.settings['notices']:
+                # Keep the unread count; panel delivery already owns the notification.
+                for item in result['pending'] if data else result:
+                    item['routed'] = True
+            return web.json_response({'ok':result})
         except ValueError:
             return fail('stale_review',409)
     # Snapshot reads and notice acknowledgements never enter Core or yield to a writer.
     if op in ('session.list','session.open','session.seen'):
         try:
-            return web.json_response({'ok':conversations.handle(op,data)})
+            result = conversations.handle(op,data)
+            if op=='session.open' and result['turns']:
+                jobs.watches.relate(result['turns'][-1],data['id'])
+            return web.json_response({'ok':result})
         except sqlite3.Error:
             return fail('session_storage',503)
         except ValueError as exc:
             return fail('session_stale' if str(exc)=='session_stale' else 'invalid_request',409)
+    # Admission is symmetric: a foreground request must not race a metered watch.
+    # Cloud jobs are queued, so those can still be submitted while a watch is active.
+    if jobs.watches.busy() and op in (
+            'chat','agent.start','agent.chat','agent.approve','agent.share','jobs.approve','jobs.share',
+            'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
+            'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup'):
+        return fail('busy',429)
     if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog',
@@ -241,7 +295,8 @@ async def api(request):
         try:
             if op in ('chat','agent.chat','jobs.cloud') and 'direct_send' in data:
                 # A second tab may have restored confirmation since the draft was submitted.
-                require(data.pop('direct_send') is True and (await core('provider',{})).get('direct_send') is True,
+                require('recall' not in data and data.pop('direct_send') is True
+                        and (await core('provider',{})).get('direct_send') is True,
                         'stale_review')
                 if op=='chat':
                     require(not {'assistant','selected','autonomous'}.intersection(data),'invalid_grant')
@@ -312,7 +367,10 @@ async def api(request):
                     return dict(proposal=await extensions.propose(core,session_id,item,proposal['arguments']))
 
                 return await invoke(request,op,data,review,save)
-            return await invoke(request,op,data,save=save)
+            response = await invoke(request,op,data,save=save)
+            if op=='ctl.rules.resume' and response.status==200:
+                jobs.watches.resume_checks()
+            return response
         except sqlite3.Error:
             return fail('session_storage', 503)
         except Exception as error:
@@ -321,7 +379,7 @@ async def api(request):
                        'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
-                       'public_required','provider_changed','budget_exhausted','invalid_provider',
+                       'public_required','provider_changed','budget_exhausted','usage_pending','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
                        'offline_required','tool_budget','local_only','stale_review','invalid_extension',
                        'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',
@@ -359,13 +417,15 @@ def run():
     app.on_cleanup.append(team.close)
     app.on_cleanup.append(agent.close)
     app.on_startup.append(jobs.start)
+    app.on_startup.append(telegram.start)
+    app.on_cleanup.append(telegram.close)
     app.on_cleanup.append(jobs.close)
     app.on_cleanup.append(conversations.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
-    for name in ['app.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
+    for name in ['app.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',
                  'team.js', 'team.css', 'agent.js', 'agent.css', 'sessions.js', 'sessions.css', 'navigation.js', 'navigation.css',
                  'autonomy.js', 'autonomy.css', 'watch.js', 'watch.css', 'notices.js', 'notices.css',
                  'project.js', 'project.css', 'jobs.js', 'jobs.css', 'specialists.js', 'specialists.css',
@@ -424,4 +484,6 @@ if __name__ == '__main__':
         gate = asyncio.Lock()
         jobs = Jobs(conversations.db, extensions, background_core,
                     lambda: owner.profile and not (gate.locked() or agent.active() or team.active()))
+        telegram = Telegram(state,conversations,jobs,background_core)
+        conversations.changed = jobs.wake.set
         run()

@@ -50,7 +50,8 @@ impl Ledger {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(|_| STORAGE)?;
-        db.busy_timeout(std::time::Duration::from_millis(100))
+        // Match SqliteStore::inspect while another process commits a notice or initializes the ledger.
+        db.busy_timeout(std::time::Duration::from_secs(1))
             .map_err(|_| STORAGE)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;")
             .map_err(|_| STORAGE)?;

@@ -5,6 +5,18 @@ import r34_watch
 import r34_browser
 import r35_route
 import r36_send
+import r37_initiative
+import r37_interests
+import r42_focus
+import r42_browser
+import r43_gateway
+import r43_browser
+import r45_chat
+import r46_telegram
+import r47_panel
+import r47_presence
+import r37_browser
+import r37_research
 import json
 import os
 from pathlib import Path
@@ -23,6 +35,7 @@ from playwright.sync_api import expect, sync_playwright
 ORIGIN = 'http://127.0.0.1:18170'
 DEST = dict(kind='openai', base_url='https://cloud.example/v1', model='atlas-t2')
 SELECTED = [dict(builtin='memory', host='web'), dict(builtin='tasks')]
+WEB_GOAL, WEB_RESULT = 'Придумай название для парка', 'Зелёный берег'
 HELLO, GREETING = 'Привет', 'Здравствуйте! Чем помочь?'
 GOAL = 'Найди заметку Atlas'
 EXCERPT = 'Открытие Atlas — 12 мая.'
@@ -38,9 +51,17 @@ class Peer(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        if self.path=='/page':
+            return r45_chat.serve(self)
+        if self.path=='/notes':
+            return r37_research.serve(self)
         r34_watch.serve(self)
 
     def do_POST(self):
+        if self.headers['Host'] == 'api.telegram.org':
+            return r46_telegram.serve(self)
+        if self.path=='/auto/search':
+            return r42_focus.serve(self)
         if self.path=='/search':
             return r34_watch.serve(self)
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -48,6 +69,21 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if any(q in body['messages'][0]['content'] for q in (r46_telegram.GOAL,r46_telegram.QUESTION,WEB_GOAL)):
+            assert body['stream'] is True and len(body['messages']) == 1
+            return self.respond(*r33_cloud.respond(body, EXCERPT, r46_telegram.ANSWERS | {WEB_GOAL:WEB_RESULT}))
+        if r45_chat.GOAL in body['messages'][0]['content']:
+            return self.respond(*r45_chat.response(body))
+        if r43_gateway.active:
+            return self.respond(*r43_gateway.response(body))
+        if len(self.seen)>24:
+            text=body['messages'][0]['content']
+            if text in r42_focus.questions or text.startswith(('Atlas','Меня интересует')):
+                assert len(body['messages'])==1 and 'tools' not in body
+                return self.respond(dict(content='Принято.'),'stop')
+            if r42_focus.version:
+                return self.respond(*r42_focus.assess(body))
+            return self.respond(*r37_research.respond(body))
         if len(self.seen)==23:
             assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
             assert body['model']==DEST['model']
@@ -110,7 +146,7 @@ def exercise(page, state):
     def record(request):
         if request.url == ORIGIN+'/api' and request.method == 'POST':
             body = request.post_data_json
-            if body['op'] in ('chat', 'agent.chat', 'agent.approve', 'agent.share'):
+            if body['op'] in ('chat', 'agent.chat', 'agent.approve', 'agent.share', 'jobs.cloud'):
                 requests.append(body)
 
     def post(op, **data):
@@ -125,7 +161,7 @@ def exercise(page, state):
     def usage(calls, tools):
         used = ok('ctl.summary')['usage']
         assert len(Peer.seen) == calls and used['inference']['used'] == calls * 23
-        assert used['tool']['used'] == tools
+        assert used['tool']['used'] == tools, (used['tool']['used'], tools)
 
     def chat():
         page.goto(ORIGIN)
@@ -144,6 +180,8 @@ def exercise(page, state):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'target/r30-cloud{suffix}.png', full_page=True)
 
+    assert post('panel.presence',tab='0'*32,active=True).status==401
+    assert post('panel.received',tab='0'*32,ticket='x').status==401
     assert post('jobs.cloud').status==401
     assert post('agent.chat').status == 401
     password=secrets.token_urlsafe(24)
@@ -151,7 +189,8 @@ def exercise(page, state):
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
-    ok('ctl.budget', kind='tool', expected=0, limit=20, offline=True)
+    # R47 reads a baseline and two revisions of the isolated watch source.
+    ok('ctl.budget', kind='tool', expected=0, limit=63, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
@@ -236,6 +275,7 @@ def exercise(page, state):
     draft(GOAL)
     page.click('#chat-public')
     page.wait_for_selector('#agent-approve')
+    expect(page.locator('#agent-approve')).to_have_text('Выполнить один раз')
     usage(4, 1)
     assert not page.locator('#agent-result').count()
     print('R32: manual review stops before local read')
@@ -259,6 +299,25 @@ def exercise(page, state):
     print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
     r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
     r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
+    r37_initiative.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
+    chat()
+    r37_research.exercise(page,ok,post,usage)
+    r37_research.unattended(page,ok,state,restart,login,ORIGIN,usage)
+    r37_initiative.follow_up(page,ok,post,state,restart,login,ORIGIN,usage)
+    chat()
+    r37_browser.exercise(page,ok,r34_watch.URL)
+    r37_interests.exercise(page,ok,post,ORIGIN)
+    r42_focus.exercise(page,ok,post,state,restart,login,ORIGIN)
+    chat()
+    r42_browser.exercise(page,ok,ORIGIN)
+    r43_gateway.exercise(page,ok,post,state,restart,login,ORIGIN,Peer)
+    r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
+    r45_chat.exercise(page,ok,work,restart,chat,draft,usage,Peer,requests)
+    page.set_viewport_size(dict(width=1360, height=920))
+    def exercise_panel():
+        r47_panel.exercise(ok,post,Peer,WEB_GOAL,WEB_RESULT,DEST,SELECTED,usage)
+    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel)
+    r47_presence.exercise(page)
     assert not errors
 
 
@@ -278,10 +337,11 @@ assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted' and os.geteuid() 
 assert socket.if_nameindex() == [(1, 'lo')] and (work/'hosts').samefile('/etc/hosts')
 assert (work/'ca.pem').samefile('/etc/ssl/certs/ca-certificates.crt')
 assert socket.gethostbyname('cloud.example.') == '203.0.114.30'
+assert socket.gethostbyname('api.telegram.org') == '203.0.114.30'
 state = work/'panel'
 run = ['/usr/bin/python3','-I','web/server.py','--state',state,'--binary','target/debug/jarvis','--origin',ORIGIN]
 sp.run(run+['init'], check=True, stdout=sp.DEVNULL)
-with http.server.HTTPServer(('203.0.114.30',443), Peer) as peer, sync_playwright() as pw:
+with http.server.ThreadingHTTPServer(('203.0.114.30',443), Peer) as peer, sync_playwright() as pw:
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(work/'peer.pem', work/'peer.key')
     peer.socket = tls.wrap_socket(peer.socket, server_side=True)

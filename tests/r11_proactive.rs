@@ -202,6 +202,21 @@ fn inbox_reads_committed_notices_while_workers_hold_write_reservations() {
 }
 
 #[test]
+fn inbox_waits_for_a_short_exclusive_commit() {
+    let w = Workspace::new("commit");
+    w.config(json!({"rules":[reminder()]}));
+    w.run("tick");
+    let db = rusqlite::Connection::open(w.0.join("proactive.sqlite3")).unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        db.execute_batch("COMMIT").unwrap();
+    });
+    assert_eq!(w.run("inbox")["notifications"][0]["rule"], "review");
+    release.join().unwrap();
+}
+
+#[test]
 fn daemon_handles_an_empty_queue_and_persists_delivery_across_restart() {
     use std::process::Stdio;
     use std::time::{Duration, Instant};

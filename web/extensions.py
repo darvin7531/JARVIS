@@ -6,6 +6,7 @@ import time
 from copy import deepcopy
 
 import mcp_oauth
+import web_browser
 from mcp_remote import remote, validate_url
 from owner import atomic
 from project_tools import Project, remote as network_tool
@@ -36,6 +37,7 @@ def schema(name, description, **properties):
 BUILTINS = {
     'memory': schema('memory','Search public notes on the selected host.',query='string'),
     'tasks': schema('tasks','List Core task IDs, titles and status.'),
+    'browser': schema('browser','Request one HTTPS page without query or fragment. The owner can supply an excerpt for sign-in pages.',url='string'),
     'start': schema('start','Queue a previously prepared Core plan at the specified version.',id='string',revision='integer'),
 }
 
@@ -127,6 +129,8 @@ class Extensions:
             elif 'builtin' in item:
                 spec = BUILTINS[item['builtin']]
                 require(set(item)==({'builtin','host'} if spec['name']=='memory' else {'builtin'}))
+                if spec['name']=='browser':
+                    require(web_browser.available(),'disabled')
             else:
                 require(set(item)=={'name','revision','tool'})
                 spec = self.tool(item)
@@ -149,11 +153,13 @@ class Extensions:
             if action=='start':
                 require(type(args['revision']) is int and type(args['id']) is str)
                 plan = await core('ctl.plan',args)
-            if action=='memory':
-                require(type(args['query']) is str and 0<len(args['query'])<=256)
             label = 'Core / '+action
             if action=='memory':
+                require(type(args['query']) is str and 0<len(args['query'])<=256)
                 label += ' / '+item['host']
+            elif action=='browser':
+                require(web_browser.validate(args['url'])==args['url'],'invalid_source')
+                label = 'Браузер / Чтение страницы'
         else:
             require(self.tool(item),'disabled')
             label = self.current(item)['url']+' / '+item['tool']
@@ -161,12 +167,17 @@ class Extensions:
         # Present exact bytes as text: browser numbers may round and Unicode can reorder labels.
         return dict(ticket=ticket,label=label,arguments=json.dumps(args,indent=2,ensure_ascii=True),plan=plan)
 
-    async def execute(self,core,session,data,*,purpose='ext.execute'):
+    async def execute(self,core,session,data,*,purpose='ext.execute',excerpt=None):
         item,args,plan = self.take(session,purpose,data)
+        if excerpt is not None:
+            require(purpose=='agent.approve' and item==dict(builtin='browser'),'stale_review')
         if 'project' in item:
             self.project.review(item,args)
             if network_tool(item['tool']):
                 await self.online(core)
+        elif item.get('builtin')=='browser':
+            require(web_browser.available(),'disabled')
+            await self.online(core)
         elif 'builtin' not in item:
             spec = self.tool(item)
             require(spec,'disabled')
@@ -178,6 +189,15 @@ class Extensions:
             return await self.project.execute(core,item,args)
         if 'builtin' not in item:
             return await self.dispatch(server,dict(tool=spec,name=item['tool'],arguments=args))
+        if item['builtin']=='browser':
+            if excerpt is not None:
+                return excerpt
+            try:
+                return await web_browser.read(args['url'])
+            except ValueError as error:
+                if purpose!='agent.approve' or str(error) not in ('remote_failed','invalid_extension'):
+                    raise
+                raise web_browser.PageUnavailable('remote_failed') from None
         if item['builtin']=='memory':
             result = await core('ctl.notes',dict(args,host=item['host']))
         elif item['builtin']=='tasks':
@@ -193,7 +213,11 @@ class Extensions:
         if op=='ext.policy':
             return self.project.save(data)
         if op=='ext.list':
-            return {'project':self.project.choices(),'servers':[dict(describe(s),rollback='previous' in s) for s in self.servers.values()]}
+            registry = dict(project=self.project.choices(),
+                            servers=[dict(describe(s),rollback='previous' in s) for s in self.servers.values()])
+            if web_browser.available():
+                registry['browser'] = True
+            return registry
         if op=='ext.catalog':
             return [spec for spec,_ in self.catalog(data['items']).values()]
         if op=='ext.propose':
