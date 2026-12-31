@@ -163,6 +163,38 @@ class Longevity(unittest.IsolatedAsyncioTestCase):
         self.now += 600
         await self.drain()
 
+    async def test_sources_refresh_per_topic_without_replaying_the_baseline(self):
+        self.say('Меня интересует Godot')
+        policy=self.jobs.autonomy
+        saved=policy.save(dict(revision=0,mode='independent',limit=2,reads=[],specialists=False,
+                               replan=False,current=policy.describe(PROVIDER)['current']),PROVIDER,self.jobs)
+        prefs=self.watches.handle('watch.focus',{})
+        await self.jobs.handle('watch.focus.save',dict(prefs,policy=saved['revision'],history=True,
+                               public=True,endpoint=SEARCH,digest=12),self.core)
+        self.feed=[dict(title=f'Godot patch {i}',url=f'https://wire.example/{i}') for i in range(13)]
+        self.feed.extend([dict(title='Unreal Engine release',url='https://wrong.example/unreal'),
+                          dict(title='Godot 4.7 release',url='https://studio.example/blog'),
+                          dict(title='Godot promo code',url='https://coupon.example/post')])
+        await self.drain('Godot')
+        def current():
+            row,=self.watches.handle('watch.list',{})
+            return row
+        self.assertEqual(set(current()['sources']),{'wire.example','studio.example'})
+        self.assertEqual(current()['pending'],0)
+        await self.restart()
+        self.assertIn('studio.example',current()['sources'])
+        self.feed.reverse()
+        self.now+=DAY
+        await self.drain('Godot')
+        self.assertFalse(current()['notes'])
+        self.feed=[dict(title='Godot patch 12',url='https://mirror.example/copy'),
+                   dict(title='Godot 4.8 release',url='https://new.example/launch')]
+        self.now+=DAY
+        await self.drain('Godot')
+        self.assertIn('new.example',current()['sources'])
+        self.assertEqual(current()['notes'],['Godot 4.8 release'])
+        print('Discovery: new publisher beyond top ten, silent baseline, restart, no mirror replay')
+
     async def test_project_waits_for_the_fix_not_the_promise(self):
         self.say('Меня интересует Godot')
         self.say('Не могу настроить освещение в проекте Nimbus на Godot')

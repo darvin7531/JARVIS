@@ -168,6 +168,48 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(watch['query'].lower(),'искусственный интеллект')
         self.assertEqual(self.db.execute('SELECT count(*) FROM turns').fetchone()[0],1)
 
+    async def test_source_discovery_beyond_top_ten_uses_only_the_public_topic(self):
+        self.allow_search()
+        calls=[]
+        async def core(op,data):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                calls.append(op)
+                return True
+            return await self.core(op,data)
+        self.bot.core=core
+        hits=[dict(title=f'AI release {i}',url=f'https://wire.example/{i}') for i in range(12)]
+        hits += [dict(title='AI release 2',url='https://mirror.example/2'),
+                 dict(title='AI sponsored',url='https://ads.example/ad'),
+                 dict(title='Godot patch',url='https://other.example/else'),
+                 dict(title='AI research',url='https://lab.example/paper'),
+                 dict(title='ИИ: новая модель',url='https://press.example/ai'),
+                 dict(title='AI project',url='https://www.wire.example/reprint'),
+                 dict(title='AI release',url='https://127.0.0.1/private')]
+        with patch('research.post',return_value=json.dumps(dict(results=hits))) as post:
+            for i,text in enumerate(('Последние новости про ИИ','Подбери источники по ИИ'),41):
+                event=update(i,text)
+                await self.bot.receive(event)
+                await self.bot.receive(event)
+                await self.bot.flush()
+                answer=self.send.await_args.args[2]
+                self.assertIn('https://lab.example/paper',answer)
+                self.assertIn('https://press.example/ai',answer)
+                self.assertNotIn('mirror.example',answer)
+                self.assertNotIn('ads.example',answer)
+                self.assertNotIn('other.example',answer)
+                self.assertNotIn('127.0.0.1',answer)
+                if i==41:
+                    self.assertLess(answer.index('lab.example'),answer.rindex('wire.example/'))
+            self.assertEqual(answer.count('wire.example'),1)
+            self.assertEqual([a.args[1] for a in post.await_args_list],
+                [dict(q='искусственный интеллект',format='json',time_range='week'),
+                 dict(q='искусственный интеллект',format='json')])
+        self.assertEqual(calls,['panel.charge']*2)
+        self.assertEqual(self.send.await_count,2)
+        self.assertFalse(self.jobs.rows())
+        self.assertFalse(self.jobs.watches.handle('watch.list',{}))
+
     async def test_news_search_only_topic_and_no_generation(self):
         self.allow_search()
         calls=[]
