@@ -51,8 +51,8 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
             return [dict(proposal=dict(name="browser",arguments=dict(url=URL)))]
         return [dict(text="Version 3.2 [1]")]
 
-    async def review(self):
-        data = dict(text="Read "+URL,tier="t2",selected=[dict(builtin="browser")],autonomous=True,
+    async def review(self,goal="Read "+URL):
+        data = dict(text=goal,tier="t2",selected=[dict(builtin="browser")],autonomous=True,
                     destination=dict(kind="openai",base_url="https://cloud.example",model="lab"),
                     session=dict(id=None,revision=0,context=False))
         data["class"] = "public"
@@ -96,6 +96,33 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
             await self.approve(run)
             self.assertEqual((run['status'],run.get('error')),('failed','disabled'))
             self.assertEqual(self.effects,[])
+
+    async def test_private_question_cannot_trigger_anonymous_navigation(self):
+        run = await self.review('Проверь баланс в моём личном кабинете '+URL)
+        self.assertTrue(run['events'][0]['needs_tab'])
+        request = dict(id=run['id'],ticket=run['ticket'])
+        with self.assertRaisesRegex(ValueError,'stale_review'):
+            await self.agent.handle(self.core,'owner','agent.approve',request)
+        self.assertEqual(self.effects,[])
+        await self.agent.handle(self.core,'owner','agent.approve',dict(request,excerpt='Owner selection'))
+        await self.agent.worker
+        self.assertEqual(run['status'],'share')
+        self.assertEqual(self.effects,['panel.charge'])
+
+    async def test_unreadable_page_can_continue_in_a_tab_without_repeat(self):
+        run = await self.review()
+        original = run['ticket']
+        with patch.object(web_browser,'read',side_effect=ValueError('remote_failed')) as read:
+            await self.approve(run)
+            read.assert_awaited_once_with(URL)
+        self.assertEqual(run['status'],'review')
+        self.assertTrue(run['events'][0]['needs_tab'])
+        self.assertNotEqual(run['ticket'],original)
+        await self.agent.handle(self.core,'owner','agent.approve',dict(id=run['id'],ticket=run['ticket'],excerpt='3.2'))
+        await self.agent.worker
+        self.assertEqual(run['status'],'share')
+        self.assertEqual(self.effects,['panel.charge'])
+        self.assertEqual(len(self.calls),1)
 
     async def test_unavailable_before_charge(self):
         extensions = self.agent.extensions

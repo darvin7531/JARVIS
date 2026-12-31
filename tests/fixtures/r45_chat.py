@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 URL = 'https://cloud.example/page'
 GOAL = 'Какая версия Atlas указана на странице? ' + URL
+PRIVATE = 'В моём личном кабинете: ' + GOAL
 EXCERPT = 'Вышла версия Atlas 3.2.'
 MARKER = 'page-not-for-cloud'
 ANSWER = 'На странице указана версия 3.2 [1].'
@@ -30,7 +31,7 @@ def response(body):
     assert [t['function']['name'] for t in body['tools']] == ['memory', 'tasks', 'browser']
     messages = body['messages']
     if len(messages) == 1:
-        assert messages == [dict(role='user', content=GOAL)]
+        assert messages[0] in [dict(role='user', content=text) for text in (GOAL,PRIVATE)]
         call = dict(index=0, id='read', type='function',
                     function=dict(name='browser', arguments=json.dumps(dict(url=URL))))
         return dict(tool_calls=[call]), 'tool_calls'
@@ -55,8 +56,8 @@ def exercise(page, ok, work, restart, chat, draft, usage, peer, requests):
         expect(submit).to_have_text('Отправить и запустить в фоне')
         page.keyboard.press('Escape')
 
-    def interactive():
-        draft(GOAL)
+    def interactive(text=GOAL):
+        draft(text)
         expect(schemas).to_have_text('Описания инструментов: memory, tasks, browser')
         expect(submit).to_have_text('Отправить как публичное')
 
@@ -125,10 +126,10 @@ def exercise(page, ok, work, restart, chat, draft, usage, peer, requests):
         print('R45: confirmed interactive cloud turn, anonymous read, one charge and reviewed excerpt OK')
 
         start = len(requests)
-        interactive()
+        interactive(PRIVATE)
         submit.click()
-        expect(approve).to_have_text('Прочитать без входа', timeout=20000)
-        page.locator('summary', has_text='Из моей вкладки Chromium').click()
+        expect(page.locator('#browser-excerpt')).to_be_visible(timeout=20000)
+        expect(approve).to_have_count(0)
         card = page.locator('[data-browser-request][data-browser-id]:visible')
         expect(card).to_have_attribute('data-browser-request', URL)
         review = ok('agent.status')
