@@ -105,7 +105,11 @@ fn catalog(root: &Path, secrets: &Path, data: &Value) -> Result<Value> {
         base_url: String,
         key: Option<String>,
     }
-    let Query { kind, base_url, key } = serde_json::from_value(data.clone()).map_err(|_| INVALID)?;
+    let Query {
+        kind,
+        base_url,
+        key,
+    } = serde_json::from_value(data.clone()).map_err(|_| INVALID)?;
     if kind != "local" && local_only(root) {
         return Err("local_only");
     }

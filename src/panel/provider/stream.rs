@@ -78,7 +78,7 @@ impl<'a> Decoder<'a> {
             let input = usage["prompt_tokens"].as_u64().ok_or(FAILED)?;
             let output = usage["completion_tokens"].as_u64().ok_or(FAILED)?;
             let total = input.checked_add(output).ok_or(FAILED)?;
-            let terminal = matches!(choices, [choice] if !choice["finish_reason"].is_null());
+            let terminal = choices.len() == 1 && !choices[0]["finish_reason"].is_null();
             if !(terminal || choices.is_empty() && self.complete.is_some())
                 || usage["total_tokens"] != total
             {
