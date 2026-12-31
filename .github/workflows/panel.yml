@@ -56,7 +56,8 @@ jobs:
           python3 tests/fixtures/r43_budget.py || failed=1
           for suite in tests/fixtures/r42_memory.py tests/fixtures/r43_{join,review,context,delivery,focus,queue,research}.py \
                        tests/fixtures/r44_{language,longevity}.py tests/fixtures/r45_{agent,pages}.py \
-                       tests/fixtures/r46_{transport,pairing,delivery,gateway}.py tests/fixtures/r47_routing.py; do
+                       tests/fixtures/r46_{transport,pairing,delivery,gateway}.py \
+                       tests/fixtures/r47_{thread,content,routing}.py; do
             /usr/bin/python3 -I "$suite" || failed=1
           done
           bash tests/fixtures/r30_cloud.sh

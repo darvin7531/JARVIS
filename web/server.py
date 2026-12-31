@@ -179,6 +179,7 @@ async def api(request):
         response = await owner.account(request, op, data)
         if session_id != owner.token:
             telegram.pair.clear()
+            telegram.panel.clear()
             jobs.plans.preview = None
             agent.forget()
             if team.active():
@@ -188,6 +189,14 @@ async def api(request):
         return response
     if not owner.authorized(request):
         return fail('login_required', 401)
+    # A heartbeat never refreshes the owner's login or enters the Core gate.
+    if op in ('panel.presence','panel.received'):
+        try:
+            return web.json_response({'ok':telegram.panel.handle(op,data)})
+        except ValueError:
+            return fail('invalid_request',400)
+        except sqlite3.Error:
+            return fail('session_storage',503)
     if op not in READ_ONLY and op not in ('session.seen','session.list','session.open'):
         owner.seen = time.monotonic()
     if op.startswith('telegram.'):

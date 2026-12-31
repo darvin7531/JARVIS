@@ -7,6 +7,8 @@ import time
 import cloud_chat
 from extensions import require
 from owner import atomic
+from panel_delivery import PanelDelivery
+import telegram_thread as thread
 import telegram_api as api
 import telegram_delivery as delivery
 from telegram_pair import Pairing, private_text
@@ -30,10 +32,13 @@ class Telegram:
             job TEXT PRIMARY KEY REFERENCES agent_jobs(id) ON DELETE CASCADE,
             bot INTEGER NOT NULL, update_id INTEGER NOT NULL)""")
         delivery.init(self.db)
+        thread.init(self.db)
+        self.panel = PanelDelivery(self)
         row = self.db.execute('SELECT settings FROM telegram_channel').fetchone()
         self.settings = json.loads(row[0]) if row else dict(revision=secrets.token_urlsafe(18),
             bot=None,linked=None,destination=None,notices=False)
-        self.settings.setdefault('tasks',False)
+        for key in ('tasks','notice_text','task_text','replies'):
+            self.settings.setdefault(key,False)
         self.token = None
         if self.settings['bot']:
             try:
@@ -59,7 +64,8 @@ class Telegram:
         return dict(bot=s['bot'],revision=s['revision'],candidate=self.pair.candidate(),
                     linked=dict(user=link['user'],name=link['name']) if link else None,
                     enabled=bool(s['destination']),notices=s['notices'],current=current,
-                    tasks=s['tasks'],ready=ready,error=self.error)
+                    tasks=s['tasks'],ready=ready,error=self.error,replies=s['replies'],
+                    notice_text=s['notice_text'],task_text=s['task_text'])
 
     def change(self,**changes):
         old = self.settings
@@ -79,10 +85,13 @@ class Telegram:
                             (json.dumps(new),delivery.notice_marker(self.db)))
             if new['linked']!=old['linked']:
                 self.db.execute('UPDATE telegram_channel SET room=NULL')
-            if new['notices']!=old['notices']:
+            if new['notices']!=old['notices'] or (new['notice_text'] and not old['notice_text']):
                 self.db.execute('UPDATE telegram_channel SET marker=?',(delivery.notice_marker(self.db),))
-            if new['tasks']!=old['tasks']:
+            if new['tasks']!=old['tasks'] or (new['task_text'] and not old['task_text']):
                 self.db.execute('UPDATE telegram_channel SET task_marker=?',(delivery.task_marker(self.db),))
+            if reset or any(new[k]!=old[k] for k in ('replies','notices','tasks','notice_text','task_text')):
+                thread.clear(self.db)
+        self.panel.offer = None
         self.settings = new
         self.error = None
         if self.jobs.current in ids and self.jobs.runner and self.jobs.runner.state:
@@ -105,19 +114,23 @@ class Telegram:
             require(not fields,'invalid_request')
             self.pair.clear()
             self.change(bot=None if op=='telegram.disconnect' else s['bot'],linked=None,
-                        destination=None,notices=False,tasks=False)
+                        destination=None,notices=False,tasks=False,replies=False,notice_text=False,task_text=False)
             if op=='telegram.disconnect':
                 self.token = None
                 self.file.unlink(missing_ok=True)
             return self.status()
         if op=='telegram.save':
             tasks = data.get('tasks',s['tasks'])
-            require(s['linked'] and self.token and fields-{'tasks'}=={'enabled','notices','current'}
-                    and type(data['enabled']) is bool and type(data['notices']) is bool
-                    and type(tasks) is bool,'invalid_request')
+            options = {k:data.get(k,False) for k in ('notice_text','task_text','replies')}
+            require(s['linked'] and self.token and fields-{'tasks',*options}=={'enabled','notices','current'}
+                    and all(type(value) is bool for value in (data['enabled'],data['notices'],tasks,*options.values()))
+                    and (not options['notice_text'] or data['notices'])
+                    and (not options['task_text'] or tasks)
+                    and (not options['replies'] or data['enabled']),'invalid_request')
             # Revocation must not depend on network permission or a healthy provider.
-            if not data['enabled'] and (not data['notices'] or s['notices']) and (not tasks or s['tasks']):
-                self.change(destination=None,notices=data['notices'],tasks=tasks)
+            if (not data['enabled'] and (not data['notices'] or s['notices']) and (not tasks or s['tasks'])
+                    and all(not value or s[k] for k,value in options.items())):
+                self.change(destination=None,notices=data['notices'],tasks=tasks,**options)
                 return await self.handle('telegram.status',{},core)
         config = await core('provider',{})
         require(await core('panel.online',{}),'local_only')
@@ -146,7 +159,7 @@ class Telegram:
                 require(status['ready'] and status['current']==data['current'],'stale_review')
                 dest = status['current']
             since = s['since'] if dest and dest==s['destination'] else int(time.time())
-            self.change(destination=dest,notices=data['notices'],tasks=tasks,since=since)
+            self.change(destination=dest,notices=data['notices'],tasks=tasks,since=since,**options)
         else:
             raise ValueError('invalid_request')
         return self.status(config)
@@ -165,6 +178,13 @@ class Telegram:
         message = update.get('message')
         link = s['linked']
         source = private_text(message) if isinstance(message,dict) else None
+        quote = None
+        if (link and s['replies'] and isinstance(message,dict) and 'reply_to_message' in message
+                and isinstance(message.get('from'),dict) and message['from'].get('id')==link['user']
+                and isinstance(message.get('chat'),dict) and message['chat'].get('id')==link['chat']):
+            answer = thread.reply(self.db,message,s['bot']['id'])
+            if answer:
+                source,quote = answer[:3],answer[3]
         if not link and source and self.token:
             self.pair.claim(message)
         if (not source or not link or source[:2]!=(link['user'],link['chat']) or not s['destination']
@@ -199,7 +219,7 @@ class Telegram:
 
         try:
             require(await checked('panel.online',{}),'local_only')
-            await cloud_chat.enqueue(self.jobs,self.sessions,checked,data,on_turn=commit)
+            await cloud_chat.enqueue(self.jobs,self.sessions,checked,data,on_turn=commit,quote=quote)
         except ValueError as exc:
             if s is not self.settings or self.channel()['offset']>uid:
                 return
@@ -216,29 +236,23 @@ class Telegram:
         s = self.settings
         if not s['linked']:
             return
-        channel = self.channel()
-        marker = delivery.notice_marker(self.db) if s['notices'] else channel['marker']
         pending = s['destination'] and self.db.execute('SELECT 1 FROM telegram_outbox LIMIT 1').fetchone()
-        tasks = s['tasks'] and delivery.task_marker(self.db)!=channel['task_marker']
-        if not pending and not tasks and marker==channel['marker']:
+        if not pending and (self.panel.active() or not self.panel.pending()):
             return
         require(await self.core('panel.online',{}),'local_only')
         if s is not self.settings:
             return
         with self.db:
             text = delivery.claim(self.db) if pending else None
-            if not text and s['notices']:
-                marker,notice = delivery.new_notices(self.db,channel['marker'])
-                self.db.execute('UPDATE telegram_channel SET marker=?',(marker,))
-                if notice:
-                    text = 'Новое уведомление в JARVIS. Откройте панель, чтобы посмотреть.'
-            if not text and tasks:
-                marker,done = delivery.new_tasks(self.db,channel['task_marker'])
-                self.db.execute('UPDATE telegram_channel SET task_marker=?',(marker,))
-                if done:
-                    text = 'Задача выполнена. Результат доступен в панели JARVIS.'
+            if not text and not self.panel.active():
+                item = self.panel.next()
+                if item:
+                    text = item[2]
         if text:
-            await api.send(self.token,s['linked']['chat'],text)
+            message_id = await api.send(self.token,s['linked']['chat'],text)
+            if s is self.settings and s['replies']:
+                with self.db:
+                    thread.remember(self.db,message_id,text)
 
     async def loop(self,poll):
         delay = 1

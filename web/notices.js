@@ -40,7 +40,78 @@ export function observe(view,saved,ui,display,busy){
   if(saved.watch&&!document.hidden)seen().catch(()=>{});
 }
 
+function preview(text){
+  const card=document.createElement('section');
+  card.className='panel';card.ariaLabel='JARVIS';
+  Object.assign(card.style,{position:'fixed',top:'12px',right:'12px',zIndex:6,
+    width:'min(24rem, 100vw - 24px)',maxHeight:'45dvh',overflow:'auto',padding:'12px 16px',
+    borderColor:'var(--accent)',boxShadow:'0 10px 35px #0006'});
+  const heading=document.createElement('div');heading.className='row spread';
+  const title=document.createElement('strong');title.className='accent';title.textContent='JARVIS';
+  const close=document.createElement('button');
+  close.type='button';close.className='ghost';close.ariaLabel='Закрыть уведомление';
+  close.textContent='×';close.onclick=()=>card.remove();
+  heading.append(title,close);
+  const message=document.createElement('p');message.role='status';message.dir='auto';
+  const hint=document.createElement('small');
+  hint.textContent='Полный текст — в чате или в разделе «Настройки → Очередь».';
+  card.append(heading,message,hint);
+  const modal=document.querySelector('dialog:modal');
+  (modal||document.body).append(card);
+  modal?.addEventListener('close',()=>card.remove(),{once:true});
+  message.textContent=text;
+  return card;
+}
+
+function presence(api,aside){
+  const tab=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
+  const focused=()=>aside.isConnected&&document.visibilityState==='visible'&&document.hasFocus();
+  let until=Date.now()+90000,timer,pending,card;
+  function leave(){
+    if(!timer)return;
+    clearTimeout(timer);
+    timer=pending=null;
+    card?.remove();
+    api('panel.presence',{tab,active:false}).catch(()=>{});
+  }
+  async function beat(){
+    if(!focused()||Date.now()>=until)return leave();
+    timer=setTimeout(beat,Math.min(6000,until-Date.now()));
+    if(pending)return;
+    const request=pending=api('panel.presence',{tab,active:true});
+    // Leaving invalidates a delayed reply, even after focus returns.
+    const current=()=>request===pending&&focused()&&Date.now()<until;
+    try{
+      const event=await request;
+      if(!event||!current())return;
+      const {ticket,text}=event;
+      if(typeof ticket!=='string'||!ticket||typeof text!=='string'||!text.trim())return;
+      card?.remove();
+      card=preview(text);
+      // Allow a paint before confirming delivery.
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      if(current()&&card.getClientRects().length)await api('panel.received',{tab,ticket});
+    }catch{ /* Presence is optional; watch alerts keep polling independently. */ }
+    finally{if(request===pending)pending=null}
+  }
+  function resume(){if(!timer)beat()}
+  function activity(event){
+    if(!event.isTrusted||!focused())return;
+    until=Date.now()+90000;
+    resume();
+  }
+  for(const type of ['pointerdown','keydown','scroll','touchstart','touchmove','wheel'])
+    window.addEventListener(type,activity,{capture:true,passive:true});
+  window.addEventListener('blur',leave);
+  window.addEventListener('pagehide',leave);
+  window.addEventListener('focus',resume);
+  window.addEventListener('pageshow',resume);
+  document.addEventListener('visibilitychange',()=>document.hidden?leave():resume());
+  resume();
+}
+
 export function alerts({api,toast},sidebar){
+  presence(api,sidebar.aside);
   let previous='';
   async function update(){
     if(!sidebar.aside.isConnected)return;

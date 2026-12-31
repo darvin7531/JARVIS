@@ -31,7 +31,8 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
   }
   const check=(box,label)=>el('label',{className:'check'},box,label);
   const checkbox=(id,checked=false)=>el('input',{id,type:'checkbox',autocomplete:'off',checked});
-  function render({bot,candidate,linked,enabled,notices,tasks=false,current,ready,link,revision:next}){
+  function render({bot,candidate,linked,enabled,notices,tasks=false,current,ready,link,revision:next,
+                   notice_text=false,task_text=false,replies=false}){
     if(next===revision&&!link)link=body.querySelector('a')?.href;
     body.replaceChildren();
     if(!bot){
@@ -71,9 +72,23 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
     chat.disabled=!ready||!current;
     const notify=checkbox('telegram-notices',notices);
     const completed=checkbox('telegram-tasks',tasks);
-    const save=button('Сохранить',()=>run('save',{enabled:chat.checked,notices:notify.checked,tasks:completed.checked,current}),'primary');
-    const update=()=>{save.disabled=chat.checked===enabled&&notify.checked===notices&&completed.checked===tasks};
-    chat.onchange=notify.onchange=completed.onchange=update;
+    const reply=checkbox('telegram-replies',replies);
+    const noticeText=checkbox('telegram-notice-text',notice_text);
+    const taskText=checkbox('telegram-task-text',task_text);
+    const save=button('Сохранить',()=>run('save',{
+      enabled:chat.checked,notices:notify.checked,tasks:completed.checked,current,
+      replies:reply.checked,notice_text:noticeText.checked,task_text:taskText.checked
+    }),'primary');
+    const grants=[[chat,reply],[notify,noticeText],[completed,taskText]];
+    const update=()=>{
+      for(const [parent,child] of grants){
+        child.disabled=!parent.checked;
+        if(child.disabled)child.checked=false;
+      }
+      save.disabled=chat.checked===enabled&&notify.checked===notices&&completed.checked===tasks&&
+        reply.checked===replies&&noticeText.checked===notice_text&&taskText.checked===task_text;
+    };
+    for(const [parent,child] of grants)parent.onchange=child.onchange=update;
     update();
     body.append(row(el('bdi',{},linked.name),el('strong',{},'ID '+linked.user)),
       muted('Telegram видит ваши сообщения и ответы JARVIS. Пишите только публичный текст.'));
@@ -83,8 +98,13 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
     if(!chat.disabled)consent.append(': ',el('bdi',{dir:'ltr'},current.model),el('br'),
       el('small',{},current.kind==='anthropic'?'Anthropic':'OpenAI API',' · ',el('bdi',{dir:'ltr'},current.base_url)));
     body.append(check(chat,consent),
-      check(notify,'Получать уведомления о наблюдениях без содержимого, даже если чат выключен.'),
-      check(completed,'Получать уведомления о завершении задач без текста и результатов, даже если чат выключен.'),
+      check(reply,'Когда я нажимаю «Ответить» на сообщение бота, разрешаю передать текст этого сообщения облачной модели T2 как контекст.'),
+      muted('Прямые ответы остаются в Telegram. Уведомления приходят в активную панель, а если она неактивна — в личный чат Telegram, даже при выключенном чате с моделью.'),
+      check(notify,'Получать уведомления о наблюдениях. По умолчанию — без содержимого.'),
+      check(noticeText,'Разрешаю включать в уведомления Telegram тему, анализ, ссылки и персональные совпадения.'),
+      muted('Время сводки можно изменить в «Наблюдении».'),
+      check(completed,'Получать уведомления о завершении задач. По умолчанию — без текста и результатов.'),
+      check(taskText,'Разрешаю присылать в Telegram готовые публичные ответы из фоновых задач без сырых результатов инструментов.'),
       row(save),div('row rule',button('Отвязать аккаунт',()=>{
         if(confirm('Отключить чат и уведомления? Бот останется в JARVIS.'))run('unlink');
       }),disconnect));

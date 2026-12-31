@@ -31,7 +31,20 @@ def exercise(page, token, claim):
     chat = panel.locator('#telegram-chat')
     notices = panel.locator('#telegram-notices')
     tasks = panel.get_by_role('checkbox', name='завершении задач')
+    replies = panel.get_by_role('checkbox', name='«Ответить»')
+    notice_text = panel.get_by_role('checkbox', name='персональные совпадения')
+    task_text = panel.get_by_role('checkbox', name='готовые публичные ответы')
+    grants = [(chat, replies), (notices, notice_text), (tasks, task_text)]
     save = button('Сохранить')
+
+    def save_settings(**expected):
+        with page.expect_response(lambda r: r.url.endswith('/api') and r.request.post_data_json['op'] == 'telegram.save') as saved:
+            save.click()
+        data = saved.value.request.post_data_json['data']
+        for key, value in expected.items():
+            assert data[key] is value
+        expect(panel.get_by_role('status')).to_have_text('Сохранено')
+
     expect(chat).to_be_enabled()
     consent = panel.locator('label:has(#telegram-chat)')
     expect(consent).to_contain_text(current['base_url'])
@@ -39,11 +52,15 @@ def exercise(page, token, claim):
     expect(chat).not_to_be_checked()
     expect(notices).not_to_be_checked()
     expect(tasks).not_to_be_checked()
+    for _, child in grants:
+        expect(child).not_to_be_checked()
+        expect(child).to_be_disabled()
     expect(save).to_be_disabled()
     tasks.check()
+    expect(task_text).to_be_enabled()
+    expect(task_text).not_to_be_checked()
     expect(save).to_be_enabled()
-    save.click()
-    expect(panel.get_by_role('status')).to_have_text('Сохранено')
+    save_settings(enabled=False, notices=False, tasks=True, notice_text=False, task_text=False, replies=False)
     expect(tasks).to_be_checked()
     expect(chat).not_to_be_checked()
     expect(notices).not_to_be_checked()
@@ -53,18 +70,34 @@ def exercise(page, token, claim):
     expect(tasks).to_be_checked()
     expect(save).to_be_enabled()
     chat.check()
-    save.click()
-    expect(panel.get_by_role('status')).to_have_text('Сохранено')
+    for _, child in grants:
+        expect(child).not_to_be_checked()
+        child.check()
+    save_settings(enabled=True, notices=True, tasks=True, notice_text=True, task_text=True, replies=True)
     settings(page, 'security')
     expect(panel).to_contain_text('ID 12345678')
     expect(chat).to_be_checked()
     expect(notices).to_be_checked()
     expect(tasks).to_be_checked()
     expect(save).to_be_disabled()
+    for parent, child in grants:
+        expect(child).to_be_checked()
+        parent.uncheck()
+        expect(child).to_be_disabled()
+        expect(child).not_to_be_checked()
+        parent.check()
+        expect(child).not_to_be_checked()
+        expect(save).to_be_enabled()
+        child.check()
+        expect(save).to_be_disabled()
     desktop = page.viewport_size
     for suffix, size in [('', desktop), ('-mobile', dict(width=390, height=844))]:
         page.set_viewport_size(size)
+        height = panel.evaluate('p => p.offsetHeight')
+        if height >= size['height']:
+            page.set_viewport_size(dict(width=size['width'], height=height + 32))
         panel.evaluate("p => p.scrollIntoView({block:'center'})")
+        expect(panel).to_be_in_viewport(ratio=1)
         assert panel.evaluate('p => p.scrollWidth <= p.clientWidth && document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'target/r46-telegram{suffix}.png')
     page.set_viewport_size(desktop)

@@ -13,6 +13,8 @@ import r43_gateway
 import r43_browser
 import r45_chat
 import r46_telegram
+import r47_panel
+import r47_presence
 import r37_browser
 import r37_research
 import json
@@ -33,6 +35,7 @@ from playwright.sync_api import expect, sync_playwright
 ORIGIN = 'http://127.0.0.1:18170'
 DEST = dict(kind='openai', base_url='https://cloud.example/v1', model='atlas-t2')
 SELECTED = [dict(builtin='memory', host='web'), dict(builtin='tasks')]
+WEB_GOAL, WEB_RESULT = 'Придумай название для парка', 'Зелёный берег'
 HELLO, GREETING = 'Привет', 'Здравствуйте! Чем помочь?'
 GOAL = 'Найди заметку Atlas'
 EXCERPT = 'Открытие Atlas — 12 мая.'
@@ -66,9 +69,9 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
-        if r46_telegram.GOAL in body['messages'][0]['content']:
+        if any(q in body['messages'][0]['content'] for q in (r46_telegram.GOAL,r46_telegram.QUESTION,WEB_GOAL)):
             assert body['stream'] is True and len(body['messages']) == 1
-            return self.respond(*r33_cloud.respond(body, EXCERPT, {r46_telegram.GOAL:r46_telegram.ANSWER}))
+            return self.respond(*r33_cloud.respond(body, EXCERPT, r46_telegram.ANSWERS | {WEB_GOAL:WEB_RESULT}))
         if r45_chat.GOAL in body['messages'][0]['content']:
             return self.respond(*r45_chat.response(body))
         if r43_gateway.active:
@@ -177,6 +180,8 @@ def exercise(page, state):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path=f'target/r30-cloud{suffix}.png', full_page=True)
 
+    assert post('panel.presence',tab='0'*32,active=True).status==401
+    assert post('panel.received',tab='0'*32,ticket='x').status==401
     assert post('jobs.cloud').status==401
     assert post('agent.chat').status == 401
     password=secrets.token_urlsafe(24)
@@ -308,7 +313,10 @@ def exercise(page, state):
     r43_browser.exercise(page,ok,post,state,restart,login,ORIGIN)
     r45_chat.exercise(page,ok,work,restart,chat,draft,usage,Peer,requests)
     page.set_viewport_size(dict(width=1360, height=920))
-    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login)
+    def exercise_panel():
+        r47_panel.exercise(ok,post,Peer,WEB_GOAL,WEB_RESULT,DEST,SELECTED,usage)
+    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel)
+    r47_presence.exercise(page)
     assert not errors
 
 

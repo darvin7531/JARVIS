@@ -29,6 +29,39 @@ class Routing(fixture.Gateway):
         with self.db:
             notice(self.db,topic,[dict(text=text,url='https://news.example/orion')],1234)
 
+    async def test_morning_digest_and_urgent_without_extra_inference(self):
+        import focus
+        import initiative
+        import json
+        await self.allow()
+        plan = dict(focus.DEFAULT,digest=9,offset=180)
+        rule = dict(topic='Orion',initiative=focus.plan(plan,'Orion'))
+        with self.db:
+            self.db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('a',1,?,1)",(json.dumps(rule),))
+            self.db.execute("INSERT INTO initiatives(id,until) VALUES('a',?)",(30*initiative.DAY,))
+            def record(level,slug):
+                updates = [dict(text=slug+' — проверьте совместимость',url='https://news.example/'+slug)]
+                initiative.record(self.db,'a',rule,dict(level=level,updates=updates),2*3600)
+            record('skip','irrelevant')
+            record('digest','release')
+            record('urgent','important')
+            initiative.deliver(self.db,3*3600)
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        for hour,slug in [(4,'important'),(6,'release')]:
+            with self.db:
+                initiative.deliver(self.db,hour*3600)
+            self.send.return_value += 1
+            await self.bot.flush()
+            body = self.send.await_args.args[2]
+            self.assertIn('https://news.example/'+slug,body)
+            self.assertIn('совместимость',body)
+            self.assertNotIn('irrelevant',body)
+        await self.bot.flush()
+        self.assertEqual(self.send.await_count,2)
+        self.assertIn('Сводка',body)
+        self.assertFalse(self.jobs.rows())
+
     async def test_only_confirmed_panel_display_consumes_one_delivery(self):
         await self.allow()
         self.assertIsNone(self.pulse())

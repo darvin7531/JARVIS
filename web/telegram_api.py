@@ -64,7 +64,7 @@ async def updates(token: str, offset: int) -> list:
     return messages
 
 
-async def send(token: str, chat_id: int, text: str) -> None:
+async def send(token: str, chat_id: int, text: str) -> int:
     if (type(chat_id) is not int or not 0 < chat_id < 2**52
             or not isinstance(text, str) or not 1 <= len(text) <= 4096):
         raise ValueError('telegram_rejected')
@@ -74,3 +74,4 @@ async def send(token: str, chat_id: int, text: str) -> None:
             or not isinstance(sent.get('chat'), dict) or type(sent['chat'].get('id')) is not int
             or sent['chat']['id'] != chat_id):
         raise ValueError('telegram_unavailable')
+    return sent['message_id']
