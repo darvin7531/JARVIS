@@ -215,7 +215,7 @@ class Jobs:
                         continue
                     if row['at'] > now:
                         delay = min(delay,row['at']-now)
-                        break
+                        continue
                     if all(s=='done' for s in parents):
                         if row['metadata'] and json.loads(row['metadata']).get('checkpoints'):
                             progress = json.loads(row['progress'])

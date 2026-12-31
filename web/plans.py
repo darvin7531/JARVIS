@@ -246,28 +246,27 @@ def reply_text(reply):
 
 def join_checked(progress, reply, row, get):
     answer = reply_text(reply)
-    branches, parts = [], []
+    groups, parts = [], []
     for role, result in reports(row,get):
         body = result['answer']
         if 'findings' in result:
             # The chat appends the full report. Numbers inside quoted pages are not citations.
             lines = []
             for finding in result['findings']:
-                refs = ''.join(f"[{ref['id']}]" for ref in finding['refs'])
-                lines.append(f"{finding['text']} {refs}")
+                ids = [str(ref['id']) for ref in finding['refs']]
+                groups.append(set(ids))
+                lines.append(f"{finding['text']} "+''.join(f'[{i}]' for i in ids))
             body = '\n'.join(lines)
         elif result.get('events'):
             require(cited(body,result['events']),'missing_evidence')
+            groups.extend({number} for number in set(CITATION.findall(body)))
         elif CITATION.search(body):
             # A text-only reviewer can repeat a citation, but cannot authorize one.
             continue
-        numbers = set(CITATION.findall(body))
-        if numbers:
-            branches.append(numbers)
         parts.append(f'{role}: {body}')
-    # Each worker numbers its own calls from one. Keep ambiguous references with their roles.
+    # Only a single finding or tool call can be summarized without swapping independent evidence.
     refs = set(CITATION.findall(answer))
-    if len(branches)>1 or refs!=(branches[0] if branches else set()):
+    if len(groups)>1 or refs!=(groups[0] if groups else set()):
         require(parts,'missing_evidence')
         answer = '\n\n'.join(parts)
     progress['answer'] = answer

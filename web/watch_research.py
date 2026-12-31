@@ -27,7 +27,7 @@ ASSESS = ('Judge the most consequential change for the goal. Compare with the ex
 
 # Keep only entire tokens: a slice can remove the scheme, path separator or credential label.
 LINK = re.compile(r'[/\\@=…]|[?#&]\S|^[?#&]$|%[0-9a-f]{2}|\.{3}|\b(?:https?|mailto|tel|data|file|ftp):|\bwww\.'
-                  r'|\w\.[^\W\d_]|\b\d+\.\d+\.\d+\.\d+\b|\bsk-|\bhttps?$',re.I)
+                  r'|\w[.。．｡][^\W\d_]|\b\d+\.\d+\.\d+\.\d+\b|\bsk-|\bhttps?$',re.I)
 MARKER = re.compile(r'\b(?:authorization|bearer|cookie|(?:access[_-]?)?token|api[_-]?key|'
                     r'password|secret|токен|пароль)\b',re.I)
 
