@@ -57,6 +57,7 @@ class PanelDelivery:
     def handle(self,op,data):
         tab = data.get('tab')
         require(isinstance(tab,str) and re.fullmatch('[a-f0-9]{32}',tab),'invalid_request')
+        offered = self.offer
         self.active()
         if op=='panel.received':
             require(set(data)=={'tab','ticket'} and isinstance(data['ticket'],str),'invalid_request')
@@ -73,7 +74,7 @@ class PanelDelivery:
             self.active()
             return None
         # An unacknowledged display must not renew itself indefinitely.
-        if self.offer and self.offer[0]==tab:
+        if offered and offered[0]==tab:
             return None
         if len(self.tabs)>=16 and tab not in self.tabs:
             self.tabs.pop(min(self.tabs,key=self.tabs.get))

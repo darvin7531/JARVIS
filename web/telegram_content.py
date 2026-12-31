@@ -29,7 +29,8 @@ def notice(db,marker,details):
     text = ''
     batch = previous = None
     for key,created,source,title,reply in rows:
-        if text and batch!=created:
+        group = (created,title.startswith(DIGEST))
+        if text and batch!=group:
             return marker,text
         try:
             # Local reminders and untrusted links never authorize either turn field.
@@ -38,7 +39,7 @@ def notice(db,marker,details):
             return (marker,text) if text else (key,NOTICE)
         topic = public_text(title.removeprefix(DIGEST))
         body = public_text(reply)
-        heading = ('\n'+topic if previous!=topic else '') if text else DIGEST+topic
+        heading = ('\n'+topic if previous!=topic else '') if text else (DIGEST if group[1] else 'Обновление · ')+topic
         prefix = text+heading+'\n• '
         room = LIMIT-len(prefix)-len(url)-1
         # A later item goes whole in the next message. Only clip an oversized first item.
@@ -47,7 +48,7 @@ def notice(db,marker,details):
         if not topic or not body or room<min(32,len(body)):
             return key,NOTICE
         text = prefix+_clip(body,room)+'\n'+url
-        marker,batch,previous = key,created,topic
+        marker,batch,previous = key,group,topic
     return latest,text or None
 
 

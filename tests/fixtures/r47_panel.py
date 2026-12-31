@@ -37,7 +37,7 @@ def watch_delivery(page,ok,origin,sent,owner):
     from playwright.sync_api import expect
 
     def response(op):
-        return page.expect_response(lambda r:r.url==origin+'/api' and r.request.post_data_json['op']==op,
+        return page.expect_response(lambda r:r.url==origin.rstrip('/')+'/api' and r.request.post_data_json['op']==op,
                                     timeout=14000)
     def settled(previous):
         for _ in range(120):
