@@ -273,6 +273,7 @@ async function chat(view,requested){
   async function recall(input,send,temporary){
     const text=input.value.trim();
     const query=text.replace(/\s+/g,' ').replace(/^(?:пожалуйста|please),? /i,'')
+      .replace(/^напомни(?: мне)?(?:, | (?=какие (?:у меня|мои) ))/i,'')
       .replace(/^какие мои /i,'мои ').replace(/^напомни мне /i,'напомни ')
       .replace(/^(что (?:ты )?знаешь) про меня/i,'$1 обо мне')
       .replace(/^remind me (?:of |about )?my /i,'my ')
@@ -320,7 +321,13 @@ async function chat(view,requested){
     if(send)send.disabled=true;
     try{
       let result=await api('watch.decline',{text});
-      if(result.status==='ignored')return !input.isConnected||input.value!==text;
+      if(result.status==='ignored'){
+        if(!input.isConnected||input.value!==text)return true;
+        // Review an unresolved owner request, not a quotation inside another task.
+        const request=text.trim().replace(/\s+/g,' ').replace(/^(?:пожалуйста|please),? /i,'')
+          .replace(/^(?:мне|меня|я|i(?: am|['’]m)?) /i,'').replace(/^(?:уже|больше) /i,'');
+        return send&&(request.search(ru)===0||request.search(en)===0)?'review':false;
+      }
       if(result.status==='confirm'){
         const {id,revision,topic,pending:count}=result;
         if(!input.isConnected||input.value!==text)return true;
@@ -424,7 +431,8 @@ async function chat(view,requested){
       if(withContext){draft.focus();toast('Напишите сообщение, чтобы найти похожие обсуждения.')}
       return;
     }
-    if(!withContext&&await watch(draft,send))return;
+    const watchResult=!withContext&&await watch(draft,send);
+    if(watchResult===true)return;
     if(await recall(draft,send,temporary))return;
     const command=!withContext&&draft.value.trim().match(/^\/(team|команда|agent|агент|research|исследование)(?:\s+|$)/i);
     if(command){
@@ -439,7 +447,7 @@ async function chat(view,requested){
     let consent;
     if(cloud){
       pending=send.disabled=true;
-      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected,withContext)}
+      try{consent=await confirmCloud(ui,view,text,choice,useAgent,selected,{withContext,reviewDecline:watchResult==='review'})}
       catch(e){return toast(explain(e))}
       finally{pending=send.disabled=false}
       if(!consent||!view.isConnected||draft.value!==text||tier.value!==choice||selected!==tools.selection()||

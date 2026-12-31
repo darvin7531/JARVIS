@@ -9,7 +9,7 @@ function simpleText(text){
 }
 
 // Only text and the two built-in schemas can use the saved sending preference.
-export async function confirmCloud(ui,view,text,choice,automatic,manual,withContext){
+export async function confirmCloud(ui,view,text,choice,automatic,manual,{withContext,reviewDecline}){
   const {api,config,el,stack,row,h,button,muted,div,explain}=ui;
   const policy=(automatic||config.direct_send)?await api('autonomy.get'):null;
   if(!view.isConnected)return null;
@@ -27,7 +27,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,withCont
     return {items,background,tier,revision:policy?.revision,related:notes,text:message(),recall};
   }
   const tooLong=()=>new TextEncoder().encode(message()).length>4096?'Сократите поручение до 4096 байт или выберите обычный режим.':'';
-  if(!withContext&&config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
+  if(!withContext&&!reviewDecline&&config.direct_send&&policy.direct_send&&!policy.stale&&!manual.length){
     const decision=route();
     if(decision.background&&tooLong())return ui.toast(tooLong());
     return {...decision,direct:true};
@@ -55,6 +55,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,withCont
   }
   const box=el('dialog',{className:'session-dialog panel',id:'cloud-confirm',ariaLabel:'Отправить в облако?'},
     stack(h('Отправить в облако?'),recipient,
+      reviewDecline?muted('Наблюдения не изменены. Чтобы отказаться от темы, отмените отправку и укажите одну тему.'):null,
       outgoing,muted('Проверьте публичный текст выше. Остальная история чатов не отправляется.'),notes.length?memory:null,
       automatic?muted('JARVIS может читать публичные заметки и список задач. Перед отправкой результатов он спросит вас.'):null,
       notice,choices,preview),row(cancel,submit));
