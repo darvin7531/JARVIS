@@ -33,7 +33,7 @@ jobs:
           failed=0
           python3 tests/fixtures/r43_budget.py || failed=1
           for suite in tests/fixtures/r42_memory.py tests/fixtures/r43_{join,review,context,delivery,focus,queue,research}.py \
-                       tests/fixtures/r44_{language,longevity}.py; do
+                       tests/fixtures/r44_{language,longevity}.py tests/fixtures/r45_{agent,pages}.py; do
             /usr/bin/python3 -I "$suite" || failed=1
           done
           bash tests/fixtures/r30_cloud.sh
@@ -81,4 +81,5 @@ jobs:
             target/r42-*.png
             target/r43-*.png
             target/r44-*.png
+            target/r45-*.png
           retention-days: 1

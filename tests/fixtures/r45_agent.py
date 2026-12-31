@@ -1,0 +1,102 @@
+"""Saved cloud chat: approving a page read never approves disclosure."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+WEB = Path(__file__).resolve().parents[2]/"web"
+sys.path.insert(0,str(WEB))
+import cloud_chat
+from agent import Agent
+from extensions import Extensions
+from sessions import Sessions
+
+URL = "https://docs.example/page"
+PAGE = "Version 3.2\nprivate marker"
+
+
+class BrowserAgent(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.sessions = Sessions(state)
+        self.addCleanup(self.sessions.db.close)
+        self.agent = Agent(Extensions(state,"http://127.0.0.1"))
+        self.online = True
+        self.effects = []
+        self.calls = []
+        if (WEB/"web_browser.py").is_file():
+            import web_browser
+            self.enterContext(patch.object(web_browser,"available",return_value=True))
+            self.enterContext(patch.object(web_browser,"read",self.read))
+
+    async def read(self,url):
+        self.effects.append(url)
+        return PAGE
+
+    async def core(self,op,data):
+        if op=="provider":
+            return dict(configured=True,allow_public=True,blocked=False,has_key=True,kind="openai",
+                        base_url="https://cloud.example",models=dict(t2="lab"),max_output=256)
+        if op=="panel.online":
+            return self.online
+        if op=="panel.charge":
+            self.effects.append(op)
+            return True
+        self.assertEqual(op,"panel.batch")
+        call, = data["calls"]
+        self.calls.append(call)
+        if len(self.calls)==1:
+            return [dict(proposal=dict(name="browser",arguments=dict(url=URL)))]
+        return [dict(text="Version 3.2 [1]")]
+
+    async def review(self):
+        data = dict(text="Read "+URL,tier="t2",selected=[dict(builtin="browser")],autonomous=True,
+                    destination=dict(kind="openai",base_url="https://cloud.example",model="lab"),
+                    session=dict(id=None,revision=0,context=False))
+        data["class"] = "public"
+        run = await cloud_chat.start(self.agent,self.sessions,self.core,"owner",data)
+        await self.agent.worker
+        self.assertEqual(run["status"],"review",run)
+        self.assertEqual(self.effects,[])
+        first, = self.calls
+        tool, = first["tools"]
+        self.assertEqual(tool["name"],"browser")
+        self.assertEqual(tool["inputSchema"]["properties"],dict(url=dict(type="string")))
+        event, = run["events"]
+        self.assertEqual(json.loads(event["arguments"]),dict(url=URL))
+        return run
+
+    async def approve(self,run):
+        await self.agent.handle(self.core,"owner","agent.approve",dict(id=run["id"],ticket=run["ticket"]))
+        await self.agent.worker
+
+    async def test_local_only_before_charge(self):
+        run = await self.review()
+        self.online = False
+        await self.approve(run)
+        self.assertEqual((run["status"],run.get("error")),("failed","local_only"))
+        self.assertEqual(self.effects,[])
+        self.assertEqual(len(self.calls),1)
+
+    async def test_only_shared_excerpt_reaches_model(self):
+        run = await self.review()
+        await self.approve(run)
+        self.assertEqual(run["status"],"share",run)
+        self.assertEqual(self.effects,["panel.charge",URL])
+        self.assertEqual(run["events"][0]["result"],PAGE)
+        self.assertEqual(len(self.calls),1)
+        share = {"id":run["id"],"ticket":run["ticket"],"class":"public","text":"Version 3.2"}
+        await self.agent.handle(self.core,"owner","agent.share",share)
+        await self.agent.worker
+        self.assertEqual(run["status"],"done",run)
+        first, second = self.calls
+        self.assertNotIn("observations",first)
+        self.assertEqual(second["observations"],[dict(name="browser",arguments=dict(url=URL),result="Version 3.2")])
+        self.assertNotIn("private marker",str(self.calls))
+        self.assertEqual(self.effects,["panel.charge",URL])
+
+
+if __name__=="__main__":
+    unittest.main(verbosity=2)
