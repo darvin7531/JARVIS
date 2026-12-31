@@ -123,6 +123,9 @@ class Longevity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat['unread'],int(unread))
         badge = await self.jobs.handle('watch.badge',{},None)
         self.assertEqual(badge,[dict(chat=chat['id'],seq=len(turns))] if unread else [])
+        if day in (34,35):
+            status = await self.jobs.handle('watch.badge',dict(chat=chat['id']),None)
+            self.assertEqual(status,dict(pending=[],revision=chat['revision']))
         if unread:
             self.sessions.handle('session.seen',dict(id=chat['id'],revision=chat['revision']))
 
