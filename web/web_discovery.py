@@ -1,4 +1,5 @@
 """One reviewed search, then bounded public reads. No model sees queries or page contents."""
+import asyncio
 import re
 
 import focus
@@ -30,7 +31,7 @@ def question(text,follow=None):
     if host in ('яндекс','яндексе','yandex'):host='yandex.ru'
     rest=clean if not source else ' '.join((clean[:source.start()]+' '+clean[source.end():]).split())
     if WEATHER.match(rest):
-        if WHEN.search(rest) and host!='wttr.in':return rest,None,host
+        if WHEN.search(rest):return rest,None,host
         city=re.sub(r'\b(?:ну|так|а|пожалуйста|погод[ау]|какая|какую|в интернете|в сети|сейчас|сегодня|посмотри|глянь|узнай|проверь|покажи|скажи|мне|в|во)\b',' ',rest,flags=re.I)
         city=' '.join(city.split())
     elif re.match(r'^(?:(?:узнай|проверь|глянь|посмотри|найди) )?(?:(?:какой )?курс (?:валют|доллара|евро|рубля|юаня|биткоина)\b|(?:сколько стоит|часы работы|расписание рейсов) )',rest,re.I):
@@ -45,7 +46,7 @@ def question(text,follow=None):
     else:return None
     if not CITY.fullmatch(city) or not public(city) or re.search(r'\b(?:здесь|улице|у меня|через|на|и)\b',city,re.I):
         return '','',host
-    if city.casefold() in ('москву','москве','москва','москвы'):city='Москва'
+    if city.casefold() in {'москву','москве','москва','москвы'}:city='Москва'
     return 'погода сейчас '+city,city,host
 
 
@@ -63,7 +64,7 @@ def preview(db,request):
     if not prefs['endpoint']:
         return f'Поиск не настроен. Запрос: «{query}». Укажите поисковик в разделе «Наблюдение».',None
     return (f"Искать «{query}» через {prefs['endpoint']}? Открою до трёх подходящих страниц. "
-            'До 4 вызовов инструментов, без истории и модели.',('search',(query,city,host),prefs))
+            'До 4 вызовов инструментов. Страницы читаются без передачи переписки.',('search',(query,city,host),prefs))
 
 
 def words(text):
@@ -79,7 +80,7 @@ def ranked(hits,terms,host,city):
         title=hit['title']
         if focus.NOISE.search(title) or len(hit['url'])>1024:continue
         overlap=terms & words(title)
-        if not overlap or (city and not words(city)<=overlap):continue
+        if not overlap or (city and not words(city).issubset(overlap)):continue
         score=(len(overlap),bool(city and re.search(r'сейчас|сегодня',title,re.I)),bool(re.search('официальн|official',title,re.I)))
         candidates.append((score,hit))
     ordered=[hit for _,hit in sorted(candidates,key=lambda pair:pair[0],reverse=True)]
@@ -89,7 +90,8 @@ def ranked(hits,terms,host,city):
 def passage(raw,mime,terms,city):
     if mime=='text/html':
         article=research.Article()
-        article.feed(raw);article.close()
+        try:article.feed(raw);article.close()
+        except AssertionError:return ''
         raw=''.join(article.parts)
     best='';score=0
     for part in raw.splitlines():
@@ -101,7 +103,7 @@ def passage(raw,mime,terms,city):
             if not words(city)<=present or not re.search(r'сейчас|текущ|в данный момент',line,re.I):continue
             if not re.search(r'(?<!\d)[+−-]?\d{1,2}\s*°',line) or WHEN.search(line.split('°',1)[0]):continue
         overlap=len(terms & present)
-        if overlap>=min(2,len(terms)) and overlap>score and present-terms:
+        if overlap>=min(2,len(terms)) and overlap>score and (present-terms or re.search(r'\d',line)):
             best,score=line,overlap
     return best
 
@@ -131,10 +133,12 @@ async def answer(core,db,request,prefs):
         await active()
         await research.charge(guarded)
         try:
-            actual,mime,raw=await research.document(url,2*1024*1024)
+            # Leave room for alternate sites within the agent’s 70-second tool deadline.
+            async with asyncio.timeout(10):
+                actual,mime,raw=await research.document(url,2*1024*1024)
             require(actual==url)
             quote=passage(raw,mime,terms,city)
-        except (ValueError,OSError,AssertionError):continue
+        except (ValueError,OSError):continue
         await active()
         if quote:return f'«{quote}»\nИсточник: {url}'
     await active()

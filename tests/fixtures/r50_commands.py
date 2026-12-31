@@ -189,6 +189,20 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint=''))
         self.assertEqual(cloud_chat.public_tools(self.db),cloud_chat.PUBLIC_TOOLS)
 
+    async def test_agent_search_review_rejects_rebinding_and_private_queries(self):
+        import focus
+        self.search_endpoint()
+        ext=self.jobs.extensions
+        async def propose(query):
+            return await ext.propose(self.core,'owner',dict(builtin='web_search'),dict(query=query),purpose='agent.approve')
+        with patch('research.post') as post:
+            with self.assertRaises(ValueError):await propose('пароль от почты')
+            review=await propose('открытие катка')
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
+            with self.assertRaisesRegex(ValueError,'stale_review'):
+                await ext.execute(self.core,'owner',dict(ticket=review['ticket']),purpose='agent.approve')
+            post.assert_not_awaited()
+
     async def test_weather_failure_is_not_module_permission(self):
         self.batches=self.charges=0
         self.assertIn('город',(await self.local('Узнай погоду'))['reply'])

@@ -47,7 +47,7 @@ async def start(agent, conversations, core, session, data, *, review=False, admi
     conversations.begin(data,selection)
     selected = data['selected']
     require(type(selected) is list and 1<=len(selected)<=32,'invalid_request')
-    available = public_tools(conversations.db)
+    available = public_tools(conversations.db) if dict(builtin='web_search') in selected else PUBLIC_TOOLS
     for item in selected:
         require(type(item) is dict and (item in available or item==dict(builtin='browser')
                 or set(item) in ({'project','tool'},{'name','revision','tool'})),'invalid_request')

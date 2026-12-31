@@ -168,6 +168,8 @@ class Agent:
         except Exception as error:
             if isinstance(error, ValueError) and str(error) in ('tool_budget','usage_pending','local_only','stale_review','disabled'):
                 raise
+            if event['name']=='web_search' and isinstance(error,ValueError) and str(error)=='watch_paused':
+                raise
             if event['name']=='memory' and isinstance(error,ValueError) and str(error)=='memory_denied':
                 raise
             raise ValueError('uncertain_result') from None
@@ -260,7 +262,7 @@ class Agent:
                 return
             reason = code(error)
             if reason == 'team_failed':
-                specific = {'repeated_call','step_limit','agent_expired','missing_evidence','uncertain_result','memory_denied'}
+                specific = {'repeated_call','step_limit','agent_expired','missing_evidence','uncertain_result','memory_denied','watch_paused'}
                 reason = str(error) if isinstance(error,ValueError) and str(error) in specific else 'agent_failed'
             self.finish('failed', reason)
 
