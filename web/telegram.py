@@ -5,6 +5,7 @@ import secrets
 import time
 
 import cloud_chat
+import chat_news
 from extensions import require
 from owner import atomic
 from panel_delivery import PanelDelivery
@@ -246,6 +247,28 @@ class Telegram:
 
         try:
             require(await checked('panel.online',{}),'local_only')
+            request = None if quote else chat_news.intent(source[2])
+            if request:
+                config = await checked('provider',{})
+                require(self.status(config)['ready'],'stale_review')
+                require(self.channel()['offset']<=uid,'stale_review')
+                if request[0]=='news':
+                    # No chat transcript, tool output or quote goes to a model for a headline lookup.
+                    def claim():
+                        require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
+                        with self.db:
+                            advance()
+                    answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
+                    if s is self.settings and await checked('panel.online',{}):
+                        if self.channel()['offset']<=uid:
+                            claim()
+                        await api.send(self.token,link['chat'],answer)
+                    return
+                answer = await chat_news.respond(request,self.jobs,checked,config)
+                local = dict(data,destination=dict(model='JARVIS'))
+                save = self.sessions.begin(local,data['session'])
+                save(answer,0,on_turn=commit,plain=False)
+                return
             await cloud_chat.enqueue(self.jobs,self.sessions,checked,data,on_turn=commit,quote=quote)
         except ValueError as exc:
             if s is not self.settings or self.channel()['offset']>uid:

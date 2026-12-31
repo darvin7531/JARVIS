@@ -21,13 +21,17 @@ INTENT = re.compile(r'^(?:(?:меня|мне|я) )?(?:(?:давно|очень|�
                     r'i (?:really )?(?:like|love|enjoy|prefer|play)|my project is|my goal is(?: to learn)?|i want to learn(?: about)?|'
                     r'track|follow)\b[ :—-]+(?:играть в |освоить |изучить |использовать |игру |движок |'
                     r'писать на |программировать на |работать с |playing |using |coding in )?',re.I)
+NEWS = r'(?:(?:новости|новостями|обновления|обновлениями) (?:про|о|об|по) |(?:news|updates) (?:on|about) )?'
+WATCH = re.compile(r'^(?:пожалуйста,? |please,? )?(?:отслеживай|следи за|наблюдай за|мониторь|track|follow|'
+                   r'(?:ты )?можешь (?:отслеживать|следить за)) (?:теперь )?'+NEWS+r'(.+)',re.I)
+ABILITY = re.compile(r'^(?:ты )?(?:теперь )?(?:можешь|умеешь) (?:отслеживать|следить за)\b',re.I)
 NO = (r'(?:меня |мне |я )?(?:уже |больше )?не ?интерес(?:ен|на|но|ны|ует|уют|уюсь)|'
-      r'(?:я )?(?:больше )?не (?:следи за|отслеживай|показывай|предлагай|хочу видеть)(?: мне)?|'
+      r'(?:я )?(?:больше )?не (?:следи за|отслеживай|наблюдай за|мониторь|показывай|предлагай|хочу видеть)(?: мне)?|'
       r'(?:больше )?не сообщай(?: мне)?(?: больше)? (?:о|об|про)|останови наблюдение за|'
-      r'забудь(?: про| о)?|перестань (?:следить за|показывать)|'
+      r'забудь(?: про| о)?|перестань (?:следить за|отслеживать|показывать)|'
       r"(?:i(?: am|['’]m) )?(?:not|no longer) interested in|(?:stop|quit) (?:tracking|following|watching|showing(?: me)?)|"
       r"(?:i )?(?:do not|don['’]t) (?:track|follow|show me|want to (?:see|follow|hear about))|forget(?: about)?")
-REJECT = re.compile(r'^(?:'+NO+r') (?:больше )?(?:(?:новости|обновления) (?:про|о) |updates (?:on|about) )?(.+?)'
+REJECT = re.compile(r'^(?:'+NO+r') (?:больше )?'+NEWS+r'(.+?)'
                     r'(?: anymore)?$|^(.+?) (?:'+NO+r'|no longer interests me)$',re.I)
 PRIVATE = re.compile(r'[@/\\_=<>`]|\w\.\w|\d{4}|[\w-]{21}|\bsk-|парол|секрет|токен|\bключ|логин|'
                      r'password|passwd|secret|token|\bkey\b|api[ -]?key|bearer|credential|cookie|authorization|\botp\b',re.I)
@@ -144,9 +148,12 @@ FIELD = re.compile(r'[а-яё]{2,14}(?:логия|номия|графия|мет
 TECH = re.compile(r'[a-z](?:\+\+|#)|[a-z]{3,14}(?:db|sql|sdk|linux)|'
                   r'[a-z]{3,16} (?:engine|studio|framework|sdk|linux)(?: [1-9]\d?)?')
 PROJECT_LABEL = re.compile(r'\b(?:проект(?:ом|а|е)?|project(?: called)?) +([a-zа-яё][a-zа-яё0-9+#-]{1,17})\b',re.I)
+AI = (r'(?:(?:ии|ai)[ -]технологии|(?:технологи(?:и|ях|ями) )?(?:ии|ai|artificial intelligence|'
+      r'искусственн(?:ый интеллект|ого интеллекта|ом интеллекте|ым интеллектом|ому интеллекту)))')
+AI_TOPIC = re.compile(AI+r'(?:(?:, ?| и )(?:(?:про|о|об) )?'+AI+r')?',re.I)
 # A technical phrase takes precedence over its individual words.
 TERM = re.compile(r'(?<![\w+#-])(?:space station 14|ss ?14|godot engine|машинн\w+ обучени\w+|'
-                  r'machine learning|computer vision|искусственный интеллект|компьютерное зрение|'
+                  r'machine learning|computer vision|'+AI+r'|компьютерное зрение|'
                   r'[a-z]+ (?:engine|studio|framework|sdk|linux)(?: [1-9]\d?)?|'
                   r'[a-zс](?:\+\+|#)|[a-z]{2,18}\d{0,2}|[а-яё]{3,18})(?![\w+#-])',re.I)
 
@@ -155,6 +162,8 @@ def identity(topic):
     value = ' '.join(topic.casefold().split())
     if value in ALIASES:
         return ALIASES[value].casefold()
+    if AI_TOPIC.fullmatch(value):
+        return 'искусственный интеллект'
     if re.fullmatch(r'машинн(?:ое|ым|ом|ого|ому) обучени(?:е|ем|и|я|ю)',value):
         return 'машинное обучение'
     # «интересует керамика», «про керамику», «увлекаюсь керамикой».
@@ -168,6 +177,18 @@ def compact(topic):
                 (term in ALIASES or FIELD.fullmatch(term) or TECH.fullmatch(term)))
 
 
+def watch_topic(text) -> str | None:
+    """Recognize a request for one public topic, not permission to search."""
+    if type(text) is not str or len(text)>512 or not text.isprintable() or PRIVATE.search(text) or LOCAL.search(text):
+        return None
+    match = WATCH.fullmatch(' '.join(text.split()).rstrip('!? .'))
+    if match:
+        # Check the whole object: a comma may introduce a second, unrelated topic.
+        topic = identity(match[1])
+        if compact(topic):
+            return ALIASES.get(topic,topic)
+
+
 def refusal(text) -> str | None:
     if type(text) is not str or len(text)>512 or not text.isprintable() or PRIVATE.search(text):
         return None
@@ -175,6 +196,8 @@ def refusal(text) -> str | None:
     match = REJECT.fullmatch(text.rstrip('!.'))
     if match:
         topic = match[1] or match[2]
+        if AI_TOPIC.fullmatch(topic):
+            return identity(topic)
         if (valid(topic) and len(topic.split())<=6
                 and not re.search(r'\b(?:и|или|но|если|как|почему|and|or|but|if|how|why)\b',topic,re.I)):
             return identity(topic)
@@ -194,15 +217,25 @@ def decline(db,text) -> str | None:
 def candidate(prompt):
     if topic := refusal(prompt):
         return topic,-1,False
+    if topic := watch_topic(prompt):
+        return topic,1,True
     if len(prompt)>512 or not prompt.isprintable() or PRIVATE.search(prompt):
         return None
     text = ' '.join(prompt.split())
+    if ABILITY.match(text):
+        return None
     if intent := INTENT.match(text):
         if '?' in re.split(r'[.!;]',text,1)[0]:
             return None
         topic = re.split(r'[.,;!?:—]| (?:для|for|again)\b',text[intent.end():],1,flags=re.I)[0].strip()
         if valid(topic) and len(topic.split())<=6:
+            if WATCH.match(text) and compact(topic):
+                return None  # Do not revive a veto from just the first part of an ambiguous request.
+            if AI_TOPIC.fullmatch(topic):
+                topic = identity(topic)
             return topic,1,compact(topic) and not LOCAL.search(text[intent.end():])
+    elif WATCH.match(text):
+        return None
     elif not LOCAL.search(text) and not re.search(r"\b(?:не|нет|not|never|stop|don['’]t)\b",text,re.I):
         names = [w for w in TERM.findall(text) if w.casefold() not in SKIP and valid(w)]
         if names:

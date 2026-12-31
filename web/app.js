@@ -1,3 +1,4 @@
+import {guide} from './guide.js';
 import {alerts,notice,observe} from './notices.js';
 import {navigation} from './navigation.js';
 import {prepared} from './prepared.js';
@@ -514,6 +515,13 @@ async function chat(view,requested){
     if(!draft.value.trim()){
       if(withContext){draft.focus();toast('Напишите сообщение, чтобы найти похожие обсуждения.')}
       return;
+    }
+    if(!withContext&&agentMode()){
+      const before=draft.value;
+      pending=send.disabled=true;saved.busy(true);
+      try{if(await guide(ui,thread,draft,saved)||!view.isConnected||draft.value!==before)return}
+      catch(e){return toast(explain(e))}
+      finally{pending=send.disabled=false;saved.busy(false)}
     }
     const watchResult=!withContext&&await watch(draft,send);
     if(watchResult===true)return;

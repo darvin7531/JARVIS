@@ -157,6 +157,9 @@ with TemporaryDirectory() as state:
     for text in (request,'Отслеживай новости про ИИ и технологии ИИ','Следи за AI','Отслеживай ИИ'):
         assert interests.watch_topic(text)==topic,text
         assert interests.candidate(text)==(topic,1,True),text
+    assert interests.candidate('Меня интересуют технологии искусственного интеллекта')==(topic,1,True)
+    assert interests.refusal('Не отслеживай новости про ИИ и технологии ИИ')==topic
+    assert interests.refusal('Перестань отслеживать новости про ИИ, про ИИ технологии')==topic
     assert interests.watch_topic('Отслеживай новости про Godot')=='Godot'
     for text in ('Ты умеешь отслеживать новости?', 'Ты можешь отслеживать новости?',
                  'Ты теперь можешь отслеживать новости про ИИ и технологии ИИ?',
@@ -179,10 +182,16 @@ with TemporaryDirectory() as state:
     assert rule['automatic'] and rule['query']==rule['topic']==topic
     for title in ('Новые технологии ИИ','AI update','Развитие искусственного интеллекта'):
         assert focus.mentions(focus.title_key(title),topic)
-    send('Больше не отслеживай новости про AI')
+    refusal = send('Больше не отслеживай новости про AI')
+    sessions.handle('session.delete',dict(id=refusal,revision=sessions.get(refusal)['revision']))
+    send('Следи за ИИ, Godot')
     send('Какие новости про ИИ?')
     send('Меня интересует ИИ?')
+    send('Ты теперь можешь отслеживать новости про ИИ и технологии ИИ?')
     assert not ranked() and not interests.items(db)
+    with db:
+        focus.reconcile(db,prefs,int(time.time()))
+    assert not watches.handle('watch.list',{})
     send('Меня интересуют технологии искусственного интеллекта')
     assert ranked()[topic]['id']==key
     db.close()
