@@ -10,7 +10,7 @@ from context_language import (CHANGE, CONDITION, DATE, FUTURE, GENERIC, OWNER_PA
                               RECALL, TITLES, facts, project_name, words)
 
 DAY = 86400
-PARSER = 3
+PARSER = 4
 
 
 def setup(db):
@@ -90,8 +90,11 @@ def details_for(key,terms):
         'дата','сдачи','новый','уже','проект','проекта','проекте','перенёс','перенес','дедлайна'}
 
 
-def slot(fact):
+def slot(fact,text,turn):
     kind,topic,terms,_ = fact
+    # A later B → C still needs the earlier A → B in the same project.
+    if kind=='reschedule' and len(DATE.findall(text))==2:
+        return interests.tag(f'reschedule {turn}')
     key = interests.identity(topic)
     detail = sorted(details_for(key,terms)) if kind in ('goal','wait','close','reschedule','done') else []
     return interests.tag('\x1f'.join([kind,key,*detail]))
@@ -116,7 +119,7 @@ def refresh(db,now):
     for cursor,chat,seq,text in rows:
         if not text:
             continue
-        entries = [(cursor,n,slot(fact)) for n,(_,fact) in enumerate(facts(text))]
+        entries = [(cursor,n,slot(fact,phrase,cursor)) for n,(phrase,fact) in enumerate(facts(text))]
         if entries:
             db.execute('INSERT OR REPLACE INTO context_facts VALUES(?,?,?)',(cursor,chat,seq))
             db.executemany('INSERT INTO context_slots VALUES(?,?,?)',entries)
@@ -210,7 +213,9 @@ def active(db):
         if (kind,key) in seen:
             continue
         if kind=='reschedule':
-            moved.setdefault((key,details),day)
+            dates = DATE.findall(text)
+            previous = (date.fromisoformat(dates[0])-date(1970,1,1)).days if len(dates)==2 else None
+            moved.setdefault(key,[]).append((details,previous,day))
             continue
         if kind=='work' and not re.search(r'\b(?:использую|используем|use|using)\b',text,re.I):
             seen.add(('wait',key))
@@ -226,13 +231,22 @@ def active(db):
                 paused.add(key)
         else:
             seen.add((kind,key))
-        change = (key,details) if (key,details) in moved else (key,frozenset())
-        if kind in ('wait','goal') and change in moved:
-            day = moved[change]
-            if day is None:
+        if kind in ('wait','goal') and key in moved:
+            original,applied = day,None
+            # Replay in source order. Without a starting date, a task override wins.
+            for target,previous,new in reversed(moved[key]):
+                if target and target!=details:
+                    continue
+                if previous is not None and previous!=day:
+                    continue
+                if previous is None and applied and not target:
+                    continue
+                day,applied = new,target
+            if applied is not None and day is None:
                 continue
-            text = re.sub(r'(?:\b(?:до|на|к|by|until|on) +)?'+DATE.pattern+r'|\b(?:завтра|tomorrow|через неделю|in a week)\b',
-                          '',text,flags=re.I).rstrip(' .—-:')+' (новый срок: '+date_text(day)+')'
+            if day!=original:
+                text = re.sub(r'(?:\b(?:до|на|к|by|until|on) +)?'+DATE.pattern+r'|\b(?:завтра|tomorrow|через неделю|in a week)\b',
+                              '',text,flags=re.I).rstrip(' .—-:')+' (новый срок: '+date_text(day)+')'
         yield dict(turn=turn,chat=chat,kind=kind,key=key,topic=topic,terms=terms,day=day,
                    paused=key in paused and kind!='wait',started=started,high=priority=='high',
                    summary=TITLES[kind]+': '+text.strip().rstrip('.'))

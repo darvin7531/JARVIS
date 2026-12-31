@@ -268,6 +268,9 @@ def deliver(db, job):
         first = json.loads(rows[0]['progress'])
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
+    elif any(r['error']=='usage_pending' for r in rows):
+        reply = ('Задание не завершено. Расход токенов не подтверждён. '
+                 'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
     else:
         error = next((r['error'] for r in rows if r['status']=='failed'),None)
         reply = ('Задание не завершено: '+error+'. Проверьте ход работы в очереди.' if error

@@ -484,6 +484,10 @@ class Jobs:
                     'referenced':bool(row['archive']) and self.has_dependents(row['id'])}
         if op=='jobs.resume':
             progress, at = resume(row,data)
+            if progress['checkpoint']['history'][-1]['reason']=='usage_pending':
+                health = await owner_core('ctl.system',{})
+                current(self.get(row['id']),data)
+                require(health['pending']==0,'usage_pending')
             self.finish(row,'queued',progress=progress,at=at)
             return True
         keys = {'id','revision','text','class'} if op=='jobs.share' else {'id','revision'}

@@ -120,8 +120,8 @@ class Watches:
         if 'jobs' in turn or 'source' in turn or not focus.get(self.db)['history']:
             return
         # Only the last turn is enriched. Its reviewed excerpts belong to other chats.
-        row = self.db.execute("""SELECT owner_length FROM interest_turns WHERE chat=?1
-            AND seq=(SELECT max(seq) FROM turns WHERE chat=?1)""",(chat,)).fetchone()
+        row = self.db.execute("""SELECT owner_length FROM interest_turns WHERE chat=:chat
+            AND seq=(SELECT max(seq) FROM turns WHERE chat=:chat)""",{'chat':chat}).fetchone()
         original = turn['text'][:row[0]] if row else turn['text']
         notes = initiative_context.context(self.db,original,exclude=chat)
         if notes:

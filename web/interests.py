@@ -230,10 +230,10 @@ def record_refusals(db,chat,seq,prompt):
     for _,(kind,topic,_,_) in facts(prompt):
         if kind=='veto':
             db.execute("""INSERT INTO interest_declined(tag,cutoff)
-                SELECT ?1,coalesce((SELECT id FROM interest_turns WHERE chat=?2 AND seq=?3),0)
-                WHERE NOT EXISTS(SELECT 1 FROM interest_forgotten WHERE tag=?1)
+                SELECT :tag,coalesce((SELECT id FROM interest_turns WHERE chat=:chat AND seq=:seq),0)
+                WHERE NOT EXISTS(SELECT 1 FROM interest_forgotten WHERE tag=:tag)
                 ON CONFLICT(tag) DO UPDATE SET cutoff=excluded.cutoff WHERE excluded.cutoff>cutoff""",
-                       (tag(topic),chat,seq))
+                       dict(tag=tag(topic),chat=chat,seq=seq))
 
 
 def record(db,chat,seq,prompt,now,updated,imported):
@@ -369,9 +369,9 @@ def ranked(db,now):
 
 
 def tags_to_forget(db,key):
-    return db.execute("""SELECT interest_tag(origin) FROM interest_signals WHERE id=?1 AND origin<>''
-                         UNION SELECT interest_tag(topic) FROM interest_signals WHERE id=?1
-                         UNION SELECT tag FROM interest_previous WHERE id=?1""",(key,)).fetchall()
+    return db.execute("""SELECT interest_tag(origin) FROM interest_signals WHERE id=:id AND origin<>''
+                         UNION SELECT interest_tag(topic) FROM interest_signals WHERE id=:id
+                         UNION SELECT tag FROM interest_previous WHERE id=:id""",{'id':key}).fetchall()
 
 
 def handle(db,op,data):

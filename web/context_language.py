@@ -47,7 +47,8 @@ SKIP = interests.SKIP | set('моя my is to проекте проекта пр�
 RECALL = re.compile(r'что (?:ты )?(?:знаешь|помнишь) обо мне|какие у меня (?:цели|проекты|предпочтения)|'
                     r'напомни мои (?:цели|проекты|предпочтения)|на ч[её]м (?:мы )?остановились|'
                     r'what do you (?:know|remember) about me|what are my goals|where did we leave off',re.I)
-FUTURE = re.compile(r'планир|ожида|анонс|добавят|появится|выйдет|скоро|\b(?:будет|will|planned|soon|expected)\b',re.I)
+FUTURE = re.compile(r'планир|ожида|анонс|добавят|появится|выйдет|скоро|'
+                    r'\b(?:исправят|исправит|исправим|будет|будут|will|planned|soon|expected)\b',re.I)
 CHANGE = re.compile(r'добавлен|исправлен|реализован|появил|выш(?:ел|ла|ло)|доступ[не]|выпущен|'
                     r'\b(?:added|fixed|available|released|launched)\b',re.I)
 
