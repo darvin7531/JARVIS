@@ -31,8 +31,8 @@ jobs:
           /usr/bin/python3 -I tests/fixtures/r17_skills.py
           /usr/bin/python3 -I tests/fixtures/r17_extensions.py
           /usr/bin/python3 -I tests/fixtures/r42_memory.py
-          /usr/bin/python3 -I tests/fixtures/r43_review.py
           bash tests/fixtures/r30_cloud.sh
+          /usr/bin/python3 -I tests/fixtures/r43_review.py
           python3 tests/fixtures/r28_research.py
           python3 tests/fixtures/r22_queue.py
           python3 tests/fixtures/r22_browser.py

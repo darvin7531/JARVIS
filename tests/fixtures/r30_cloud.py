@@ -9,6 +9,7 @@ import r37_initiative
 import r37_interests
 import r42_focus
 import r42_browser
+import r43_gateway
 import r37_browser
 import r37_research
 import json
@@ -58,6 +59,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if r43_gateway.active:
+            return self.respond(*r43_gateway.response(body))
         if len(self.seen)>24:
             text=body['messages'][0]['content']
             if text in r42_focus.questions or text.startswith(('Atlas','Меня интересует')):
@@ -288,6 +291,7 @@ def exercise(page, state):
     r42_focus.exercise(page,ok,post,state,restart,login,ORIGIN)
     chat()
     r42_browser.exercise(page,ok,ORIGIN)
+    r43_gateway.exercise(page,ok,post,state,restart,login,ORIGIN,Peer)
     assert not errors
 
 
