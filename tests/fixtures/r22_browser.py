@@ -91,9 +91,10 @@ def exercise(state, peer):
         job, = ok('jobs.list')
         assert job['status']=='review' and job['unread'] and ok('agent.status') is None
         assert len(Model.seen)==1 and ok('ctl.summary')['usage']['tool']['used']==0
-        badge = page.locator('#settings .jobs-badge')
-        expect(badge).to_have_text('1',timeout=12000)
-        expect(badge).to_be_visible()
+        badges = page.locator('#settings .jobs-badge, [data-page=jobs] .jobs-badge')
+        expect(badges).to_have_count(0)
+        assert ok('jobs.badge')==1
+        expect(page.locator('.job-item .dot')).to_be_visible()
         page.screenshot(path='target/r22-review.png',full_page=True)
         page.click('#job-approve');page.wait_for_selector('#agent-result')
         assert 'only-in-review' in page.input_value('#agent-result')
@@ -104,7 +105,8 @@ def exercise(state, peer):
         page.check('#agent-public')
         page.click('#job-ack')
         expect(page.locator('#job-ack')).to_be_hidden()
-        expect(badge).to_have_text('0',timeout=12000)
+        expect(badges).to_have_count(0)
+        assert not ok('jobs.badge')
         assert page.input_value('#agent-result')==EXCERPT and page.is_checked('#agent-public')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.screenshot(path='target/r22-share.png',full_page=True)
@@ -113,11 +115,17 @@ def exercise(state, peer):
         assert len(Model.seen)==2 and ok('jobs.open',id=job['id'])['events'][0]['shared']==EXCERPT
         page.set_viewport_size({'width':1360,'height':920})
         settings(page,'agent');page.wait_for_selector('#agent-goal')
-        expect(badge).to_have_text('1',timeout=12000)
-        expect(badge).to_be_visible()
+        settings(page)
+        expect(page.locator('#settings')).to_have_text('Настройки')
+        expect(page.locator('[data-page=jobs]')).to_have_text('Очередь')
+        expect(badges).to_have_count(0)
+        assert ok('jobs.badge')==1
+        page.screenshot(path='target/r22-settings.png')
+        page.click('#settings-close')
+        print('Queue: no navigation counts, unread status retained inside queue')
         settings(page,'jobs');page.click('#job-ack')
         expect(page.locator('#job-ack')).to_be_hidden()
-        expect(badge).to_be_hidden(timeout=12000)
+        expect(badges).to_have_count(0)
         assert not ok('jobs.badge') and not ok('jobs.open',id=job['id'])['unread']
 
         settings(page,'agent');page.fill('#agent-goal','Проверить дату повторно')
