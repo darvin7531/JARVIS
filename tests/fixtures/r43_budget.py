@@ -57,6 +57,8 @@ def exercise(page, state, peer):
     page.click('#enter')
     settings(page, 'system')
     expect(page.locator('#content')).to_contain_text('Незакрытые резервы токенов: 0')
+    page.get_by_role('button',name='Статистика контекста').click()
+    expect(page.locator('#content')).to_contain_text('Замеров контекста Core пока нет')
     guide = page.get_by_text('Как сверить расход', exact=True)
     expect(guide).to_have_count(0)
     assert tool() == {'error':'tool_budget'}

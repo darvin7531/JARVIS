@@ -284,12 +284,14 @@ export async function renderControls(section, view, {api, el, toast, confirmActi
   }
 
   async function system() {
-    const {doctor, usage, pending, local_only, tools} = await get('system');
+    const {doctor, usage, pending, estimated, local_only, tools} = await get('system');
     const offline = 'Подтвердите, что демон, исполнители и другие клиенты остановлены. ';
     const context = stack();
     const health = panel('Диагностика Core', row(doctor ? pill('Проверка пройдена') : pill('Проверка не пройдена'),
       doctor ? muted(`Версия ${doctor.version} · схема ${doctor.core_schema}`) : muted('Проверьте рабочую область командой jarvis doctor.'), button('Обновить', system)),
-      muted(`Шлюз диагностики: ${local_only ? 'отправка заблокирована' : 'требуется отдельный допуск'} · Незакрытые резервы токенов: ${pending}`),
+      muted(local_only ? 'Сетевая диагностика отключена.' : 'Сетевая диагностика запрашивает разрешение отдельно от чата.'),
+      muted(`Незакрытые резервы токенов: ${pending}`),
+      estimated?.calls ? muted(`По оценке: ${estimated.tokens} токенов за ${estimated.calls} запросов. Это часть общего расхода, а не счёт провайдера.`) : null,
       pending ? stack(div('warn', 'Дождитесь завершения работы и нажмите «Обновить». Если резерв остался, не повторяйте запрос. Увеличение лимита не снимет блокировку.'),
         el('details', {}, el('summary', {}, 'Как сверить расход'), stack(
           muted('Остановите панель, демон, исполнителей, другие клиенты и локальную модель. Для Docker выполните bash start.sh stop в каталоге релиза. Сохраните защищённую копию рабочей области или тома.'),
@@ -303,6 +305,7 @@ export async function renderControls(section, view, {api, el, toast, confirmActi
           muted('В Docker замените inspect на reconcile в команде выше и добавьте аргументы начиная с --id. Перед запуском снова проверьте резервы и лимиты.')))) : null,
       row(button('Статистика контекста', async () => {
         const report = await get('context');
+        if(!report.samples.length)return context.replaceChildren(muted('Замеров контекста Core пока нет. Расход чата показан в общих лимитах.'));
         context.replaceChildren(muted(`Замеров: ${report.samples.length} · Кэш: ${report.cache_tokens ?? 'нет данных'} · Рассуждение: ${report.reasoning_tokens ?? 'нет данных'}`), details('Замеры и оценки', report));
       })), context);
     const limits = panel('Общие лимиты', muted('Перед изменением лимитов или созданием копии остановите демон, исполнителей и другие клиенты.'),

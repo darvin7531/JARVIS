@@ -73,6 +73,15 @@ fn openai_alias_accepts_only_its_dated_snapshot() {
 }
 
 #[test]
+fn openai_terminal_usage_can_share_the_finish_frame() {
+    let mut stream = stream::Decoder::new("example", false, false);
+    let frame = json!({"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
+        "usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10}});
+    assert_eq!(stream.event(&frame).unwrap(), "ok");
+    assert!(stream.event(&frame).is_err());
+}
+
+#[test]
 fn openai_rejects_wrong_model_tools_and_missing_usage() {
     let mut stream = stream::Decoder::new("example", false, false);
     let mut chunk = json!({"model":"other","choices":[{"index":0,"delta":{"content":"no"}}]});

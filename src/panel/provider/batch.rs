@@ -29,7 +29,7 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
     let amounts: Vec<_> = turns.iter().map(|t| t.input + t.max_output).collect();
     let credential = saved.secret(secrets)?;
     let key = credential.as_ref().map(|s| c.key(s)).transpose()?;
-    let pin = transport::prepare(c)?;
+    let pin = transport::prepare(&c.kind, &c.base_url)?;
     let mut ledger = SqliteStore::open(root).map_err(|_| BUDGET)?;
     let ids = ledger
         .reserve_panel_batch(c.limit, &amounts)
@@ -57,13 +57,28 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
                 return Err(error);
             }
         }
-        let reply = transport::send(c, pin.as_deref(), key, turn, batch)?;
-        let tokens = reply.input.checked_add(reply.output).ok_or(FAILED)?;
-        settle(id, tokens)?;
-        if reply.input > turn.input || reply.output > turn.max_output {
-            return Err(BUDGET);
-        }
-        let mut result = json!({"tokens":tokens,"input_tokens":reply.input});
+        let reply = transport::send(c, pin.as_deref(), key, turn, batch);
+        let reserved = turn.input + turn.max_output;
+        let mut result = match &reply {
+            Ok(r) if !r.estimated => {
+                let tokens = r.input.checked_add(r.output).ok_or(FAILED)?;
+                settle(id, tokens)?;
+                if r.input > turn.input || r.output > turn.max_output {
+                    return Err(BUDGET);
+                }
+                json!({"tokens":tokens,"input_tokens":r.input})
+            }
+            _ if c.gentle => {
+                ledger
+                    .lock()
+                    .map_err(|_| BUDGET)?
+                    .estimate_panel_usage(id, reserved)
+                    .map_err(|_| BUDGET)?;
+                json!({"tokens":reserved,"estimated":true})
+            }
+            _ => return Err(FAILED),
+        };
+        let reply = reply.map_err(|_| "usage_estimated")?;
         if let Some(proposal) = reply.content? {
             result["proposal"] = proposal;
         }

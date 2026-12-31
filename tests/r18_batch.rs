@@ -270,7 +270,21 @@ fn gentle_accounts_only_its_failed_call_and_allows_the_next_wave() {
     assert_eq!(finish(next)["ok"][0]["tokens"], 10);
     assert_eq!(lab.used(), reserve + 10);
     let system = lab.call("ctl.system", &json!({}));
-    assert_eq!(system["ok"]["estimated"], json!({"calls":1,"tokens":reserve}));
+    assert_eq!(
+        system["ok"]["estimated"],
+        json!({"calls":1,"tokens":reserve})
+    );
+    let mut missing = lab.start("panel.batch", &wave);
+    let (peer, _) = lab.receive(&mut missing);
+    reply(peer, json!({"content":"done"}), "stop", None);
+    let result = finish(missing);
+    let reply = &result["ok"][0];
+    assert_eq!(reply["text"], "done");
+    assert_eq!(reply["estimated"], true);
+    assert_eq!(reply["tokens"], reserve);
+    assert!(reply.get("input_tokens").is_none());
+    assert_eq!(lab.used(), 2 * reserve + 10);
+    assert!(lab.pending().is_empty());
 }
 
 #[test]

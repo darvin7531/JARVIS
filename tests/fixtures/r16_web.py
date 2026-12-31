@@ -67,9 +67,11 @@ def exercise(state, peer):
         page.fill('#endpoint', f'http://127.0.0.1:{peer.server_port}/v1')
         for tier in ['t1', 't2', 't3']:
             page.fill('#' + tier, 'lab-' + tier)
+        page.check('#gentle')
         page.click('#save')
         page.fill('#draft', 'Проверка')
         previous = post({'op':'provider'}).json()['ok']
+        assert previous['gentle'] is True
         replacement = {k:previous[k] for k in ('kind','base_url','models','allow_public','limit','max_output')}
         replacement['models'] = dict(replacement['models'], t2='changed')
         assert post({'op':'save_provider','data':replacement}).status == 200

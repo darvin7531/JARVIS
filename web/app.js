@@ -73,6 +73,7 @@ function orbit(){
 let timer,session,config,section,pending=false,refresh;
 function toast(msg){const out=$('toast');out.textContent=msg;out.hidden=false;clearTimeout(timer);timer=setTimeout(()=>out.hidden=true,5000)}
 const messages={
+  usage_estimated:'Провайдер не вернул полный ответ. В лимите учтён весь резерв по оценке. Запрос не повторялся, чат доступен.',
   usage_pending:'Расход по прошлому запросу ещё не подтверждён. Если работа уже завершена, откройте «Система» и сверьте незакрытые резервы. Не повторяйте запрос.',
   agent_exists:'Есть незавершённое задание. Откройте «Агент», чтобы продолжить или очистить его.',
   invalid_source:'Проверьте HTTPS-адреса. Для исследования нужны от 2 до 5 разных страниц без параметров и якорей.',
@@ -219,10 +220,51 @@ function models(view){
   kind.value=c.kind;
   const url=input('endpoint','url',c.base_url),key=input('key','password');key.required=false;key.autocomplete='new-password';
   const ids=['t1','t2','t3'].map(id=>input(id,'text',c.models[id]));
+  const choices=ids.map(node=>{
+    const menu=el('select',{id:node.id+'-choices',hidden:true});
+    menu.setAttribute('aria-label',`Выбрать модель ${node.id.toUpperCase()} из API`);
+    menu.onchange=()=>{
+      if(menu.value){node.value=menu.value;node.dispatchEvent(new Event('input'))}
+      else node.focus();
+    };
+    node.addEventListener('input',()=>{menu.value=node.value;if(menu.selectedIndex<0)menu.selectedIndex=0});
+    return menu;
+  });
+  const status=el('div',{id:'catalog-status',className:'muted'});
+  status.setAttribute('role','status');
+  let generation=0;
+  function clearCatalog(){
+    generation++;status.textContent='';
+    for(const menu of choices){menu.hidden=true;menu.replaceChildren()}
+  }
+  for(const node of [key,url])node.addEventListener('input',clearCatalog);
+  const load=button('Загрузить модели из API',async()=>{
+    if(!url.reportValidity()||!key.reportValidity())return;
+    clearCatalog();const current=generation;
+    const query={kind:kind.value,base_url:url.value.trim()};
+    if(key.value&&kind.value!=='local')query.key=key.value;
+    load.disabled=submit.disabled=true;status.textContent='Получаю список моделей…';
+    try{
+      const names=await api('provider_models',query);
+      if(current!==generation||!view.isConnected)return;
+      if(!names.length){status.textContent='Нет доступных моделей. Введите ID вручную.';return}
+      for(const [i,menu] of choices.entries()){
+        menu.append(new Option('Выбрать из списка…',''),...names.map(name=>new Option(name,name)));
+        if(names.includes(ids[i].value))menu.value=ids[i].value;
+        menu.hidden=false;
+      }
+      status.textContent=`Моделей в списке: ${names.length}. Выберите из списка или введите ID вручную.`;
+    }catch(e){
+      if(current===generation)status.textContent=e.message==='provider_failed'?
+        'Не удалось получить список. Проверьте адрес и ключ или введите ID вручную.':explain(e);
+    }finally{load.disabled=submit.disabled=false}
+  });
+  load.id='load-models';
   const limit=input('limit','number',c.limit),out=input('output','number',c.max_output);
   limit.min=out.min=1;out.max=32768;
   const allow=el('input',{type:'checkbox',checked:c.allow_public});
   const keyRow=field('Ключ API',key),consent=el('label',{className:'check'},allow,'Разрешаю отправлять публичные сообщения в облако.');
+  const gentle=el('input',{id:'gentle',type:'checkbox',autocomplete:'off',checked:!!c.gentle});
   const ask=el('input',{id:'confirm-cloud',type:'checkbox',autocomplete:'off',checked:!c.direct_send});
   const prompt=el('label',{className:'check'},ask,'Спрашивать перед отправкой в облако');
   const warning=muted('Enter и кнопка отправки сразу передадут текст как публичный. Для агента добавятся описания поиска заметок и списка задач. Фоновые запросы могут быть платными. Перед отправкой результатов JARVIS спросит отдельно.');
@@ -243,7 +285,7 @@ function models(view){
     note.textContent=local?'Нужен сервер с API /v1/chat/completions на 127.0.0.1 в той же сетевой среде.':'Укажите базовый HTTPS-адрес без конечной косой черты. Ключ хранится на сервере и привязан к этому адресу.';
   }
   kind.onchange=()=>{
-    key.value='';allow.checked=false;
+    clearCatalog();key.value='';allow.checked=false;
     url.value=kind.value===c.kind?c.base_url:{openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com/v1',local:'http://127.0.0.1:8080/v1'}[kind.value];
     for(const id of ids)id.value=kind.value===c.kind?c.models[id.id]:'';
     update();
@@ -257,12 +299,15 @@ function models(view){
   const submit=el('button',{id:'save',className:'primary'},'Сохранить и открыть чат');
   const form=el('form',{className:'stack models'},
     div('panel stack',div('row spread',h('Подключение'),ollama),div('two',field('Провайдер',kind),field('Базовый адрес API',url)),keyRow,note),
-    panel(h('Модели по уровню задачи'),div('three',...ids.map((node,i)=>field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node))),muted('Если модель одна, заполните только T2. Для простых фоновых задач укажите другую модель в T1 и включите её в «Автономности».')),
-    panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),consent,prompt,warning,
+    panel(div('row spread',h('Модели по уровню задачи'),load),muted('Запросит список по указанному адресу без отправки сообщений и сохранения настроек.'),status,div('three',...ids.map((node,i)=>div('',field(['T1 · Быстрые ответы','T2 · Основная модель','T3 · Сложные задачи'][i],node),choices[i]))),muted('Если модель одна, заполните только T2. Для простых фоновых задач укажите другую модель в T1 и включите её в «Автономности».')),
+    panel(h('Расход и приватность'),div('two',field('Общий лимит токенов',limit),field('Максимум на ответ',out)),muted('Лимит общий для Core. После первого запроса изменить его можно в разделе «Система».'),
+    el('label',{className:'check'},gentle,'Щадящий режим учёта токенов'),
+    muted('Если связь оборвётся или API не пришлёт расход, в лимите останется весь резерв. Чат не заблокируется, запрос не повторится. Реальный расход может отличаться.'),consent,prompt,warning,
     row(submit,button('Отменить изменения',()=>go('models'),'ghost'))));
   form.onsubmit=async e=>{
     e.preventDefault();submit.disabled=true;
     const data={kind:kind.value,base_url:url.value.trim(),models:Object.fromEntries(ids.map(i=>[i.id,i.value.trim()||(kind.value==='local'?'':ids[1].value.trim())])),limit:+limit.value,max_output:+out.value,allow_public:kind.value==='local'||allow.checked};
+    if(gentle.checked)data.gentle=true;
     if(!ask.checked&&allow.checked&&kind.value!=='local')data.direct_send=true;
     if(key.value&&kind.value!=='local')data.key=key.value;
     try{config=await api('save_provider',data);key.value='';await go('chat',{id:null})}
@@ -389,7 +434,7 @@ async function chat(view,requested){
       }
       reply.textContent=turn.reply||'…';
       if(turn.failed)reply.append(div('failure',turn.failed));
-      else if(turn.tokens!=null)meta.append(muted(`${fmt(turn.tokens)} токенов`),speakButton(turn.reply,helpers));
+      else if(turn.tokens!=null)meta.append(muted(`${fmt(turn.tokens)} токенов${turn.estimated?' · оценка':''}`),speakButton(turn.reply,helpers));
     }
     draw();return draw;
   }
@@ -488,7 +533,7 @@ async function chat(view,requested){
       const answer=await api('chat',{...request,...manual,...(automatic?{assistant:true,autonomous:true}:{}),...(selection?{session:selection}:{})},delta=>{
         const bottom=window.scrollY+innerHeight>=document.body.scrollHeight-140;
         turn.reply+=delta;draw();if(bottom)window.scrollTo(0,document.body.scrollHeight);
-      });turn.tokens=answer.tokens;
+      });turn.tokens=answer.tokens;turn.estimated=answer.estimated;
       if(answer.session)saved.commit(answer.session);
       if(answer.unsaved)turn.failed='Ответ получен, но не сохранён. Проверьте место на диске.';
       if(automatic&&answer.started){

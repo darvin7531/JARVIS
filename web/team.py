@@ -56,7 +56,7 @@ def turn(provider, tier, limit, prompt):
 
 
 def code(error):
-    safe = {'provider_changed', 'provider_failed', 'invalid_provider', 'invalid_prompt',
+    safe = {'usage_estimated', 'provider_changed', 'provider_failed', 'invalid_provider', 'invalid_prompt',
             'local_only', 'public_required', 'budget_exhausted', 'usage_pending', 'restore_pending',
             'core_unavailable', 'tool_budget', 'disabled', 'stale_review', 'skill_changed',
             'invalid_plan', 'too_large', 'login_required', 'remote_failed', 'stdio_failed'}

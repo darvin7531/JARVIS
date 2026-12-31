@@ -207,6 +207,8 @@ class Agent:
                     call['text'] += '\nINVALID_CITATIONS: correct the answer using only existing references [n].'
                 reply, = await core('panel.batch', {'calls':[call]})
                 state['tokens'] += reply.get('tokens', 0)
+                if reply.get('estimated'):
+                    state['estimated'] = True
                 self.input_tokens = reply.get('input_tokens')
                 self.check_time()
                 if 'error' in reply:

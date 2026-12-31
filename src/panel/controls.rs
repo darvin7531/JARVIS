@@ -105,11 +105,15 @@ pub(super) fn handle(root: &Path, op: &str, data: &Value) -> Result<Value> {
             Ok(json!({
                 "local_only":local,"doctor":core(&["doctor",dir]).ok(),
                 "usage":db.center_usage().map_err(|_| IO)?,
+                "estimated":db.panel_estimates().map_err(|_| IO)?,
                 "pending":db.pending_inference().map_err(|_| IO)?.len(),
                 "tools":jarvis::tool_policy::tool_catalog()
             }))
         }
-        "ctl.context" => core(&["context", "inspect", dir]),
+        "ctl.context" => match root.join("model.sqlite3").symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({"samples":[]})),
+            _ => core(&["context", "inspect", dir]),
+        },
         "ctl.world" => match root.join("world.json").symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
             _ => core(&["world", "show", dir]),
