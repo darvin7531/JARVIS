@@ -51,7 +51,7 @@ A clean stop removes the socket. The runtime directory is preserved so a crash c
 
 1. Retain the old package. Stop clients and the service, wait for workers to exit and keep exclusive access. Preserve a private cold copy of the entire workspace, including configuration and memory. With R15 also run `jarvis backup "$root" /absolute/private/new-snapshot` for a separate task snapshot. `ab1c5bd` lacks `backup`, `doctor` and `setup`.
 2. Use `sudo pacman -U /absolute/path/to/package.pkg.tar.zst` with the new package, or the retained package for a **compatible** downgrade. Keep the same workspace. Run `systemctl --user daemon-reload`, then `jarvis doctor "$root"` when supported. Do not rerun `setup`.
-3. If checks pass and the schema is compatible, repeat start, ping and status above. Verify known records. If compatibility is uncertain or checks fail, stay stopped. Never overwrite live state with an old copy: this can lose charges or revive approvals. Follow [owner recovery](../README.md#trusted-owner-recovery-command) before resuming.
+3. If checks pass and the schema is compatible, repeat start, ping and status above. Verify known records. If compatibility is uncertain or checks fail, stay stopped. Never overwrite live state with an old copy: this can lose charges or revive approvals. Follow [owner recovery](REFERENCE.md#trusted-owner-recovery-command) before resuming.
 
 To uninstall, stop the service first, then run `sudo pacman -R jarvis` and `systemctl --user daemon-reload`. The workspace remains in your home directory.
 

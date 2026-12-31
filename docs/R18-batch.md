@@ -43,4 +43,4 @@ One SQLite transaction checks the shared workspace limit and prior usage, refuse
 
 Reliable terminal usage replaces each reservation as that call finishes, even for a rejected proposal, length stop or overrun. Unknown usage or failed settlement leaves that row pending. Other turns already admitted can finish. Further inference and panel tool charges are blocked until all pending rows are resolved. Cancellation cannot retract sent requests.
 
-Never automatically replay a failed wave. Stop clients and workers, inspect `jarvis budget inspect --workspace ROOT`, and follow the [offline reconciliation procedure](../README.md) for each unresolved ID using trusted evidence. Keep the workspace blocked if you cannot accept the uncertainty.
+Never automatically replay a failed wave. Stop clients and workers, inspect `jarvis budget inspect --workspace ROOT`, and follow the [offline reconciliation procedure](REFERENCE.md#budget-reconciliation) for each unresolved ID using trusted evidence. Keep the workspace blocked if you cannot accept the uncertainty.
