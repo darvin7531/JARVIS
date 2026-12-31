@@ -189,7 +189,8 @@ def exercise(page, state):
     ok('save_provider', kind=DEST['kind'], base_url=DEST['base_url'], key=Peer.key,
        models={tier:'atlas-'+tier for tier in ('t1','t2','t3')}, limit=100000,
        max_output=1024, allow_public=True)
-    ok('ctl.budget', kind='tool', expected=0, limit=60, offline=True)
+    # R47 reads a baseline and two revisions of the isolated watch source.
+    ok('ctl.budget', kind='tool', expected=0, limit=63, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
