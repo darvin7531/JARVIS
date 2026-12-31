@@ -327,7 +327,8 @@ async function chat(view,requested){
         // Review an unresolved owner request, not a quotation inside another task.
         const request=text.trim().replace(/\s+/g,' ').replace(/^(?:пожалуйста|please),? /i,'')
           .replace(/^(?:мне|меня|я|i(?: am|['’]m)?) /i,'').replace(/^(?:уже|больше) /i,'');
-        return send&&(request.search(ru)===0||request.search(en)===0)?'review':false;
+        const trailingRefusal=/ (?:(?:мне|меня) (?:(?:уже|больше) )?не ?интерес(?:ен|на|но|ны|ует|уют)|no longer interests? me)[.!]*$/i;
+        return send&&(request.search(ru)===0||request.search(en)===0||trailingRefusal.test(request))?'review':false;
       }
       if(result.status==='confirm'){
         const {id,revision,topic,pending:count}=result;

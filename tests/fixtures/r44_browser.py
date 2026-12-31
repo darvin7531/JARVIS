@@ -101,7 +101,8 @@ def exercise(page, ok, post, origin):
         assert not attempts, [(a['op'], a['data']['text']) for a in attempts]
         expect(page.locator('.mine').last).to_have_text(question)
         expect(sources).to_contain_text('Разрабатываю игру на Godot')
-        for refusal in ('Больше не следи за Atlas и Boreal', 'Atlas и Boreal мне больше не интересны'):
+        for refusal in ('Больше не следи за Atlas и Boreal', 'Atlas и Boreal мне больше не интересны',
+                        'Atlas and Boreal no longer interest me'):
             draft.fill(refusal)
             draft.press('Enter')
             expect(page.locator('#send:enabled, #cloud-confirm[open]').first).to_be_visible()
