@@ -179,3 +179,4 @@ def deliver(db,now):
             for i in range(0,len(updates),5):
                 notice(db,prefix+rule['topic'],updates[i:i+5],now)
         save_queue(db,row['id'],remaining,now if alerts else last)
+        db.execute("UPDATE watches SET error=NULL WHERE id=? AND error='sessions_full'",(row['id'],))

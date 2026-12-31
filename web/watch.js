@@ -87,7 +87,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
   const learn=box('learn'),topics=div('stack'),profileStatus=el('div',{role:'alert',className:'failure'});
   const profile=el('fieldset',{className:'stack watch-options',disabled:true},
     check(learn,'Изучать интересы','watch-mode'),
-    div('muted','JARVIS запоминает темы новых сообщений в сохранённых чатах на 30 дней. Старые чаты можно подключить в «Автоматическом наблюдении».'),
+    div('muted','Повторные упоминания учитываются 30 дней. Явные предпочтения и отказы сохраняются дольше. Старые чаты можно подключить в «Автоматическом наблюдении».'),
     div('muted','При выключении удаляются профиль и автоматические наблюдения. Ручные правила остаются.'),topics);
   const profileTitle=el('summary',{},'Интересы из чатов');
   const interests=el('details',{id:'watch-interests'},profileTitle,profile);
@@ -123,7 +123,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     const note=el('span',{role:'status',className:'muted'});
     focusForm.replaceChildren(
       check(history,'Учитывать все сохранённые чаты, включая старые','watch-mode'),
-      div('muted','JARVIS сам определит, какие темы вам важны. Старые и новые сообщения обрабатываются на сервере. Для поиска новостей и облачной оценки нужны отдельные разрешения.'),
+      div('muted','JARVIS сопоставит цели и предпочтения из разных чатов на сервере. В самостоятельном режиме он может напомнить о следующем шаге. Для поиска и облачной оценки нужны отдельные разрешения.'),
       searchOption,network,warning,div('row spread watch-actions',note,save));
     let proposal;
     function updateFocus({target:control}={}){

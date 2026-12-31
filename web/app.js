@@ -336,7 +336,7 @@ async function chat(view,requested){
     const run=async()=>{if(pending||await watch(command)||await recall(command))return;const link=intent(command.value);if(link)go('extensions',link);else toast(reason)};
     command.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();run()}};
     view.append(div('empty',orbit(),h('Настройте JARVIS'),muted(reason),muted('Откройте «Настройки» → «Модели».'),
-      el('details',{},el('summary',{},'Подключить расширение без модели'),command,row(button('Открыть проверку',run)))));return;
+      el('details',{},el('summary',{},'Память, наблюдения и расширения без модели'),command,row(button('Открыть проверку',run)))));return;
   }
   const draft=el('textarea',{id:'draft',rows:3,placeholder:'Напишите сообщение…',ariaLabel:'Сообщение'});
   const tier=select('tier',Object.fromEntries(Object.entries(config.models).map(([id,name])=>[id,`${id.toUpperCase()} · ${name}`])));
@@ -423,7 +423,7 @@ async function chat(view,requested){
         textOnly!==plain.checked||isTemporary!==temporary.checked)return;
     }
     const selectedTier=cloud?consent.tier:tier.value;
-    const turn={text,model:config.models[selectedTier],reply:''};
+    const turn={text:consent?.text??text,model:config.models[selectedTier],reply:'',related:consent?.related};
     const selection=saved.request(),manual=tools.consume();
     const automatic=!cloud&&useAgent;
     const interactive=cloud&&useAgent;
@@ -477,7 +477,7 @@ async function chat(view,requested){
       }
     }catch(e){
       turn.failed=explain(e);if(!turn.reply)turn.reply='Ответ не получен.';
-      if((interactive||['busy','usage_pending','session_stale','stale_review'].includes(e.message))&&!draft.value)draft.value=turn.text;
+      if((interactive||['busy','usage_pending','session_stale','stale_review'].includes(e.message))&&!draft.value)draft.value=text;
     }finally{pending=tier.disabled=mic.disabled=false;send.disabled=working;saved.busy(false);if(!working)draw();draft.focus({preventScroll:true})}
   }
   const composer=div('panel compose',draft,mic,send);

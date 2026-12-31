@@ -80,6 +80,11 @@ def setup(db):
             db.execute("ALTER TABLE interest_signals ADD COLUMN origin TEXT NOT NULL DEFAULT ''")
             db.execute('ALTER TABLE interest_signals ADD COLUMN imported INTEGER NOT NULL DEFAULT 0')
             db.execute('ALTER TABLE interest_signals ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0')
+        # Backfill existing decisions before a chat or imported evidence can disappear.
+        db.execute("""INSERT INTO interest_declined(tag,cutoff)
+            SELECT interest_tag(origin),max(coalesce(m.id,0)) FROM interest_signals s
+            LEFT JOIN interest_turns m USING(chat,seq) WHERE stated<0 AND origin<>'' GROUP BY interest_tag(origin)
+            ON CONFLICT(tag) DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)""")
         expire(db,int(time.time()))
 
 
@@ -147,7 +152,7 @@ def decline(db,text) -> str | None:
     if not topic or not db.execute('SELECT 1 FROM interest_profile WHERE enabled').fetchone():
         return None
     # The cutoff outlives rescans. Deleting a later opt-in restores the refusal.
-    db.execute('INSERT OR REPLACE INTO interest_declined SELECT ?,coalesce(max(id),0) FROM interest_turns',
+    db.execute("INSERT OR REPLACE INTO interest_declined SELECT ?,coalesce((SELECT seq FROM sqlite_sequence WHERE name='interest_turns'),0)",
                (tag(topic),))
     db.execute('UPDATE interest_profile SET revision=revision+1')
     return topic
@@ -193,6 +198,10 @@ def record(db,chat,seq,prompt,now,updated,imported):
     if db.execute('SELECT 1 FROM interest_forgotten WHERE tag=?',(tag(name),)).fetchone():
         return
     origin = identity(name)
+    if stated<0:
+        db.execute("""INSERT INTO interest_declined(tag,cutoff)
+            VALUES(?,coalesce((SELECT id FROM interest_turns WHERE chat=? AND seq=?),0))
+            ON CONFLICT(tag) DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)""",(tag(origin),chat,seq))
     row = db.execute('SELECT id,topic,priority FROM interest_signals WHERE origin=? OR fold(topic)=? LIMIT 1',
                      (origin,origin)).fetchone()
     label = ALIASES.get(origin,name if name.casefold()==origin else origin)
@@ -272,9 +281,9 @@ def advance(db):
 
 
 def groups(db,now,network):
-    # A saved veto follows its source; a local command has no turn and fences off earlier imports.
+    # A durable cutoff excludes earlier evidence even after the refusal's chat has been removed.
     return db.execute("""WITH evidence AS (
-        SELECT s.*,t.rowid AS turn,coalesce(m.created,0) AS stamp,m.id AS serial,d.cutoff,
+        SELECT s.*,t.rowid AS turn,coalesce(m.created,0) AS stamp,coalesce(m.id,0) AS serial,d.cutoff,
             max(CASE WHEN stated<0 THEN t.rowid ELSE 0 END) OVER (PARTITION BY s.id) AS veto
         FROM interest_signals s JOIN turns t USING(chat,seq)
         LEFT JOIN interest_turns m USING(chat,seq)

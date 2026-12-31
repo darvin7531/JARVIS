@@ -143,5 +143,7 @@ async def investigate(core,plan,updates,lines,admit):
     except (ValueError,OSError,AssertionError,RecursionError,KeyError,TypeError) as exc:
         if str(exc) in ('provider_changed','stale_review','watch_paused','analysis_limit'):
             raise
+        if str(exc) in ('usage_pending','budget_exhausted','tool_budget'):
+            error = str(exc)
         return dict(level=None,updates=updates,error=error)
     return dict(level=level,updates=result)

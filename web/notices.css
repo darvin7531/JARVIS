@@ -4,6 +4,8 @@
 .watch-notice .bubble{margin:0;padding:0;white-space:pre-wrap}
 .watch-notice a{color:var(--text);text-decoration:underline;text-underline-offset:3px}
 .watch-notice a:hover{color:var(--accent)}
+.memory-preview{border-left:2px solid var(--accent);padding-left:12px;min-width:0}
+.memory-excerpt{flex:1 1 200px;min-width:0;overflow-wrap:anywhere}
 .memory-links{margin-top:10px;color:var(--muted);max-width:100%}
 .memory-links summary{cursor:pointer}
 .recalled{margin-top:8px;overflow-wrap:anywhere;min-width:0}

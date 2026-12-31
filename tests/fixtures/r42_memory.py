@@ -103,6 +103,12 @@ with TemporaryDirectory() as state:
     send('Работаю с Godot')
     assert 'Godot' not in ranked()
     sessions.handle('session.delete',dict(id=refusal,revision=sessions.get(refusal)['revision']))
+    assert 'Godot' not in ranked()  # Removing the chat is not renewed permission.
+    db.close()
+    start()
+    send('Работаю с Godot')
+    assert 'Godot' not in ranked()
+    send('Меня снова интересует Godot')
     assert 'Godot' in ranked()
     send("I'm no longer interested in Godot")
     assert 'Godot' not in ranked()

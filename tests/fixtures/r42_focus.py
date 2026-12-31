@@ -98,6 +98,7 @@ def exercise(page,ok,post,state,restart,login,origin):
     expect(preview.locator('.memory-preview')).to_contain_text(questions[1])
     preview.locator('.memory-preview button').first.click()
     expect(preview.locator('pre.review').first).to_contain_text(notes[0]['summary'])
+    page.screenshot(path='target/r43-context.png')
     page.keyboard.press('Escape')
     expect(draft).to_have_value('Продолжим работу с Godot')
     page.goto('about:blank')

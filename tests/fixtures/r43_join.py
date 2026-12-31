@@ -80,7 +80,7 @@ class Join(unittest.IsolatedAsyncioTestCase):
         finding = dict(kind='conflict',text='Май или июнь.',refs=refs)
         findings, answer = report(json.dumps(dict(findings=[finding])),sources)
         pages = dict(answer=answer,findings=findings,sources=list(sources.values()))
-        self.assertEqual(await self.join('Июнь [3]',Источники=pages),'Июнь [3]')
+        self.assertEqual(await self.join('Май [1] или июнь [3]',Источники=pages),'Май [1] или июнь [3]')
         result = await self.join('Выдумка [9]',Источники=pages)
         self.assertNotIn('Выдумка',result)
         self.assertIn('Май или июнь.',result)

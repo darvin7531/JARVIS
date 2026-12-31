@@ -267,7 +267,8 @@ def join_checked(progress, reply, row, get):
         parts.append(f'{role}: {body}')
     # Each worker numbers its own calls from one. Keep ambiguous references with their roles.
     refs = set(CITATION.findall(answer))
-    if branches and (len(branches)>1 or not refs or not refs<=branches[0]):
+    if len(branches)>1 or refs!=(branches[0] if branches else set()):
+        require(parts,'missing_evidence')
         answer = '\n\n'.join(parts)
     progress['answer'] = answer
     return 'done'
