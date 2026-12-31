@@ -1,5 +1,6 @@
 """Saved cloud chat: approving a page read never approves disclosure."""
 import json
+import socket
 from pathlib import Path
 import sys
 import tempfile
@@ -13,6 +14,7 @@ from agent import Agent
 from extensions import Extensions
 from sessions import Sessions
 
+actual_available = web_browser.available
 URL = "https://docs.example/page"
 PAGE = "Version 3.2\nprivate marker"
 
@@ -81,6 +83,19 @@ class BrowserAgent(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,'stale_review'):
             await self.agent.handle(self.core,'owner','agent.approve',original)
         self.assertEqual(self.effects,['panel.charge'])
+        await self.agent.handle(self.core,'owner','agent.cancel',dict(id=run['id']))
+        self.assertNotIn('Selected in Chromium',str(run))
+
+    async def test_closed_socket_is_not_an_available_browser(self):
+        run = await self.review()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(web_browser, 'SOCKET', Path(tmp)/'stale.sock'):
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(str(web_browser.SOCKET))
+                listener.listen()
+            self.available.side_effect = actual_available
+            await self.approve(run)
+            self.assertEqual((run['status'],run.get('error')),('failed','disabled'))
+            self.assertEqual(self.effects,[])
 
     async def test_unavailable_before_charge(self):
         extensions = self.agent.extensions

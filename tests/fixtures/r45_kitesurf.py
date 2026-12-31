@@ -18,6 +18,9 @@ async def test():
     other = '<article>Second</article><script>document.querySelector("article").append(document.cookie)</script>'
     result = await web_browser.render(url,other,768*1024)
     assert extract(result,'text/html','')[1] == 'Second'
+    delayed = '<article>Loading</article><script>setTimeout(()=>document.querySelector("article").textContent="Ready",100)</script>'
+    result = await web_browser.render(url,delayed,768*1024)
+    assert extract(result,'text/html','')[1] == 'Ready', result[:350]
     print('R45: Kitesurf rendered JS; fresh session; no page network or profile')
 
 

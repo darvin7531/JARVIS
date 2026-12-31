@@ -467,6 +467,18 @@ class Context(unittest.TestCase):
         self.sessions.handle('session.delete',dict(id=task,revision=self.sessions.get(task)['revision']))
         self.assertEqual(self.tick(self.now+memory.DAY),['Записка отозвана.'])
 
+    def test_search_headline_keeps_its_own_spelling(self):
+        self.say('Не могу включить CPP в проекте Boreal на Godot')
+        self.learn()
+        item = dict(text='Godot Engine: добавлена поддержка C++',url='https://news.example/release')
+        result = focus.decide(self.db,'watch','Godot',dict(level='digest',updates=[item]))
+        self.assertIn('В заголовке поиска есть совпадение с вашей задачей: C++.',result['updates'][0]['text'])
+        with self.db:
+            notice(self.db,'Сводка · Godot',result['updates'],self.now)
+        message, = self.tick(self.now)
+        self.assertIn('В заголовке поиска упоминаются «Godot Engine» и «C++».',message)
+        self.assertIn('Не могу включить CPP',message)
+
     def test_retracted_change_is_not_a_reason_to_resume(self):
         self.say('Вернусь к Atlas, когда появится поддержка Vulkan')
         self.learn()
