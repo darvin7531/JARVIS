@@ -75,7 +75,9 @@ export function resumePanel({el,muted,field,row,toast,explain},job,action,reques
     inline?el('details',{},el('summary',{},'Получатели и время запуска'),muted(recipients),
       field('Когда продолжить · без даты — сразу',when)):
       el('div',{},field('Когда продолжить · местное время, до 90 дней. Без даты — сразу.',when),muted(recipients)),
-    el('label',{className:'check'},consent,'Подтверждаю, что данные публичны. Разрешаю передать указание и продолжить работу в фоне.'),
+    el('label',{className:'check'},consent,
+      pause.reason==='usage_pending'?'Подтверждаю, что расход сверен и данные публичны. ':'Подтверждаю, что данные публичны. ',
+      'Разрешаю передать указание и продолжить работу в фоне.'),
     row(resume));
 }
 

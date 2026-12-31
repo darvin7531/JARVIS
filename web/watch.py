@@ -119,7 +119,11 @@ class Watches:
         # Compute locally at display time: no copy in transcripts, plans or provider payloads.
         if 'jobs' in turn or 'source' in turn or not focus.get(self.db)['history']:
             return
-        notes = initiative_context.context(self.db,turn['text'],exclude=chat)
+        # Only the last turn is enriched. Its reviewed excerpts belong to other chats.
+        row = self.db.execute("""SELECT owner_length FROM interest_turns WHERE chat=?1
+            AND seq=(SELECT max(seq) FROM turns WHERE chat=?1)""",(chat,)).fetchone()
+        original = turn['text'][:row[0]] if row else turn['text']
+        notes = initiative_context.context(self.db,original,exclude=chat)
         if notes:
             turn['related'] = notes
 
@@ -345,7 +349,7 @@ class Watches:
         async def guarded(op,data):
             nonlocal admitted
             require(current(),'stale_review')
-            if plan and op in ('panel.charge','panel.batch'):
+            if op in ('panel.charge','panel.batch'):
                 require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
                 if row['investigation'] and not admitted:
                     # No external effect is possible before this durable intent.
@@ -413,5 +417,11 @@ class Watches:
                         record(dict(level=None,updates=updates))
                     else:
                         self.db.execute('UPDATE initiatives SET claimed=0,investigation=NULL WHERE id=?',(row['id'],))
+                elif error=='watch_paused' and not row['investigation']:
+                    # Skip missed slots without shifting the schedule to the late wake-up.
+                    period = rule['minutes']*60
+                    skipped = (int(time.time())-row['due'])//period+1
+                    self.db.execute('UPDATE watches SET due=? WHERE id=? AND revision=?',
+                                    (row['due']+skipped*period,*key))
                 self.db.execute('UPDATE watches SET running=0,error=?,checked=? WHERE id=? AND revision=?',
                                 (error,int(time.time()),*key))

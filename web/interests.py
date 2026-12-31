@@ -72,6 +72,12 @@ def setup(db):
         BEGIN UPDATE interest_profile SET revision=revision+1; END;
         CREATE TABLE IF NOT EXISTS interest_scan(id INTEGER PRIMARY KEY CHECK(id=1), cursor INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS interest_forgotten(tag BLOB PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS interest_previous(
+            id TEXT NOT NULL, tag BLOB NOT NULL, PRIMARY KEY(id,tag));
+        CREATE TRIGGER IF NOT EXISTS drop_previous_names AFTER DELETE ON interest_signals
+        WHEN EXISTS(SELECT 1 FROM interest_previous WHERE id=OLD.id)
+             AND NOT EXISTS(SELECT 1 FROM interest_signals WHERE id=OLD.id)
+        BEGIN DELETE FROM interest_previous WHERE id=OLD.id; END;
     """)
     with db:
         if 'origin' not in {r[1] for r in db.execute('PRAGMA table_info(interest_signals)')}:
@@ -82,6 +88,9 @@ def setup(db):
             db.execute('ALTER TABLE interest_signals ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0')
         if 'owner_length' not in {r[1] for r in db.execute('PRAGMA table_info(interest_turns)')}:
             db.execute('ALTER TABLE interest_turns ADD COLUMN owner_length INTEGER')
+        # Recover pre-upgrade renames while their original evidence still exists.
+        db.execute("""INSERT OR IGNORE INTO interest_previous SELECT id,interest_tag(origin)
+                      FROM interest_signals WHERE origin<>'' AND origin<>fold(topic)""")
         # Backfill existing decisions before a chat or imported evidence can disappear.
         db.execute("""INSERT INTO interest_declined(tag,cutoff)
             SELECT interest_tag(origin),max(coalesce(m.id,0)) FROM interest_signals s
@@ -359,6 +368,12 @@ def ranked(db,now):
     return sorted(result,key=lambda r:-r['score'])
 
 
+def tags_to_forget(db,key):
+    return db.execute("""SELECT interest_tag(origin) FROM interest_signals WHERE id=?1 AND origin<>''
+                         UNION SELECT interest_tag(topic) FROM interest_signals WHERE id=?1
+                         UNION SELECT tag FROM interest_previous WHERE id=?1""",(key,)).fetchall()
+
+
 def handle(db,op,data):
     require(set(data)==FIELDS.get(op),'invalid_request')
     now = int(time.time())
@@ -381,9 +396,7 @@ def handle(db,op,data):
             key = data['id']
             require(type(key) is str and enabled and any(i['id']==key for i in items(db)),'stale_review')
             if op=='watch.forget':
-                names = db.execute('SELECT DISTINCT origin,topic FROM interest_signals WHERE id=?',(key,))
-                db.executemany('INSERT OR IGNORE INTO interest_forgotten VALUES(?)',
-                               ((tag(name),) for pair in names for name in pair if name))
+                db.executemany('INSERT OR IGNORE INTO interest_forgotten VALUES(?)',tags_to_forget(db,key))
                 db.execute('DELETE FROM interest_signals WHERE id=?',(key,))
             else:
                 topic,priority = data['topic'],data['priority']
@@ -391,6 +404,8 @@ def handle(db,op,data):
                 topic = topic.strip()
                 require(not db.execute('SELECT 1 FROM interest_signals WHERE id<>? AND (origin=? OR fold(topic)=?)',
                                        (key,identity(topic),topic.casefold())).fetchone(),'profile_duplicate')
+                db.execute("""INSERT OR IGNORE INTO interest_previous SELECT id,interest_tag(topic)
+                              FROM interest_signals WHERE id=? AND topic<>? LIMIT 1""",(key,topic))
                 db.execute('UPDATE interest_signals SET topic=?,priority=? WHERE id=?',(topic,priority,key))
         db.execute('UPDATE interest_profile SET enabled=?,revision=revision+1',(enabled,))
         return dict(enabled=bool(enabled),revision=revision+1,items=items(db))

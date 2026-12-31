@@ -102,6 +102,57 @@ class Queue(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError,'invalid_request'):
                 await self.api('archive',page=invalid)
 
+    async def test_saved_chat_usage_pending(self):
+        config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
+                      base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)
+        pending = 1
+        async def core(op,data):
+            if op=='provider':
+                return config
+            if op=='ctl.system':
+                return dict(pending=pending)
+            self.assertEqual(op,'panel.batch')
+            return [dict(error='usage_pending')]
+        self.jobs.core = core
+        policy = self.jobs.autonomy
+        saved = policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,
+            reads=[],specialists=False,replan=False,current=policy.describe(config)['current']),config,self.jobs)
+        data = dict(text='prompt',session=dict(id=None,revision=0,context=False),selected=cloud_chat.PUBLIC_TOOLS,
+                    background=True,revision=saved['revision'],tier='t2',
+                    destination=dict(kind='openai',model='lab',base_url=config['base_url']))
+        data['class'] = 'public'
+
+        with self.subTest(stage='work'):
+            queued = await cloud_chat.enqueue(self.jobs,self.sessions,core,data.copy())
+            work, join = queued['ids']
+            self.jobs.claim(self.jobs.get(work))
+            await self.jobs.worker
+            self.assertEqual(self.jobs.get(work)['error'],'usage_pending')
+            self.jobs.finish(self.jobs.get(join),'blocked','dependency_failed')
+            turn, = self.sessions.handle('session.open',dict(id=queued['session']['id']))['turns']
+            self.assertNotIn('jobs',turn)
+            self.assertIn('Система',turn['reply'])
+            self.assertIn('Не повторяйте запрос',turn['reply'])
+            self.assertNotIn('usage_pending',turn['reply'])
+
+        with self.subTest(stage='join'):
+            queued = await cloud_chat.enqueue(self.jobs,self.sessions,core,data.copy())
+            work, join = queued['ids']
+            self.jobs.finish(self.jobs.get(work),'done',progress=dict(answer='part',tokens=3))
+            self.jobs.claim_wave([self.jobs.get(join)])
+            await self.jobs.worker
+            paused = await self.api('open',id=join)
+            self.assertEqual(paused['status'],'checkpoint')
+            self.assertEqual(paused['checkpoint']['history'][-1]['reason'],'usage_pending')
+            args = dict(id=join,revision=paused['revision'],background=True,note='',at=0)
+            args['class'] = 'public'
+            with self.assertRaisesRegex(ValueError,'usage_pending'):
+                await self.jobs.handle('jobs.resume',args,core)
+            self.assertEqual(await self.api('open',id=join),paused)
+            pending = 0
+            await self.jobs.handle('jobs.resume',args,core)
+            self.assertEqual(self.jobs.get(join)['status'],'queued')
+
     async def test_unfinished_chat_stays_together(self):
         save = self.sessions.begin({'class':'public','text':'prompt','destination':{'model':'lab'}},
                                    dict(id=None,revision=0,context=False))

@@ -106,7 +106,8 @@ const messages={
   no_tools:'Сервер не предоставил инструменты.',remote_failed:'Проверьте HTTPS-адрес, доступ и протокол MCP.',
   extension_failed:'Проверьте источник, формат и доступность исполнителя.',invalid_extension:'Проверьте имя, адрес и параметры расширения.',
   invalid_skill_metadata:'Ожидается заголовок с name и description. Для текста без заголовка задайте имя.',
-  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',budget_exhausted:'Недостаточно токенов. Проверьте общий лимит в разделе «Система».',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
+  budget_exhausted:'Проверьте лимит ответа для этого запроса и общий лимит токенов в разделе «Система».',
+  skill_too_large:'Инструкция превышает лимит Core.',provider_changed:'Настройки модели изменились. Откройте раздел «Модели» заново.',denied:'Проверьте пароль, код и права доступа.',password_length:'Пароль должен содержать от 12 до 256 символов.',rate_limited:'Слишком много попыток. Подождите минуту.',busy:'Дождитесь окончания операции.',invalid_provider:'Проверьте адрес, ключ, модели и лимиты. При смене адреса нужен новый ключ.',provider_failed:'Провайдер не вернул полный ответ. Проверьте адрес, модель и доступ.',public_required:'Разрешите передачу публичных сообщений в настройках модели.',core_unavailable:'Core не ответил. Проверьте состояние сервера.',stream_interrupted:'Ответ прерван. Проверьте расход токенов.',invalid_prompt:'Отправьте непустой текст до 32 КиБ.'};
 const explain=e=>messages[e.message]||'Операция не выполнена: '+e.message;
 async function api(op,data={},delta){
   const response=await fetch('/api',{method:'POST',headers:{'Content-Type':'application/json','X-Panel':'1'},body:JSON.stringify({op,data})});
@@ -525,8 +526,14 @@ async function chat(view,requested){
     context.prepend(icon('M3 4v6h6 M3 10a9 9 0 1 1 2 8 M12 7v5l3 2'));
     context.refresh=async()=>{
       if(!agentMode()){context.hidden=true;return}
-      try{context.hidden=!(await api('watch.focus')).history||!agentMode()}
-      catch{context.hidden=true}
+      try{
+        const {history}=await api('watch.focus');
+        context.hidden=!history||!agentMode();
+        if(!history){
+          const review=view.querySelector('#cloud-confirm[open]');
+          if(review?.querySelector('.memory-preview'))review.dispatchEvent(new Event('cancel',{cancelable:true}));
+        }
+      }catch{context.hidden=true}
     };
     temporary.addEventListener('change',context.refresh);
     draft.after(context);

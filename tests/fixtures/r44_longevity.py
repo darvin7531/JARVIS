@@ -160,6 +160,29 @@ class Longevity(unittest.IsolatedAsyncioTestCase):
         self.now += 600
         await self.drain()
 
+    async def test_project_waits_for_the_fix_not_the_promise(self):
+        self.say('Меня интересует Godot')
+        self.say('Не могу настроить освещение в проекте Nimbus на Godot')
+        policy = self.jobs.autonomy
+        saved = policy.save(dict(revision=0,mode='independent',limit=2,reads=[],specialists=False,
+                                 replan=False,current=policy.describe(PROVIDER)['current']),PROVIDER,self.jobs)
+        prefs = self.watches.handle('watch.focus',{})
+        await self.jobs.handle('watch.focus.save',dict(prefs,policy=saved['revision'],history=True,
+                               public=True,endpoint=SEARCH,digest=12),self.core)
+        await self.drain('Godot')
+        self.assertIn('освещение',str(self.context('Nimbus')))
+        for day,title in enumerate(('Godot 4.5: освещение исправят в следующем патче',
+                                    'Godot 4.5: освещение исправлено'),1):
+            self.now += DAY
+            self.feed.append(dict(title=title,url=f'https://news.example/{day}'))
+            await self.drain('Godot')
+            chat, = [c for c in self.sessions.handle('session.list',{}) if c.get('watch')]
+            turns = self.sessions.handle('session.open',dict(id=chat['id']))['turns']
+            self.assertIn(title,turns[day-1]['reply'])
+            notes = [t['reply'] for t in turns if t['source']=='local:initiative']
+            self.assertEqual(len(notes),day-1,notes)
+        self.assertIn('Nimbus',notes[0])
+
     async def test_saved_history_and_idle_delivery(self):
         goal = self.say('Моя цель — перенести Atlas на SQLite')
         self.say('Меня интересует Godot')

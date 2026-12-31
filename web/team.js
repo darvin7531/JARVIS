@@ -254,7 +254,8 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
     const provider=state.provider;
     const active=ready&&provider.kind===config.kind&&provider.base_url===config.base_url&&
       Object.keys(tiers).every(tier=>provider.models[tier]===config.models[tier]);
-    const canSend=!running&&!review&&status!=='cancelled'&&active;
+    const pendingUsage=state.error==='usage_pending'||agents.some(a=>a.error==='usage_pending');
+    const canSend=!running&&!review&&status!=='cancelled'&&active&&!pendingUsage;
     const controls=row();
     const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('team-text',state.goal),div('track',progress),muted(tokens(state.tokens)));
     if(state.stopping)header.append(muted('Новые запросы остановлены. Ждём учёта токенов за уже отправленные запросы.'));

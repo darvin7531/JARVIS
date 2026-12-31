@@ -21,7 +21,6 @@ def setup(db):
         CREATE TABLE IF NOT EXISTS focus_topics(
             interest TEXT PRIMARY KEY, watch TEXT UNIQUE REFERENCES watches(id) ON DELETE SET NULL,
             seen TEXT NOT NULL DEFAULT '[]');
-        CREATE TABLE IF NOT EXISTS focus_stops(tag BLOB PRIMARY KEY, interest TEXT NOT NULL, paused INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS focus_saved(
             interest TEXT PRIMARY KEY, watch TEXT UNIQUE, rule TEXT, revision INTEGER, due INTEGER,
             checked INTEGER, snapshot TEXT, error TEXT, seen TEXT, until INTEGER, feedback TEXT,
@@ -29,12 +28,15 @@ def setup(db):
         CREATE TRIGGER IF NOT EXISTS forget_focus_headlines AFTER UPDATE OF watch ON focus_topics
         WHEN NEW.watch IS NULL BEGIN UPDATE focus_topics SET seen='[]' WHERE interest=NEW.interest; END;
     """)
-    # Older versions left the random interest id behind after a manual deletion.
     with db:
-        db.execute("""INSERT OR IGNORE INTO focus_stops
-                      SELECT interest_tag(coalesce(nullif(s.origin,''),s.topic)),f.interest,0 FROM focus_topics f
-                      JOIN interest_signals s ON s.id=f.interest WHERE f.watch IS NULL
-                      AND interest_tag(s.origin) NOT IN (SELECT tag FROM interest_declined)""")
+        if not db.execute('PRAGMA table_info(focus_stops)').fetchone():
+            # Only legacy deletions lack a stop for the exact watch topic.
+            db.execute('BEGIN')
+            db.execute('CREATE TABLE focus_stops(tag BLOB PRIMARY KEY, interest TEXT NOT NULL, paused INTEGER NOT NULL)')
+            db.execute("""INSERT OR IGNORE INTO focus_stops
+                          SELECT interest_tag(coalesce(nullif(s.origin,''),s.topic)),f.interest,0 FROM focus_topics f
+                          JOIN interest_signals s ON s.id=f.interest WHERE f.watch IS NULL
+                          AND interest_tag(s.origin) NOT IN (SELECT tag FROM interest_declined)""")
         if db.execute('PRAGMA table_info(focus_feedback)').fetchone():
             return
         db.execute("""CREATE TABLE focus_feedback(
@@ -73,14 +75,13 @@ def suppress(db,key,paused=False):
 
 
 def forget(db,interest_id):
-    db.execute("""DELETE FROM focus_feedback WHERE tag IN (
-                  SELECT interest_tag(origin) FROM interest_signals WHERE id=?
-                  UNION SELECT interest_tag(topic) FROM interest_signals WHERE id=?)""",(interest_id,interest_id))
+    tags = interests.tags_to_forget(db,interest_id)
+    db.executemany('DELETE FROM focus_feedback WHERE tag=?',tags)
+    db.executemany('DELETE FROM focus_stops WHERE tag=?',tags)
+    db.execute('DELETE FROM focus_stops WHERE interest=?',(interest_id,))
     db.execute('DELETE FROM watches WHERE id=(SELECT watch FROM focus_topics WHERE interest=?)',(interest_id,))
     db.execute('DELETE FROM focus_topics WHERE interest=?',(interest_id,))
     db.execute('DELETE FROM focus_saved WHERE interest=?',(interest_id,))
-    db.execute("""DELETE FROM focus_stops WHERE interest=? OR tag IN
-                  (SELECT interest_tag(origin) FROM interest_signals WHERE id=?)""",(interest_id,interest_id))
 
 
 def clear(db,forget=False):
@@ -89,8 +90,8 @@ def clear(db,forget=False):
         db.execute('DELETE FROM focus_stops')
     else:
         for row in tracked(db):
-            if row['due'] is None and row['watch']:
-                suppress(db,row['watch'],row['until']>int(time.time()))
+            if row['paused']:
+                suppress(db,row['watch'],paused=True)
     db.execute('DELETE FROM focus_saved')
     db.execute('DELETE FROM watches WHERE id IN (SELECT watch FROM focus_topics)')
     db.execute('DELETE FROM focus_topics')
@@ -157,7 +158,11 @@ def encode(rule):
 
 
 def tracked(db):
-    return db.execute("""SELECT f.interest,f.watch,w.rule,w.due,i.until FROM focus_topics f
+    # Completing a goal records a permanent stop; a manual pause can outlast the watch.
+    return db.execute("""SELECT f.interest,f.watch,w.rule,w.due,i.until,
+                       CASE WHEN w.id IS NOT NULL AND w.due IS NULL THEN NOT EXISTS(
+                           SELECT 1 FROM focus_stops WHERE tag=interest_tag(json_extract(w.rule,'$.topic'))
+                           AND paused=0) END AS paused FROM focus_topics f
                        LEFT JOIN watches w ON f.watch=w.id LEFT JOIN initiatives i ON i.id=w.id""").fetchall()
 
 
@@ -211,9 +216,9 @@ def reconcile(db,prefs,now):
         if not key:
             db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
         elif (not item or item['topic']!=json.loads(row['rule'])['topic']
-              or (row['due'] is not None and row['until']<=now)):
-            if row['due'] is None:
-                suppress(db,key,row['until']>now)
+              or (row['until']<=now and (row['due'] is not None or row['paused']))):
+            if row['paused']:
+                suppress(db,key,paused=True)
             db.execute('DELETE FROM focus_topics WHERE interest=?',(identity,))
             db.execute('DELETE FROM watches WHERE id=?',(key,))
         elif row['due'] is None:
