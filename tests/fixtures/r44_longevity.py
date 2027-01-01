@@ -202,6 +202,33 @@ class Longevity(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.calls,[])
         self.assertEqual(content.notice(self.sessions.db,marker,True),(marker,None))
 
+    async def test_daily_digest_automatic_watch_keeps_daytime_checks_and_urgent_alerts(self):
+        import telegram_content as content
+        deadline=await self.morning()
+        row,=self.watches.handle('watch.list',{})
+        self.watches.handle('watch.pause',dict(id=row['id'],revision=row['revision']))
+        self.say('Меня интересует Godot')
+        await self.drain('Godot')
+        active,=[r for r in self.watches.handle('watch.list',{}) if r.get('automatic')]
+        self.watches.handle('watch.feedback',dict(id=active['id'],revision=active['revision'],value='more'))
+        self.now=deadline-1800
+        self.feed=[dict(title='Godot patch',url='https://wire.example/patch')]
+        await self.drain('Godot')
+        self.assertEqual(content.notice(self.sessions.db,0,True),(0,None))
+        self.now=deadline
+        await self.drain()
+        marker,text=content.notice(self.sessions.db,0,True)
+        self.assertIn('Godot patch',text)
+        self.now+=6*3600
+        self.feed.append(dict(title='Godot critical security vulnerability',url='https://wire.example/security'))
+        await self.drain('Godot')
+        self.assertIn('security',content.notice(self.sessions.db,marker,True)[1])
+        for _ in range(2):
+            self.now+=6*3600
+            await self.drain('Godot')
+        current,=[r for r in self.watches.handle('watch.list',{}) if r.get('automatic')]
+        self.assertLessEqual(current['next'],self.now+6*3600)
+
     async def test_pause_between_online_and_charge_skips_overdue_slot(self):
         rule = dict(topic='Atlas',url=SEARCH,query='Atlas',minutes=60,terms=[],background=True)
         await self.jobs.handle('watch.add',rule|{'class':'public'},self.core)
