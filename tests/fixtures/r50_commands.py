@@ -39,6 +39,58 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.db:
             focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
 
+    async def test_weather_station_card_is_read_after_confirmation_and_timeout(self):
+        self.search_endpoint()
+        urls=['https://slow.example/now','https://weather.example/hour','https://third.example/']
+        rows=[dict(title='Погода в Щёлково сейчас',url=u) for u in urls]
+        html=('<title>Погода в Щелково сейчас, почасовой точный прогноз погоды</title>'
+              '<h1>Погода в Щелково</h1><div>Россия</div><div>Московская область</div>'
+              '<div>Щелково</div><div>по часам</div><div><span>+3&deg;</span>'
+              '<span>Ощущается как &minus;3&deg;</span></div><div>ясно</div>'
+              '<div>Ветер: 10 м/с</div><div>Точка росы: −4°C</div>'
+              '<div>Сводка зафиксирована 33 мин назад (в 11:30), в аэропорту Шереметьево, '
+              'расположенном в 36 км от центра города</div><h2>Почасовой прогноз погоды в Щелково</h2>'
+              '<div>13:00+0.3°</div>')
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',return_value=json.dumps(dict(results=rows))) as post,patch(
+                'research.document',side_effect=[TimeoutError(),(urls[1],'text/html',html),ValueError()]) as read:
+            await self.bot.receive(r46_gateway.update(41,'привет как там погода в щелково'))
+            post.assert_not_awaited();read.assert_not_awaited()
+            confirm=r46_gateway.update(42,'Подтверждаю поиск')
+            await self.bot.receive(confirm);await self.bot.receive(confirm)
+            answer=self.send.await_args.args[2]
+            for token in ('Щелково','+3°','−3°','36 км',urls[1]):self.assertIn(token,answer)
+            self.assertNotIn('13:00',answer);self.assertNotIn('Точка росы',answer)
+            self.assertEqual((post.await_count,read.await_count,self.charges),(1,2,3))
+            cloud.assert_not_awaited();self.assertFalse(self.jobs.rows())
+
+    async def test_weather_rejects_stale_station_forecast_and_similar_city(self):
+        import web_discovery as web
+        card=('<title>Погода в Щёлково сейчас</title><h1>Погода в Щёлково</h1>'
+              '<div>Щёлково</div><div>по часам</div><div>+4°Ощущается как −1°</div>'
+              '<div>Сводка зафиксирована 12 мин назад (в 11:30)</div>')
+        for bad in (card.replace('12 мин','320 мин'),card.replace('по часам','Завтра'),
+                    card.replace('по часам','Казань'),card.replace('12 мин','5 часов'),
+                    card.replace('Щёлково','Щёлковский район'),card.split('Сводка')[0],
+                    '<p>Щёлковский район, погода сейчас +13°</p>',
+                    '<p>Щёлково, сейчас ощущается как +9°</p>',
+                    '<p>Щёлково, погода сейчас. Завтра +11°</p>'):
+            self.assertFalse(web.passage(bad,'text/html',web.words('погода щелково'),'щелково'),bad)
+
+    async def test_weather_ranks_current_city_above_extended_forecasts(self):
+        import web_discovery as web
+        rows=[dict(url=f'https://s{i}.example/town',title=t) for i,t in enumerate((
+            'Погода в Щёлковском районе сейчас','Погода в Щелково на 14 дней',
+            'Погода в Щелково на завтра','Погода в Щелково сегодня',
+            'Погода в Щёлкове сейчас','Погода в Щёлково — Прогноз погоды'))]
+        ranked=web.ranked(rows,web.words('погода сейчас щелково'),'','щелково')
+        self.assertEqual(ranked[0],rows[4]);self.assertEqual(set(x['url'] for x in ranked),set(x['url'] for x in rows[3:]))
+        self.assertEqual(web.ranked(rows,web.words('погода сейчас щелково'),'s3.example','щелково'),[rows[3]])
+
     async def test_greeting_weather_stays_in_telegram_through_confirmation(self):
         self.search_endpoint()
         async def checked(op,args):
