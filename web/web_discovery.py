@@ -76,7 +76,21 @@ def words(text):
             if len(word)>=2 and word not in ('как','что','где','это','или','для','когда','сейчас','какой','какие','сколько')}
 
 
+def place(city):
+    # Match the whole name, not the five-letter search stem shared with nearby districts.
+    name=city.casefold().replace('ё','е')
+    forms={name}
+    if name.endswith(('ово','ево','ино','ове','еве','ине')):
+        forms.update((name[:-1]+'о',name[:-1]+'е'))
+    elif name.endswith(('а','я','ь','е')):
+        forms.update(name[:-1]+suffix for suffix in ('а','я','ь','е','и'))
+        if name.endswith('е'):forms.add(name[:-1])
+    elif name[-1] in 'бвгджзклмнпрстфхцчшщ':forms.add(name+'е')
+    return re.compile(r'(?<![\w-])(?:'+'|'.join(map(re.escape,sorted(forms)))+r')(?![\w-])',re.I)
+
+
 def ranked(hits,terms,host,city):
+    location=place(city) if city else None
     candidates=[]
     for hit in hits:
         domain=focus.publisher(hit['url'])
@@ -84,13 +98,22 @@ def ranked(hits,terms,host,city):
         title=hit['title']
         if focus.NOISE.search(title) or len(hit['url'])>1024:continue
         overlap=terms & words(title)
-        if not overlap:continue
-        if city and (not words(city).issubset(overlap) or not re.search(r'погод|температур|метео',title,re.I)):continue
-        # Keep the engine's ordering among city matches instead of rewarding 'today' in ads and forecasts.
-        score=(len(overlap),bool(re.search('официальн|official',title,re.I)))
+        if location:
+            if not location.search(title.casefold().replace('ё','е')) or not re.search(r'погод|температур|метео',title,re.I):continue
+            current=bool(NOW.search(title))
+            extended=WHEN.search(title) or re.search(r'\bна \d+ (?:дн|сут|час)|почасов',title,re.I)
+            # Keep general city pages ahead of forecast-only pages, even with no 'now' in the title.
+            score=(2 if current else 0 if extended else 1,)
+        else:
+            if not overlap:continue
+            score=(len(overlap),bool(re.search('официальн|official',title,re.I)))
         candidates.append((score,hit))
-    ordered=[hit for _,hit in sorted(candidates,key=lambda pair:pair[0],reverse=True)]
-    return focus.diverse(ordered)[:3]
+    candidates.sort(key=lambda pair:pair[0],reverse=True)
+    if location:
+        # Reserve one independent city overview when several 'now' pages compete.
+        overview=next((i for i,(score,_) in enumerate(candidates) if score==(1,)),0)
+        if overview>1:candidates.insert(1,candidates.pop(overview))
+    return focus.diverse([hit for _,hit in candidates])[:3]
 
 
 def evidence(query):
@@ -106,11 +129,40 @@ TEMP = re.compile(r'(?<!\d)[+−-]?\d{1,2}\s*°')
 NOW = re.compile(r'сейчас|текущ|в данный момент',re.I)
 
 
+READING = re.compile(r'([+−-]?\d{1,2}\s*°[CС]?)\s*(Ощущается как\s*[+−-]?\d{1,2}\s*°[CС]?)',re.I)
+OBSERVED = re.compile(r'Сводка зафиксирована (\d{1,2}) мин(?:ут[уы]?)? назад \(в (?:[01]?\d|2[0-3]):[0-5]\d\)(?:, [\w ,.-]{1,160})?',re.I)
+
+
+def station_card(article,location):
+    # The city, readings and timestamp are separate blocks. Stop before the hourly table.
+    title=' '.join(''.join(article.title).casefold().replace('ё','е').split())
+    if not location.search(title) or not NOW.search(title):return ''
+    blocks=[]
+    for s in ''.join(article.parts).splitlines():
+        line=' '.join(CONTROL.sub('',s).split())
+        if line:blocks.append(line)
+        if len(blocks)==48:break
+    for i,line in enumerate(blocks):
+        reading=READING.fullmatch(line)
+        if not reading or i<3 or blocks[i-1].casefold()!='по часам':continue
+        name=blocks[i-2]
+        if not location.fullmatch(name.casefold().replace('ё','е')):continue
+        if not any(s.casefold()==('погода в '+name).casefold() for s in blocks[max(0,i-8):i-2]):continue
+        for detail in blocks[i+1:i+14]:
+            if WHEN.search(detail) or re.search(r'прогноз|погода в|^\d\d?:\d\d',detail,re.I):break
+            when=OBSERVED.fullmatch(detail)
+            if when and int(when[1])<=60 and not focus.NOISE.search(detail):
+                return f'{name}: {reading[1]}, {reading[2]}. {detail}'
+    return ''
+
+
 def passage(raw,mime,terms,city,needed=None):
+    location=place(city) if city else None
     if mime=='text/html':
         article=research.Article()
         try:article.feed(raw);article.close()
         except AssertionError:return ''
+        if location and (card:=station_card(article,location)):return card
         raw=''.join(article.parts)
     best='';score=0;heading=''
     for part in raw.splitlines():
@@ -128,11 +180,13 @@ def passage(raw,mime,terms,city,needed=None):
             elif previous and not NOW.search(previous) and re.fullmatch(r'сейчас:?',line,re.I):
                 heading=previous+' '+line
                 continue
-            if not words(city).issubset(present) or WHEN.search(line.split('°',1)[0]):continue
+            if not location.search(line.casefold().replace('ё','е')):continue
+            prefix=line.split('°',1)[0]
+            if WHEN.search(prefix) or re.search(r'ощущается|точка росы|по прогнозу',prefix,re.I):continue
             if not TEMP.search(line):
                 if len(line)<=100 and ('погод' in present or NOW.search(line)):heading=line
                 continue
-            if NOW.search(line.split('°',1)[0]) and len(line)<=1200:return line
+            if NOW.search(prefix) and len(line)<=1200:return line
             continue
         overlap=len(terms & present)
         if needed:

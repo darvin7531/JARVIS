@@ -90,6 +90,9 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         ranked=web.ranked(rows,web.words('погода сейчас щелково'),'','щелково')
         self.assertEqual(ranked[0],rows[4]);self.assertEqual(set(x['url'] for x in ranked),set(x['url'] for x in rows[3:]))
         self.assertEqual(web.ranked(rows,web.words('погода сейчас щелково'),'s3.example','щелково'),[rows[3]])
+        more=[dict(url=f'https://now{i}.example/town',title='Погода в Щёлково сейчас') for i in range(3)]
+        mixed=web.ranked([rows[5],*more],web.words('погода сейчас щелково'),'','щелково')
+        self.assertIn(rows[5],mixed);self.assertEqual(mixed[0],more[0]);self.assertEqual(len(mixed),3)
 
     async def test_greeting_weather_stays_in_telegram_through_confirmation(self):
         self.search_endpoint()
