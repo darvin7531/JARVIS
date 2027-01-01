@@ -39,6 +39,56 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.db:
             focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
 
+    async def test_granted_telegram_weather_then_dated_price_and_replay(self):
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        a,b='https://weather.example/now','https://shop.example/ram'
+        pages=[(a,'text/plain','Москва, погода сейчас +3°.'),(b,'text/html',
+               '<h2>Сколько стоят оперативная память DDR4 16 ГБ?</h2>'
+               '<p>На 1 января 2027 — от 9 000 ₽ до 24 000 ₽; половина моделей дешевле 12 300 ₽. Цены магазинов.</p>')]
+        results=[json.dumps(dict(results=[dict(title=t,url=u)])) for u,t in [(a,'Погода в Москве сейчас'),(b,'Оперативная память DDR4 16 ГБ')]]
+        with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',side_effect=results) as post,patch('research.document',side_effect=pages):
+            await self.bot.receive(r46_gateway.update(41,'как там погода в москве?'))
+            self.assertIn('+3°',self.send.await_args.args[2])
+            price=r46_gateway.update(42,'слушай а какая сейчас на 1 января 2027 года цена на 16 гигов оперативки ddr4 в среднем')
+            await self.bot.receive(price);await self.bot.receive(price)
+            text=self.send.await_args.args[2]
+            self.assertEqual(post.await_args.args[1]['q'],'средняя цена оперативная память DDR4 16 ГБ 1 января 2027')
+            for token in ('12 300','половина',b):self.assertIn(token,text)
+            self.assertNotIn('stale_review',text);self.assertEqual((post.await_count,self.charges),(2,4))
+            cloud.assert_not_awaited();self.assertFalse(self.jobs.rows())
+
+    async def test_automatic_panel_bound_to_endpoint_and_public_questions(self):
+        import web_discovery as web,focus
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        for query in ('пароль 1 января 2027','заказ 2027','код 2027','1999','погода site:example.org','номер 123456','цена a@b.com','пришли мой адрес','цена 1 января 202799'):
+            self.assertFalse(web.automatic(self.db,query),query)
+        self.assertTrue(web.automatic(self.db,'выставки Москва 1 января 2027'))
+        with patch('research.post',return_value='{"results":[]}') as post:
+            out=await self.local('Найди в интернете выставки Москва 1 января 2027')
+            self.assertNotIn('lookup',out);post.assert_awaited_once()
+            self.assertNotIn('lookup',await self.local('Найди в интернете мой пароль 1 января 2027'))
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://changed.example/search'))
+            self.assertIn('lookup',await self.local('Погода в Казани'));post.assert_awaited_once()
+
+    async def test_average_requires_comparable_prices_not_teasers_or_other_capacity(self):
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        urls=['https://shop%d.example/ram'%i for i in range(4)]
+        rows=[dict(title='DDR4 16 ГБ оперативная память',url=u) for u in urls]
+        pages=['Оперативная память DDR4 32 ГБ — 20 000 ₽','Оперативная память DDR4 16 ГБ — 10 000 ₽','Оперативная память DDR4 16 ГБ — 14 000 ₽']
+        with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=[(u,'text/plain',p) for u,p in zip(urls,pages)]) as read:
+            out=await self.local('Какая средняя цена на оперативную память DDR4 16 ГБ?')
+            text=out['reply'];self.assertIn('12000',text.replace(' ','').replace('\xa0',''))
+            self.assertIn(urls[1],text);self.assertIn(urls[2],text);self.assertNotIn(urls[0],text)
+            self.assertEqual((read.await_count,self.charges),(3,4))
+
     async def test_weather_station_card_is_read_after_confirmation_and_timeout(self):
         self.search_endpoint()
         urls=['https://slow.example/now','https://weather.example/hour','https://third.example/']
