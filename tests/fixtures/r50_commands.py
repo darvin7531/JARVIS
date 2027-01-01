@@ -101,6 +101,16 @@ class Commands(unittest.IsolatedAsyncioTestCase):
                     result=await self.call('lookup',ticket=review['lookup'])
                     self.assertIn(fact,result['reply']);self.assertIn(urls[1],result['reply'])
 
+    async def test_weather_does_not_borrow_a_forecast_or_another_city(self):
+        import web_discovery as web
+        for tail in ('<p>Завтра +15°</p>','<p>Казань сейчас +15°</p>',
+                     '<div>Сейчас</div><div>Завтра</div><div>+15°</div>',
+                     '<div>Сейчас</div><script>+15°</script>'):
+            self.assertFalse(web.passage('<h1>Погода в Москве</h1>'+tail,'text/html',web.words('погода Москва'),'Москва'))
+        self.assertFalse(web.public('192.168.10.11 release date'))
+        self.assertFalse(web.public('private 3.14 release date'))
+        self.assertFalse(web.public('token 3.14 release date'))
+
     async def test_weather_city_followup_and_named_site_are_scoped(self):
         self.search_endpoint()
         ask=await self.local('так глянь на яндексе погоду')

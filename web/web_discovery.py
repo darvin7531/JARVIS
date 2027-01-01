@@ -19,7 +19,9 @@ CONTROL = re.compile(r'[\u00ad\u200b\u200c\u200d\u2060\ufeff]')
 
 
 def public(text):
-    return (text.isprintable() and 1<=len(text.encode())<=512 and not interests.PRIVATE.search(text)
+    # Ignore the dot only in a short standalone software version before a release question.
+    checked=re.sub(r'^([a-z][a-z0-9+-]{1,20}) v?\d{1,2}\.\d{1,2} (release date|дата релиза)$',r'\1 version \2',text,flags=re.I)
+    return (text.isprintable() and 1<=len(text.encode())<=512 and not interests.PRIVATE.search(checked)
             and not interests.LOCAL.search(text))
 
 
@@ -30,7 +32,9 @@ def question(text,follow=None):
     host=source[1].lower() if source else ''
     if host in ('яндекс','яндексе','yandex'):host='yandex.ru'
     rest=clean if not source else ' '.join((clean[:source.start()]+' '+clean[source.end():]).split())
-    if WEATHER.match(rest):
+    rest=re.sub(r'^(?:привет|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер))[,!. ]+','',rest,flags=re.I)
+    rest=re.sub(r'^как (?:там )?(?=погод[ау])','',rest,flags=re.I)
+    if WEATHER.match(rest) or re.fullmatch(r'(?:глянь|посмотри|узнай|проверь) в .+ погоду',rest,re.I):
         if WHEN.search(rest):return rest,None,host
         city=re.sub(r'\b(?:ну|так|а|пожалуйста|погод[ау]|какая|какую|в интернете|в сети|сейчас|сегодня|посмотри|глянь|узнай|проверь|покажи|скажи|мне|в|во)\b',' ',rest,flags=re.I)
         city=' '.join(city.split())
@@ -80,29 +84,65 @@ def ranked(hits,terms,host,city):
         title=hit['title']
         if focus.NOISE.search(title) or len(hit['url'])>1024:continue
         overlap=terms & words(title)
-        if not overlap or (city and not words(city).issubset(overlap)):continue
-        score=(len(overlap),bool(city and re.search(r'сейчас|сегодня',title,re.I)),bool(re.search('официальн|official',title,re.I)))
+        if not overlap:continue
+        if city and (not words(city).issubset(overlap) or not re.search(r'погод|температур|метео',title,re.I)):continue
+        # Keep the engine's ordering among city matches instead of rewarding 'today' in ads and forecasts.
+        score=(len(overlap),bool(re.search('официальн|official',title,re.I)))
         candidates.append((score,hit))
     ordered=[hit for _,hit in sorted(candidates,key=lambda pair:pair[0],reverse=True)]
     return focus.diverse(ordered)[:3]
 
 
-def passage(raw,mime,terms,city):
+def evidence(query):
+    if re.search(r'часы работы|режим работы|opening hours',query,re.I):
+        return re.compile(r'\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\bс \d{1,2} до \d{1,2}\b|круглосуточно',re.I)
+    if re.search(r'\bкурс\w* (?:доллар|евро|рубл|валют|юан|биткоин)',query,re.I):
+        return re.compile(r'(?<![\d.])\d+(?:[.,]\d+)?\s*(?:₽|руб|RUB|USD|EUR|доллар)',re.I)
+    if re.search(r'release date|дата (?:выхода|релиза)',query,re.I):
+        return re.compile(r'\b(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2} [а-яa-z]{3,10} \d{4}|[a-z]{3,9} \d{1,2},? \d{4})\b',re.I)
+
+
+TEMP = re.compile(r'(?<!\d)[+−-]?\d{1,2}\s*°')
+NOW = re.compile(r'сейчас|текущ|в данный момент',re.I)
+
+
+def passage(raw,mime,terms,city,needed=None):
     if mime=='text/html':
         article=research.Article()
         try:article.feed(raw);article.close()
         except AssertionError:return ''
         raw=''.join(article.parts)
-    best='';score=0
+    best='';score=0;heading=''
     for part in raw.splitlines():
         line=' '.join(CONTROL.sub('',part).split())
-        if not 8<=len(line)<=1200 or not line.isprintable() or focus.NOISE.search(line):continue
+        if not line:continue
+        previous,heading=heading,''
+        if len(line)>1200 or not line.isprintable() or focus.NOISE.search(line):continue
         if '://' in line or 'www.' in line or re.search(r'капч|captcha|проверка браузера|access denied',line,re.I):continue
         present=words(line)
         if city:
-            if not words(city)<=present or not re.search(r'сейчас|текущ|в данный момент',line,re.I):continue
-            if not re.search(r'(?<!\d)[+−-]?\d{1,2}\s*°',line) or WHEN.search(line.split('°',1)[0]):continue
+            # Join only a compact city heading and a current reading, never an arbitrary next paragraph.
+            if previous and re.fullmatch(r'(?:сейчас\s*:?\s*)?[+−-]?\d{1,2}\s*°[CС]?(?:, [а-яё ]{2,32})?',line,re.I):
+                line=previous+' '+line
+                present=words(line)
+            elif previous and not NOW.search(previous) and re.fullmatch(r'сейчас:?',line,re.I):
+                heading=previous+' '+line
+                continue
+            if not words(city).issubset(present) or WHEN.search(line.split('°',1)[0]):continue
+            if not TEMP.search(line):
+                if len(line)<=100 and ('погод' in present or NOW.search(line)):heading=line
+                continue
+            if NOW.search(line.split('°',1)[0]) and len(line)<=1200:return line
+            continue
         overlap=len(terms & present)
+        if needed:
+            if not needed.search(line):
+                if len(line)<=140 and terms<=present:heading=line
+                continue
+            if previous and overlap<min(2,len(terms)) and (overlap or re.match(r'^(?:с |от |пн|вт|ср|чт|пт|сб|вс|\d)',line,re.I)):
+                line=previous+' '+line
+                overlap=len(terms)
+        if not 8<=len(line)<=1200:continue
         if overlap>=min(2,len(terms)) and overlap>score and (present-terms or re.search(r'\d',line)):
             best,score=line,overlap
     return best
@@ -127,7 +167,13 @@ async def answer(core,db,request,prefs):
         return 'Поисковик не ответил. Проверьте доступность обычного веб-поиска.'
     await active()
     if not hits:return 'По этому запросу ничего не нашлось в веб-поиске.'
-    terms=words(query.partition(' site:')[0])
+    topic=query.partition(' site:')[0]
+    terms=words(topic)
+    needed=evidence(topic)
+    if city is None and WEATHER.match(topic):
+        # Agent proposals retain their reviewed query; infer only the local reading criteria.
+        inferred=question(topic)
+        if inferred:city=inferred[1] or None
     for hit in ranked(hits,terms,host,city):
         url=hit['url']
         await active()
@@ -137,7 +183,7 @@ async def answer(core,db,request,prefs):
             async with asyncio.timeout(10):
                 actual,mime,raw=await research.document(url,2*1024*1024)
             require(actual==url)
-            quote=passage(raw,mime,terms,city)
+            quote=passage(raw,mime,terms,city,needed)
         except (ValueError,OSError):continue
         await active()
         if quote:return f'«{quote}»\nИсточник: {url}'
