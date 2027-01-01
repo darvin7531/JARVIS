@@ -1,6 +1,7 @@
 """Read-only previews. The caller owns consent, binding and the two delivery cursors."""
 import json
 
+from daily_digest import STATUS
 import telegram_delivery as delivery
 from mcp_remote import _unique
 from research import address
@@ -32,6 +33,9 @@ def notice(db,marker,details,*,included=None):
         group = (created,title.startswith(DIGEST))
         if text and batch!=group:
             return marker,text
+        if source in STATUS:
+            # Only the constant status is public, never the stored turn or local metadata.
+            return (marker,text) if text else (key,'Сводка · '+STATUS[source])
         try:
             # Local reminders and untrusted links never authorize either turn field.
             url = address(source)

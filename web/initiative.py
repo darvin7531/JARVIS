@@ -144,7 +144,7 @@ def relevant(db,updates):
                for item in interests.handle(db,'watch.interests',{})['items'])
 
 
-def record(db,key,rule,result,now):
+def record(db,key,rule,result,now,*,daily=False):
     row=db.execute('SELECT * FROM initiatives WHERE id=?',(key,)).fetchone()
     plan=rule['initiative']
     updates=result['updates']
@@ -154,6 +154,9 @@ def record(db,key,rule,result,now):
         return
     if row['feedback']=='less':
         level='note'
+    elif daily and level in (None,'digest'):
+        # A preferred topic is not itself an emergency. Keep explicit urgent decisions.
+        level='digest'
     elif row['feedback']=='more' or (level in (None,'digest') and (plan['priority']=='high' or relevant(db,updates))):
         level='urgent'
     elif level in (None,'digest'):

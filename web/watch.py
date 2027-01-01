@@ -6,6 +6,7 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
+import daily_digest
 import focus
 import initiative
 import initiative_context
@@ -100,6 +101,7 @@ class Watches:
         """)
         if 'sources' not in {r[1] for r in db.execute('PRAGMA table_info(watches)')}:
             db.execute('ALTER TABLE watches ADD COLUMN sources TEXT')
+        self.daily=daily_digest.setup(db)
         initiative.setup(db)
         focus.setup(db)
         initiative_context.setup(db)
@@ -278,12 +280,14 @@ class Watches:
                           AND id IN (SELECT id FROM initiatives WHERE until<=?)""",(now,))
             db.execute("""UPDATE initiatives SET pending='[]',deliver_at=NULL,investigation=NULL
                           WHERE until<=? AND (deliver_at IS NOT NULL OR investigation IS NOT NULL)""",(now,))
-        delay = 60
+            daily_due=(self.daily and self.autonomy.saved['mode']=='independent' and idle
+                       and daily_digest.tick(db,prefs,now))
+        delay = daily_digest.delay(prefs,now) if self.daily else 60
         if self.autonomy.saved['mode']=='independent' and now>=self.retry_at:
             due = db.execute('SELECT min(deliver_at) FROM initiatives').fetchone()[0]
             if due is not None and due>now:
                 delay = min(delay,due-now)
-            if (due is not None and due<=now) or (prefs['history'] and initiative_context.due(db,now,prefs)):
+            if daily_due or (due is not None and due<=now) or (prefs['history'] and initiative_context.due(db,now,prefs)):
                 if not idle:
                     return 1
                 return self.start(self.deliver())
@@ -319,6 +323,7 @@ class Watches:
                     if prefs['endpoint']:
                         focus.reconcile(self.db,prefs,now)
                     initiative.deliver(self.db,now)
+                    if self.daily:daily_digest.finish(self.db,prefs,now)
                     if prefs['history'] and initiative_context.due(self.db,now,prefs):
                         initiative_context.tick(self.db,now,prefs)
         except (ValueError,OSError) as exc:
@@ -349,7 +354,7 @@ class Watches:
             if automatic:
                 latest = json.loads(self.db.execute('SELECT rule FROM watches WHERE id=?',(row['id'],)).fetchone()[0])
                 result = focus.decide(self.db,row['id'],latest['topic'],result)
-            initiative.record(self.db,row['id'],latest,result,int(time.time()))
+            initiative.record(self.db,row['id'],latest,result,int(time.time()),daily=self.daily)
 
         admitted = False
         async def guarded(op,data):
@@ -413,6 +418,8 @@ class Watches:
                     misses = self.db.execute('SELECT misses FROM initiatives WHERE id=?',(row['id'],)).fetchone()[0]
                     misses = 0 if updates or old is None else min(14,misses+1)
                     interval = min(1440,rule['minutes']*2**(misses//2))  # Back off every two quiet checks.
+                    if self.daily and automatic and row['due'] is not None:
+                        interval = rule['minutes']
                     self.db.execute('UPDATE watches SET due=? WHERE id=?',(now+interval*60,row['id']))
                     self.db.execute('UPDATE initiatives SET misses=?,investigation=? WHERE id=?',
                                     (misses,json.dumps(updates[:5]) if updates else None,row['id']))
