@@ -39,6 +39,68 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.db:
             focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
 
+    async def test_greeting_weather_stays_in_telegram_through_confirmation(self):
+        self.search_endpoint()
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':
+                self.charges+=1
+                return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        url='https://local-weather.example/town'
+        rows=[dict(title='Погода в Щёлкове',url=url)]
+        with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',return_value=json.dumps(dict(results=rows))) as post,patch(
+                'research.document',return_value=(url,'text/html','<h1>Погода в Щёлкове</h1><div>Сейчас</div><div>−4 °C</div>')) as read:
+            await self.bot.receive(r46_gateway.update(41,'привет как там погода в щелково'))
+            cloud.assert_not_awaited();post.assert_not_awaited();read.assert_not_awaited()
+            self.assertIn('Подтверждаю поиск',self.send.await_args.args[2])
+            confirm=r46_gateway.update(42,'Подтверждаю поиск')
+            await self.bot.receive(confirm);await self.bot.receive(confirm)
+            self.assertEqual(post.await_args.args[1]['q'].lower(),'погода сейчас щелково')
+            self.assertIn('−4 °C',self.send.await_args.args[2]);self.assertIn(url,self.send.await_args.args[2])
+            self.assertEqual((post.await_count,read.await_count,self.charges),(1,1,2))
+            cloud.assert_not_awaited();self.assertFalse(self.jobs.rows())
+
+    async def test_conversational_weather_keeps_only_city_and_requested_domain(self):
+        self.search_endpoint()
+        for text in ('Привет! Как там погода в Щёлково?', 'Доброе утро, какая погода в Щёлково?'):
+            result=await self.local(text)
+            self.assertIn('погода сейчас Щёлково',result['reply'])
+        result=await self.local('глянь в москве через яндекс погоду')
+        self.assertIn('погода сейчас Москва site:yandex.ru',result['reply'])
+        self.assertIsNone(await self.local('Привет, как там дела?'))
+        self.assertIsNone(await self.local('Мне нравится погода в Москве'))
+
+    async def test_weather_reserves_a_read_for_a_top_result_without_now(self):
+        self.search_endpoint()
+        rows=[dict(title=t,url=f'https://s{i}.example/town') for i,t in enumerate((
+            'Москва FM сейчас','Погода в Москве сейчас','Погода в Москве — Прогноз погоды в Москве, Россия',
+            'Погода в Москве сейчас, почасовой прогноз','Погода сегодня Москва'))]
+        async def page(url,limit):
+            if url==rows[2]['url']:return url,'text/html','<p>Москва, погода сейчас: +2°</p>'
+            return url,'text/html','<h1>Погода в Москве</h1><p>Казань сейчас +23°</p><p>Завтра +8°</p>'
+        with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=page) as read:
+            review=await self.local('Погода в Москве')
+            result=await self.call('lookup',ticket=review['lookup'])
+            self.assertIn('+2°',result['reply']);self.assertIn(rows[2]['url'],result['reply'])
+            self.assertNotIn(rows[0]['url'],[c.args[0] for c in read.await_args_list]);self.assertLessEqual(read.await_count,3)
+
+    async def test_search_skips_headings_and_requires_the_requested_fact(self):
+        self.search_endpoint()
+        for query,empty,fact in (
+                ('часы работы Эрмитажа','Часы работы Эрмитажа зависят от дня недели','Эрмитаж открыт с 10:00 до 18:00'),
+                ('Python 3.14 release date','PEP 745 – Python 3.14 Release Schedule','Python 3.14 was released on October 7, 2025.'),
+                ('курс доллара ЦБ РФ','Курсы валют на 31.12.2026 - ЦБ РФ','Курс доллара ЦБ РФ: 87,25 рубля.')):
+            with self.subTest(query=query):
+                urls=['https://first.example/page','https://other.example/page']
+                rows=[dict(title=query,url=url) for url in urls]
+                with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=[
+                        (urls[0],'text/html',f'<h1>{empty}</h1>'),(urls[1],'text/html',f'<h1>{query}</h1><p>{fact}</p>')]):
+                    review=await self.local('Найди в интернете '+query)
+                    result=await self.call('lookup',ticket=review['lookup'])
+                    self.assertIn(fact,result['reply']);self.assertIn(urls[1],result['reply'])
+
     async def test_weather_city_followup_and_named_site_are_scoped(self):
         self.search_endpoint()
         ask=await self.local('так глянь на яндексе погоду')
