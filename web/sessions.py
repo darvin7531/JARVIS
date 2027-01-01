@@ -212,7 +212,7 @@ class Sessions:
             with self.db:
                 prefix,brief = prepared_context.local(self.db,identity,chat['count'])
             # Keep goal and relevant original exchanges even when a summary is available.
-            rows = self.db.execute("""SELECT seq,text,reply FROM turns t WHERE chat=? AND NOT EXISTS
+            rows = self.db.execute("""SELECT seq,text,reply FROM turns t WHERE chat=? AND model!='JARVIS / web_search' AND NOT EXISTS
                 (SELECT 1 FROM watch_notices n WHERE n.chat=t.chat AND n.seq=t.seq) ORDER BY seq""",(identity,)).fetchall()
             original = [dict(text=r['text'],reply=r['reply']) for r in rows]
             marker = None
@@ -227,7 +227,7 @@ class Sessions:
         if admission is not None and admission!=grant:
             grant = None
 
-        def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True, estimated=False):
+        def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True, estimated=False, owner_only=False):
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
@@ -237,7 +237,7 @@ class Sessions:
                     (length, time.time(), chat['id'], rev))
                 require(changed.rowcount == 1, 'session_stale')
                 self.db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',
-                    (chat['id'],chat['count']+1,dest['model'],tokens,prompt,reply))
+                    (chat['id'],chat['count']+1,'JARVIS / web_search' if owner_only else dest['model'],tokens,prompt,reply))
                 if estimated:
                     self.db.execute('INSERT INTO estimated_turns VALUES(?,?)',(chat['id'],chat['count']+1))
                 if owner_length is not None:
@@ -252,7 +252,7 @@ class Sessions:
                     on_turn(chat['id'],chat['count']+1)
                 if not jobs:
                     prepared_context.record(self.db,chat['id'],chat['count']+1,
-                                            grant if plain and not on_turn else None,input_tokens)
+                                            grant if plain and not on_turn and not owner_only else None,input_tokens)
                 elif grant is not None and not on_turn:
                     self.db.execute('INSERT INTO prepared_jobs VALUES(?,?,?)',(chat['id'],chat['count']+1,grant))
                 meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
@@ -300,9 +300,14 @@ def deliver(db, job):
                          ORDER BY key""",(work['jobs'],)).fetchall()
     if any(r['status'] not in ('done','cancelled','failed','blocked') for r in rows):
         return
-    if rows[-1]['status']=='done':
+    first = json.loads(rows[0]['progress'])
+    if rows[0]['status']=='done' and first.get('owner_only'):
+        event = first['events'][-1] if first['events'] else None
+        reply = event['result'] if event and event['name']=='web_search' and event['auto'] else first['answer']
+        db.execute("UPDATE turns SET model='JARVIS / web_search' WHERE chat=? AND seq=?",
+                   (work['chat'],work['seq']))
+    elif rows[-1]['status']=='done':
         reply = json.loads(rows[-1]['progress'])['answer']
-        first = json.loads(rows[0]['progress'])
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
     elif any(r['error']=='usage_pending' for r in rows):
@@ -311,6 +316,8 @@ def deliver(db, job):
     elif any(r['error']=='budget_exhausted' for r in rows):
         reply = ('Задание не завершено. Проверьте общий остаток токенов в разделе «Система» '
                  'и лимит ответа в разделе «Модели».')
+    elif any(r['error']=='stale_review' for r in rows):
+        reply = 'Не удалось подтвердить разрешение на действие. Задание остановлено без автоматического повтора.'
     elif any(r['error']=='memory_denied' for r in rows):
         reply = 'Не удалось прочитать заметки. Проверьте раздел «Память» и выбранный хост. Это не поиск в интернете.'
     elif any(r['error']=='uncertain_result' for r in rows):
@@ -327,7 +334,7 @@ def deliver(db, job):
                (len(reply.encode()),time.time(),work['chat']))
     pending = db.execute('SELECT revision FROM prepared_jobs WHERE chat=?',(work['chat'],)).fetchone()
     grant = None
-    if pending and all(r['status']=='done' for r in rows):
+    if pending and not first.get('owner_only') and all(r['status']=='done' for r in rows):
         reports = [json.loads(r['progress']) for r in rows]
         if all(not r.get('events') and 'findings' not in r and 'sources' not in r for r in reports):
             grant = pending[0]

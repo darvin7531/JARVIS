@@ -174,6 +174,13 @@ class Jobs:
                  encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
+            if status=='done' and progress and progress.get('owner_only'):
+                # Settle the linked chat atomically, before a reviewer or coordinator can claim the result.
+                self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,updated=?
+                    WHERE status='queued' AND id IN (
+                        SELECT value FROM chat_work w,json_each(w.jobs)
+                        WHERE json_extract(w.jobs,'$[0]')=? AND key>0)""",
+                    (int(time.time()),row['id']))
             if status in TERMINAL:
                 deliver(self.db,row['id'])
         self.wake.set()
@@ -414,6 +421,8 @@ class Jobs:
             else:
                 await agent.prepare(core,row['id'],task,**details)
             agent.state.update(progress, id=row['id'], status='running')
+            if agent.cloud_work:
+                agent.state['search_grant'] = details['brief'].get('search_grant')
             agent.deadline = time.monotonic() + min(900, row['expires']-time.time())
             agent.check_time()
             catalog = self.extensions.catalog(agent.selected) if agent.selected else {}
@@ -439,7 +448,9 @@ class Jobs:
                 verify_terminal(state)
             progress.update({k:state[k] for k in ('events','answer','tokens')})
             status = state['status']
-            if planned and status=='done':
+            if agent.cloud_work and status=='done' and state.get('owner_only'):
+                progress['owner_only'] = True
+            elif planned and status=='done':
                 status = advance(progress,dict(text=progress.pop('answer')))
             self.finish(row,status,state.get('error'),progress)
         except asyncio.CancelledError:

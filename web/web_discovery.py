@@ -1,9 +1,11 @@
 """One reviewed search, then bounded public reads. No model sees queries or page contents."""
 import asyncio
+import os
 import re
 
 import focus
 import interests
+import price_evidence
 import research
 from extensions import require
 
@@ -18,10 +20,42 @@ WHEN = re.compile(r'\b(?:завтра|недел\w*|послезавтра|вы�
 CONTROL = re.compile(r'[\u00ad\u200b\u200c\u200d\u2060\ufeff]')
 
 
+# A year is public in a calendar date, not just because it has four digits.
+DATE = re.compile(r'\b(?:[1-9]|[12]\d|3[01]) (?:января|февраля|марта|апреля|мая|июня|июля|августа|'
+                  r'сентября|октября|ноября|декабря) 20[0-9]{2}\b',re.I)
+PRICE = re.compile(r'^(?:(?:слушай|ну|а|скажи|узнай|проверь|глянь|найди|какая|какие|сколько|сейчас|сегодня|'
+                   r'примерно|в среднем|средняя|средние|на DATE(?: года)?)[, ]+)*(?:цена|цены|стоимость|стоит|стоят) (?:на )?(.+)$',re.I)
+
+
+def price_query(text):
+    date=DATE.search(text)
+    match=PRICE.fullmatch(DATE.sub('DATE',text,count=1))
+    if not match or match[1].casefold().startswith(('ли ','того ')):return None
+    if DATE.search(text) and 'DATE' in match[1] and not match[1].endswith(('на DATE','на DATE года')):return None
+    average=bool(re.search(r'\b(?:в среднем|средн(?:яя|ие))\b',text,re.I))
+    item=re.sub(r' (?:сейчас|сегодня|в среднем|на DATE(?: года)?)$','',match[1],flags=re.I)
+    item=re.sub(r'\bоператив(?:к[аиу]|ную память)\b','оперативная память',item,flags=re.I)
+    item=re.sub(r'\b(\d{1,3}) *(?:гиг(?:а|ов)?|гб|gb)\b',r'\1 ГБ',item,flags=re.I)
+    size=re.fullmatch(r'(\d{1,3} ГБ) (.+)',item,re.I)
+    if size:item=size[2]+' '+size[1]
+    item=re.sub(r'\bddr[2-6]\b',lambda m:m[0].upper(),item,flags=re.I)
+    return ('средняя цена ' if average else 'цена ')+item+(' '+date[0] if date else '')
+
+
+def automatic(db,query):
+    endpoint=os.getenv('JARVIS_AUTO_SEARCH_ENDPOINT')
+    return bool(endpoint and safe_query(query) and focus.get(db)['endpoint']==endpoint)
+
+
+def safe_query(query):
+    return bool(type(query) is str and query.strip() and public(query)
+                and not re.search(r'[:!#%]|\b(?:заказ|инн|снилс|пин|номер|pin|email|телефон\w*)\b',query,re.I))
+
+
 def public(text):
     # Ignore the dot only in a short standalone software version before a release question.
     checked=re.sub(r'^([a-z][a-z0-9+-]{1,20}) v?\d{1,2}\.\d{1,2} (release date|дата релиза)$',r'\1 version \2',text,flags=re.I)
-    return (text.isprintable() and 1<=len(text.encode())<=512 and not interests.PRIVATE.search(checked)
+    return (text.isprintable() and 1<=len(text.encode())<=512 and not interests.PRIVATE.search(DATE.sub('дата',checked))
             and not interests.LOCAL.search(text))
 
 
@@ -38,7 +72,9 @@ def question(text,follow=None):
         if WHEN.search(rest):return rest,None,host
         city=re.sub(r'\b(?:ну|так|а|пожалуйста|погод[ау]|какая|какую|в интернете|в сети|сейчас|сегодня|посмотри|глянь|узнай|проверь|покажи|скажи|мне|в|во)\b',' ',rest,flags=re.I)
         city=' '.join(city.split())
-    elif re.match(r'^(?:(?:узнай|проверь|глянь|посмотри|найди) )?(?:(?:какой )?курс (?:валют|доллара|евро|рубля|юаня|биткоина)\b|(?:сколько стоит|часы работы|расписание рейсов) )',rest,re.I):
+    elif price:=price_query(rest):
+        return price,None,host
+    elif re.match(r'^(?:(?:узнай|проверь|глянь|посмотри|найди) )?(?:(?:какой )?курс (?:валют|доллара|евро|рубля|юаня|биткоина)\b|(?:часы работы|расписание рейсов) )',rest,re.I):
         return re.sub(r'^(?:узнай|проверь|глянь|посмотри|найди) ','',rest,flags=re.I),None,host
     elif match:=SEARCH.fullmatch(text.strip()):
         query=match[1] or ''
@@ -89,14 +125,15 @@ def place(city):
     return re.compile(r'(?<![\w-])(?:'+'|'.join(map(re.escape,sorted(forms)))+r')(?![\w-])',re.I)
 
 
-def ranked(hits,terms,host,city):
+def ranked(hits,terms,host,city,*,prices=False):
     location=place(city) if city else None
     candidates=[]
     for hit in hits:
         domain=focus.publisher(hit['url'])
         if host and domain!=host and not domain.endswith('.'+host):continue
         title=hit['title']
-        if focus.NOISE.search(title) or len(hit['url'])>1024:continue
+        clean=re.sub(r'купить','',title,flags=re.I) if prices else title
+        if focus.NOISE.search(clean) or len(hit['url'])>1024:continue
         overlap=terms & words(title)
         if location:
             if not location.search(title.casefold().replace('ё','е')) or not re.search(r'погод|температур|метео',title,re.I):continue
@@ -202,6 +239,33 @@ def passage(raw,mime,terms,city,needed=None):
     return best
 
 
+def dated_range(topic,raw,mime):
+    """Keep a dated distribution separate from a mean computed over individual offers."""
+    day=DATE.search(topic)
+    if not day:return None
+    if mime=='text/html':
+        page=research.Article()
+        try:page.feed(raw);page.close()
+        except AssertionError:return None
+        raw=''.join(page.parts)
+    item=DATE.sub('',topic)
+    required=words(item)-{'средн','цена','стоит','на','стоим','время','года'}
+    amount=r'\d{1,3}(?: \d{3}){0,2}|\d{1,9}'
+    distribution=re.compile(r'На '+re.escape(day[0])+r' (?:года )?[—–-] от ('+amount+r') ₽ до ('+amount+
+                            r') ₽; половина моделей дешевле ('+amount+r') ₽\.',re.I)
+    previous=''
+    for block in raw.splitlines():
+        line=' '.join(block.split())
+        if not line:continue
+        if required and len(previous)<=160 and required<=words(previous):
+            match=distribution.match(line)
+            if match:
+                low,high,mid=(int(x.replace(' ','')) for x in match.groups())
+                if 0<low<=mid<=high:return match[0]
+        previous=line
+    return None
+
+
 async def answer(core,db,request,prefs):
     query,city,host=request
     def current():require(focus.get(db)==prefs,'stale_review')
@@ -228,7 +292,9 @@ async def answer(core,db,request,prefs):
         # Agent proposals retain their reviewed query; infer only the local reading criteria.
         inferred=question(topic)
         if inferred:city=inferred[1] or None
-    for hit in ranked(hits,terms,host,city):
+    prices=not city and price_evidence.requested(topic)
+    offers=[]
+    for hit in ranked(hits,terms,host,city,prices=prices):
         url=hit['url']
         await active()
         await research.charge(guarded)
@@ -237,9 +303,20 @@ async def answer(core,db,request,prefs):
             async with asyncio.timeout(10):
                 actual,mime,raw=await research.document(url,2*1024*1024)
             require(actual==url)
-            quote=passage(raw,mime,terms,city,needed)
         except (ValueError,OSError):continue
         await active()
+        try:
+            if prices:
+                if summary:=dated_range(topic,raw,mime):
+                    return f'{summary} Это порог для половины моделей, не средняя цена.\nИсточник: {url}'
+                if DATE.search(topic):continue
+                if any(focus.publisher(link)==focus.publisher(url) for _,link in offers):continue
+                if price:=price_evidence.offer(topic,raw,mime):offers.append((price,url))
+                continue
+            quote=passage(raw,mime,terms,city,needed)
+        except (ValueError,OSError):continue
         if quote:return f'«{quote}»\nИсточник: {url}'
     await active()
+    if prices:
+        return price_evidence.summary(topic,offers) or 'Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.'
     return 'Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.'

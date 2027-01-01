@@ -276,13 +276,9 @@ class Telegram:
                         if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
                     elif query or confirm:
                         claim()
+                        lookup=review[3] if confirm and review else None
                         if confirm:
                             answer='Запрос устарел. Повторите поиск.'
-                            if review and review[3]:
-                                try:
-                                    answer=(await commands.lookup(checked,self.db,*review[3]))['reply']
-                                except ValueError:
-                                    answer='Поиск остановлен. Проверьте разрешения и лимит инструментов.'
                         else:
                             _,city,host=query
                             if city and host=='wttr.in':
@@ -294,9 +290,15 @@ class Telegram:
                                 answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
                             else:
                                 answer,lookup=web.preview(self.db,query)
-                                if city=='' or lookup:
+                                if city=='' or (lookup and not web.automatic(self.db,query[0])):
                                     self.search_review=(time.monotonic()+300,uid+1,host if city=='' else None,lookup)
-                                if lookup:answer+=' Для разового доступа ответьте «Подтверждаю поиск».'
+                                    if lookup:answer+=' Для разового доступа ответьте «Подтверждаю поиск».'
+                                    lookup=None
+                        if lookup:
+                            try:
+                                answer=(await commands.lookup(checked,self.db,*lookup))['reply']
+                            except ValueError:
+                                answer='Поиск остановлен. Проверьте разрешения и лимит инструментов.'
                     else:
                         answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):

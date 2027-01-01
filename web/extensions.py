@@ -38,7 +38,7 @@ BUILTINS = {
     'memory': schema('memory','Search public notes on the selected host.',query='string'),
     'tasks': schema('tasks','List Core task IDs, titles and status.'),
     'web_search': schema('web_search','For current or unfamiliar facts, propose a short public search query instead of guessing. '
-                         'The gateway chooses and reads relevant sites after owner approval. Never include private context.',query='string'),
+                         'The gateway checks owner permission. Never include private context or site: operators.',query='string'),
     'browser': schema('browser','Request one HTTPS page without query or fragment. The owner can supply an excerpt for sign-in pages.',url='string'),
     'start': schema('start','Queue a previously prepared Core plan at the specified version.',id='string',revision='integer'),
 }
@@ -145,6 +145,10 @@ class Extensions:
         return catalog
 
     async def propose(self,core,session,item,args,*,purpose='ext.execute'):
+        if isinstance(item,dict) and item.get('builtin')=='web_search':
+            import web_discovery
+            require(item==dict(builtin='web_search') and purpose=='agent.approve' and self.search_db is not None,'invalid_grant')
+            require(type(args) is dict and set(args)=={'query'} and web_discovery.safe_query(args['query']),'invalid_search')
         require(type(args) is dict)
         bounded(args,16384)
         plan = None
@@ -161,9 +165,6 @@ class Extensions:
                 require(type(args['query']) is str and 0<len(args['query'])<=256)
                 label += ' / '+item['host']
             elif action=='web_search':
-                import web_discovery
-                require(purpose=='agent.approve' and self.search_db is not None,'invalid_grant')
-                require(type(args['query']) is str,'invalid_request')
                 label,review=web_discovery.preview(self.search_db,(args['query'],None,''))
                 require(review is not None,'stale_review')
                 _,_,prefs=review

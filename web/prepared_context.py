@@ -33,6 +33,7 @@ def local(db,chat,count):
             return prefix,previous
     end = count-TAIL
     pairs = [dict(r) for r in db.execute("""SELECT text,reply FROM turns t WHERE chat=? AND seq>? AND seq<=?
+        AND t.model!='JARVIS / web_search'
         AND NOT EXISTS(SELECT 1 FROM watch_notices n WHERE n.chat=t.chat AND n.seq=t.seq)
         AND NOT EXISTS(SELECT 1 FROM chat_work w WHERE w.chat=t.chat AND w.seq=t.seq) ORDER BY seq""",
         (chat,prefix,end))]

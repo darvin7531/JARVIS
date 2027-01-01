@@ -75,6 +75,7 @@ def local(text,db,tickets,session,*,chat=None,follow=None):
             return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
                         lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
         reply,lookup=web.preview(db,request)
+        if lookup and web.automatic(db,query):return dict(search=lookup)
         return dict(reply=reply,lookup=tickets.issue(session,'guide.lookup',lookup)) if lookup else dict(reply=reply)
 
 

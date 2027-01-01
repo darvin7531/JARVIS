@@ -140,6 +140,12 @@ class Agent:
         await self.check_provider(core)
         state = self.state
         event = state['events'][-1]
+        if event['name']=='web_search' and event['auto']:
+            import web_discovery
+            if not web_discovery.automatic(self.extensions.search_db,json.loads(event['arguments'])['query']):
+                event['auto'] = False
+                state['status'] = 'review'
+                return
         event['status'] = 'running'
         self.executing = True
         try:
@@ -179,6 +185,11 @@ class Agent:
         if excerpt is not None:
             event.update(owner_excerpt=True, label='Браузер / Выдержка владельца')
         event['result'] = result
+        if event['name']=='web_search' and event['auto']:
+            # A queued answer is also a handoff. Only the chat may unwrap the private receipt.
+            state.update(answer='Результат поиска отправлен в чат.' if self.cloud_work else result,owner_only=True)
+            self.finish('done')
+            return
         if event['auto'] and state['destination']['kind']=='local':
             try:
                 self.observation(result)
@@ -239,7 +250,15 @@ class Agent:
                 identity = encoded([item,args])
                 require(identity not in self.seen, 'repeated_call')
                 self.seen.add(identity)
-                review = await self.extensions.propose(core, self.session, item, args, purpose='agent.approve')
+                try:
+                    review = await self.extensions.propose(core, self.session, item, args, purpose='agent.approve')
+                except ValueError as error:
+                    if name!='web_search' or str(error)!='invalid_search':
+                        raise
+                    state.update(owner_only=True,answer='Поиск не выполнен. Укажите короткий публичный запрос '
+                                 'без личных данных и операторов поиска.')
+                    self.finish('done')
+                    return
                 if item == dict(builtin='browser') and web_browser.needs_tab(state['goal']):
                     review['needs_tab'] = True
                 state['ticket'] = review.pop('ticket')
@@ -247,6 +266,9 @@ class Agent:
                 # Cloud chat may read these locally, never disclose the result without review.
                 public_read = self.cloud_work or (self.save_turn is not None and state.get('read_public',False))
                 auto = identity in self.grants or (public_read and item in (dict(builtin='memory',host='web'),dict(builtin='tasks')))
+                if name=='web_search':
+                    auto = (public_read and not state['events'] and state['destination']['kind'] in ('openai','anthropic')
+                            and state.get('search_grant')==review['plan'])
                 if self.read_policy:
                     auto = automatic_read(self.read_policy,item,args,state['events'])
                 state['events'].append(dict(review, name=name, auto=auto, status='review'))

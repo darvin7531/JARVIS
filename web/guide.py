@@ -68,6 +68,9 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             chat,follow=tickets.take(session,'guide.city',{'ticket':data['clarify']})
             require(chat==data['session'],'stale_review')
         local=commands.local(text,jobs.db,tickets,session,chat=data['session'],follow=follow)
+        if local and 'search' in local:
+            if jobs.watches.busy():return dict(reply='Идёт фоновая проверка. Повторите поиск чуть позже.')
+            return await commands.lookup(core,jobs.db,*local['search'])
         if local:return local
         if text.casefold() in ('покажи очередь','мои задания','что в очереди?'):
             entries=jobs.rows()

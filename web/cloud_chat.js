@@ -83,7 +83,7 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
       reviewDecline?muted('Наблюдения не изменены. Чтобы отказаться от темы, отмените отправку и укажите одну тему.'):null,
       outgoing,muted('Проверьте публичный текст выше. Остальная история чатов не отправляется.'),notes.length?memory:null,summary,
       automatic?muted('JARVIS может читать публичные заметки и список задач. Перед отправкой результатов он спросит вас.'):null,
-      automatic&&policy.web_search?muted('Поиск в интернете — только по вашему подтверждению. Передача выдержки модели — отдельно.'):null,
+      automatic&&policy.web_search?muted('Поиск в интернете: до 4 вызовов. Без постоянного разрешения понадобится подтверждение. Передача выдержки модели — отдельно.'):null,
       notice,choices,preview),row(cancel,submit));
   let version=0;
   async function review(){
