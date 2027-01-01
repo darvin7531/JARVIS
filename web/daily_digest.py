@@ -33,10 +33,24 @@ def delay(prefs,now):
     return min(60,boundary-now)
 
 
-ACTIVE = """FROM watches w JOIN initiatives i USING(id)
-            WHERE w.due IS NOT NULL AND i.until>? AND i.feedback!='less'
+MATCHING = """FROM watches w JOIN initiatives i USING(id)
+            WHERE w.due IS NOT NULL AND i.until>?
             AND json_extract(w.rule,'$.initiative.digest')=?
             AND json_extract(w.rule,'$.initiative.offset')=?"""
+ACTIVE = MATCHING+" AND i.feedback!='less'"
+
+
+def next_poll(plan,now):
+    # Align to the digest's half-hour lead, not to the completion time of an HTTP read.
+    return now+((deadline(plan,now)-LEAD-now-1)%3600+1)
+
+
+def align(db,prefs,now):
+    # Shorten old deadlines once, without reviving paused rules or replaying a claimed read.
+    slot=next_poll(prefs,now)
+    db.execute('UPDATE watches SET due=? WHERE id IN (SELECT w.id '+MATCHING+"""
+                AND w.due>? AND NOT w.running AND i.investigation IS NULL)""",
+               (slot,now,prefs['digest'],prefs['offset'],slot))
 
 
 def tick(db,prefs,now):

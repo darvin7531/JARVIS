@@ -419,7 +419,7 @@ def select(db,key,topic,items,updates,analysis):
     return (diverse(urgent)+diverse(ordinary))[:5]
 
 
-def decide(db,key,topic,result):
+def decide(db,key,topic,result,*,split=False):
     # The model can narrow the selection. If unavailable, keep only high-signal headlines.
     if result['level']=='skip':
         return result
@@ -439,7 +439,7 @@ def decide(db,key,topic,result):
     if result['level'] is None:
         if not updates:
             return dict(result,level='skip',updates=[])
-        if URGENT.search(updates[0]['text']):
+        if not split and URGENT.search(updates[0]['text']):
             return dict(result,level='urgent',updates=updates[:1])
         updates = updates[:2]
     return dict(result,updates=updates)

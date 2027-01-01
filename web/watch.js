@@ -95,7 +95,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     focus,interests,profileStatus,notice,editor,status,list,
     div('muted rule','При изменении настроек автономности ручные наблюдения встанут на паузу. Для автоматического поиска понадобится новое разрешение.'));
 
-  let policy,review=true,busy=false,automatic=false,timer,version=0,previous,command,proposal;
+  let hourlyPrefs,policy,review=true,busy=false,automatic=false,timer,version=0,previous,command,proposal;
   function editFocus(saved,state){
     const independent=state.mode==='independent'&&!state.stale;
     const status=!saved.history?'выключено':!saved.endpoint?'только локально':
@@ -112,6 +112,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
       model?el('bdi',{dir:'ltr'},recipient(model)):null,cloudCost),'watch-grant');
     const issue=el('div',{role:'status',className:'warn'});
     const allowSearch=check(consent,el('span',{},'Разрешаю отправлять в SearXNG только короткие названия автоматически выбранных тем, без сообщений и ссылок.',target,
+      hourlyPrefs?'До 3 тем, каждый час даже после выхода. Один вызов инструмента на тему.':
       'До 3 тем, раз в 6–24 часа по каждой, даже после выхода. Одна проверка — один вызов инструмента.'),'watch-grant');
     const network=div('stack watch-options',
       div('watch-destination',field('Публичный HTTPS-адрес SearXNG с путём /search',endpoint),field('Сводка · '+zone(tz),hour)),issue,
@@ -164,8 +165,10 @@ export function renderWatch(view,{el,div,button,api,explain}){
       const result=await api('watch.'+op,data);
       const saved=op==='focus.save';
       const prefs=saved?result:await api('watch.focus');
-      const {enabled,items,revision}=saved?await api('watch.interests'):result;
+      const {enabled,items,revision,hourly}=saved?await api('watch.interests'):result;
       if(state!==policy)return;
+      hourlyPrefs=hourly?prefs:null;
+      if(hourly)update();
       if(previousPrefs?.revision!==prefs.revision)editFocus(prefs,state);
       automatic=!!prefs.endpoint;
       interests.ontoggle=()=>{
@@ -239,6 +242,9 @@ export function renderWatch(view,{el,div,button,api,explain}){
     analysisOption.hidden=analysis.disabled=!independent||!['openai','anthropic'].includes(policy.current?.kind);
     if((policy&&analysis.disabled)||!initiative.checked)analysis.checked=false;
     const data=values(),search=source.value==='search',plan=data.initiative;
+    const hourly=!!plan&&hourlyPrefs?.offset===plan.offset&&hourlyPrefs.digest===plan.digest;
+    minutes.disabled=hourly;
+    if(hourly){minutes.value='60';data.minutes=60;}
     address.textContent=search?'HTTPS-адрес SearXNG с путём /search':'Публичная HTTPS-страница без параметров и #';
     url.placeholder=search?'https://search.example/search':'https://example.org/releases';
     searchField.hidden=!search;
@@ -259,12 +265,12 @@ export function renderWatch(view,{el,div,button,api,explain}){
     save.disabled=true;
     proposal=data;
     const action=search?'отправлять публичный запрос':'проверять публичную страницу';
-    const frequency=plan?'не чаще чем '+cadence[data.minutes]:intervals[data.minutes].toLowerCase();
+    const frequency=hourly?'каждый час':plan?'не чаще чем '+cadence[data.minutes]:intervals[data.minutes].toLowerCase();
     preview.replaceChildren(`Разрешаю ${action} ${frequency} даже после выхода.`,
       el('bdi',{dir:'ltr'},data.url));
     if(search)preview.append(el('bdi',{},'Запрос: '+data.query));
     preview.append('Одна проверка — один вызов инструмента.');
-    if(plan&&data.minutes<1440)preview.append(' Без изменений интервал вырастет до суток.');
+    if(plan&&!hourly&&data.minutes<1440)preview.append(' Без изменений интервал вырастет до суток.');
     if(!plan?.analysis)preview.append(' Облачная модель не вызывается и не получает данные.');
     second.hidden=!plan?.verify;
     if(plan?.verify)verifyPreview.replaceChildren('Разрешаю при изменениях читать вторую страницу. Ещё один вызов инструмента.',

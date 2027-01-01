@@ -1,6 +1,7 @@
 """Owner-authorized recurring public reads, with optional scoped follow-up work."""
 import asyncio
 import json
+import os
 import re
 import secrets
 import time
@@ -102,13 +103,23 @@ class Watches:
         if 'sources' not in {r[1] for r in db.execute('PRAGMA table_info(watches)')}:
             db.execute('ALTER TABLE watches ADD COLUMN sources TEXT')
         self.daily=daily_digest.setup(db)
+        self.hourly=self.daily and os.getenv('JARVIS_HOURLY_WATCHES')=='1'
         initiative.setup(db)
         focus.setup(db)
         initiative_context.setup(db)
 
+    def hourly_plan(self,rule):
+        plan=rule.get('initiative')
+        if not self.hourly or not plan:
+            return False
+        prefs=focus.get(self.db)
+        return (plan['digest'],plan['offset'])==(prefs['digest'],prefs['offset'])
+
     def describe(self,row):
         result = dict(json.loads(row['rule']),id=row['id'],revision=row['revision'],checked=row['checked'],
                     next=row['due'],enabled=row['due'] is not None,running=bool(row['running']),error=row['error'])
+        if self.hourly_plan(result):
+            result['minutes']=60
         if result.get('automatic'):
             result['sources'] = json.loads(row['sources'] or '[]')
         if 'initiative' in result:
@@ -194,6 +205,8 @@ class Watches:
                 if op=='watch.forget' and type(data.get('id')) is str:
                     focus.forget(self.db,data['id'])
                 result = interests.handle(self.db,op,data)
+                if op=='watch.interests' and self.hourly:
+                    result['hourly']=True
             if op!='watch.interests':
                 self.wake.set()
             return result
@@ -247,7 +260,7 @@ class Watches:
                         require(row['due'] is None,'stale_review')
                         if plan:
                             initiative.validate(plan,json.loads(row['rule'])['url'],policy)
-                        due = now + json.loads(row['rule'])['minutes']*60
+                        due = daily_digest.next_poll(plan,now) if self.hourly_plan(rule) else now+rule['minutes']*60
                     else:
                         require(op=='watch.check' and row['due'] is not None and not row['running'],'stale_review')
                         due = now
@@ -280,6 +293,8 @@ class Watches:
                           AND id IN (SELECT id FROM initiatives WHERE until<=?)""",(now,))
             db.execute("""UPDATE initiatives SET pending='[]',deliver_at=NULL,investigation=NULL
                           WHERE until<=? AND (deliver_at IS NOT NULL OR investigation IS NOT NULL)""",(now,))
+            if self.hourly and idle and self.autonomy.saved['mode']=='independent':
+                daily_digest.align(db,prefs,now)
             daily_due=(self.daily and self.autonomy.saved['mode']=='independent' and idle
                        and daily_digest.tick(db,prefs,now))
         delay = daily_digest.delay(prefs,now) if self.daily else 60
@@ -305,6 +320,8 @@ class Watches:
         # Reserve each slot before external work. Never reissue a claimed investigation on restart.
         with db:
             due = row['due'] if row['investigation'] else now+rule['minutes']*60
+            if not row['investigation'] and self.hourly_plan(rule):
+                due = daily_digest.next_poll(rule['initiative'],now)
             db.execute('UPDATE watches SET due=?,running=1,revision=revision+1 WHERE id=?',(due,row['id']))
         return self.start(self.check(row,rule))
 
@@ -353,8 +370,17 @@ class Watches:
             latest = rule
             if automatic:
                 latest = json.loads(self.db.execute('SELECT rule FROM watches WHERE id=?',(row['id'],)).fetchone()[0])
-                result = focus.decide(self.db,row['id'],latest['topic'],result)
-            initiative.record(self.db,row['id'],latest,result,int(time.time()),daily=self.daily)
+                result = focus.decide(self.db,row['id'],latest['topic'],result,split=self.hourly_plan(latest))
+            now=int(time.time())
+            if self.hourly_plan(latest) and result['level'] is None:
+                # A critical line on a monitored page must not promote the entire batch.
+                urgent,ordinary=[],[]
+                for update in result['updates']:
+                    (urgent if focus.URGENT.search(update['text'].split('\n',1)[0]) else ordinary).append(update)
+                if urgent:
+                    initiative.record(self.db,row['id'],latest,dict(level='urgent',updates=urgent),now,daily=True)
+                result=dict(level='digest',updates=ordinary)
+            initiative.record(self.db,row['id'],latest,result,now,daily=self.daily)
 
         admitted = False
         async def guarded(op,data):
@@ -420,7 +446,8 @@ class Watches:
                     interval = min(1440,rule['minutes']*2**(misses//2))  # Back off every two quiet checks.
                     if self.daily and automatic and row['due'] is not None:
                         interval = rule['minutes']
-                    self.db.execute('UPDATE watches SET due=? WHERE id=?',(now+interval*60,row['id']))
+                    due=daily_digest.next_poll(plan,now) if self.hourly_plan(rule) else now+interval*60
+                    self.db.execute('UPDATE watches SET due=? WHERE id=?',(due,row['id']))
                     self.db.execute('UPDATE initiatives SET misses=?,investigation=? WHERE id=?',
                                     (misses,json.dumps(updates[:5]) if updates else None,row['id']))
                 elif updates:
@@ -440,7 +467,7 @@ class Watches:
                         self.db.execute('UPDATE initiatives SET claimed=0,investigation=NULL WHERE id=?',(row['id'],))
                 elif error=='watch_paused' and not row['investigation']:
                     # Skip missed slots without shifting the schedule to the late wake-up.
-                    period = rule['minutes']*60
+                    period = 3600 if self.hourly_plan(rule) else rule['minutes']*60
                     skipped = (int(time.time())-row['due'])//period+1
                     self.db.execute('UPDATE watches SET due=? WHERE id=? AND revision=?',
                                     (row['due']+skipped*period,*key))
