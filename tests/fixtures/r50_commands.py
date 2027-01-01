@@ -320,6 +320,168 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('lookup',ticket=second['lookup'])
             self.assertEqual(read.await_count,4)
 
+    def agent_search(self):
+        import cloud_chat
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        self.query='открытие катка'
+        self.url='https://city.example/rink'
+        rows=[dict(title='Открытие катка',url=self.url)]
+        self.post=self.enterContext(patch('research.post',return_value=json.dumps(dict(results=rows))))
+        self.read=self.enterContext(patch('research.document',return_value=(self.url,'text/plain','Открытие катка в пятницу.')))
+        async def core(op,args):
+            if op=='panel.batch':
+                self.batches+=1
+                self.assertNotIn(self.url,str(args))
+                self.assertNotIn('index.example',str(args))
+                return [dict(tokens=3,proposal=dict(name='web_search',arguments=dict(query=self.query)))]
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        self.jobs.core=core
+        return dict(text='Успею покататься на новом городском катке к выходным?',tier='t2',
+                    selected=cloud_chat.public_tools(self.db),session=dict(id=None,revision=0,context=False),
+                    destination=dict(kind='openai',base_url=self.config['base_url'],model='lab'),**{'class':'public'})
+
+    async def test_auto_agent_search_finishes_in_saved_chat_without_model_history(self):
+        import agent,cloud_chat,prepared_context
+        request=self.agent_search()
+        chat=self.sessions.begin(request,request['session'])('Ранее',1)
+        key=dict(id=chat['id'],revision=chat['revision'])
+        self.sessions.prepared.change(dict(key,version=0,enabled=True,target=request['destination']),self.config)
+        runner=agent.Agent(self.jobs.extensions)
+        state=await cloud_chat.start(runner,self.sessions,self.jobs.core,'owner',
+                                     dict(request,session=dict(key,context=False),autonomous=True))
+        await runner.worker
+        self.assertEqual(state['status'],'done')
+        self.assertIn(self.url,state['answer'])
+        self.assertEqual((self.batches,self.charges,self.post.await_count,self.read.await_count),(1,2,1,1))
+        self.assertEqual(self.post.await_args.args[1]['q'],self.query)
+        self.assertNotIn('shared',state['events'][0]);self.assertNotIn('ticket',state)
+        self.assertFalse(self.db.execute('SELECT 1 FROM prepared_pairs').fetchone())
+        key['revision']=state['saved']['revision']
+        self.assertEqual(self.sessions.handle('session.open',dict(id=chat['id']))['turns'][-1]['reply'],state['answer'])
+        local=dict(request,destination=dict(kind='local',model='lab'))
+        with patch.object(prepared_context,'TAIL',0),patch.object(prepared_context,'EARLY',1):
+            self.sessions.begin(local,dict(key,context=True))
+            self.assertNotIn(self.url,str(local['history']))
+            self.assertNotIn(self.url,self.sessions.prepared.row(chat['id'])['brief'])
+
+    async def test_auto_agent_search_telegram_skips_reviewer_and_coordinator(self):
+        policy=self.jobs.autonomy
+        policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,reads=[],specialists=True,
+                         replan=False,current=policy.describe(self.config)['current']),self.config,self.jobs)
+        request=self.agent_search()
+        await self.bot.receive(r46_gateway.update(41,request['text']))
+        work,*others=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        self.assertEqual(len(others),2)
+        self.jobs.claim(self.jobs.get(work))
+        await self.jobs.worker
+        await self.bot.flush()
+        self.assertEqual(self.jobs.get(work)['status'],'done')
+        progress=json.loads(self.jobs.get(work)['progress'])
+        self.assertNotIn(self.url,progress['answer'])
+        self.assertNotIn('shared',progress['events'][0])
+        self.assertIn(self.url,self.send.await_args.args[2])
+        self.assertFalse(self.db.execute('SELECT 1 FROM chat_work').fetchone())
+        for key in others:
+            row=self.jobs.get(key)
+            self.assertIn(row['status'],('done','cancelled'))
+            self.assertNotIn(self.url,row['progress'])
+        self.assertEqual((self.batches,self.charges),(1,2))
+
+    async def test_invalid_agent_search_is_a_private_refusal_not_a_failed_job(self):
+        import agent,cloud_chat
+        request=self.agent_search()
+        self.query='пароль от почты'
+        queued=await cloud_chat.enqueue(self.jobs,self.sessions,self.jobs.core,
+            dict(request,background=True,revision=self.jobs.autonomy.saved['revision']))
+        self.jobs.claim(self.jobs.get(queued['ids'][0]))
+        await self.jobs.worker
+        self.assertEqual(self.jobs.get(queued['ids'][0])['status'],'done')
+        turn,=self.sessions.handle('session.open',dict(id=queued['session']['id']))['turns']
+        self.assertIn('публичн',turn['reply']);self.assertNotIn(self.query,turn['reply'])
+        self.assertNotIn('stale_review',turn['reply']);self.assertNotIn('jobs',turn)
+        runner=agent.Agent(self.jobs.extensions)
+        for self.query in ('открытие катка SITE:example','снилс владельца','   ',None):
+            state=await cloud_chat.start(runner,self.sessions,self.jobs.core,'owner',dict(request,autonomous=True))
+            await runner.worker
+            self.assertEqual(state['status'],'done');self.assertIn('публичн',state['answer'])
+            self.assertNotIn('ticket',state)
+        self.assertEqual((self.batches,self.charges),(5,0))
+        self.post.assert_not_awaited();self.read.assert_not_awaited()
+
+    async def test_auto_agent_search_excludes_quotes_standalone_and_late_grants(self):
+        import agent,cloud_chat
+        request=self.agent_search()
+        queued=dict(request,background=True,revision=self.jobs.autonomy.saved['revision'])
+        quoted=await cloud_chat.enqueue(self.jobs,self.sessions,self.jobs.core,queued.copy(),
+                                        on_turn=lambda *_:None,quote='Открытие катка')
+        with patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT=''):
+            earlier=await cloud_chat.enqueue(self.jobs,self.sessions,self.jobs.core,queued.copy())
+        for chain in (quoted,earlier):
+            work=chain['ids'][0]
+            self.jobs.claim(self.jobs.get(work))
+            await self.jobs.worker
+            self.assertEqual(self.jobs.get(work)['status'],'review')
+        for kind in ('openai','local'):
+            self.config['kind']=kind
+            runner=agent.Agent(self.jobs.extensions)
+            task=dict(goal=request['text'],destination=dict(request['destination'],kind=kind),tier='t2',
+                      max_output=256,steps=2,grants=[],selected=request['selected'],**{'class':'public'})
+            state=await runner.start(self.jobs.core,'owner',task)
+            await runner.worker
+            self.assertEqual(state['status'],'review')
+        self.post.assert_not_awaited();self.read.assert_not_awaited()
+
+    async def test_auto_agent_search_requires_an_unaugmented_first_turn(self):
+        import agent,cloud_chat
+        request=self.agent_search()
+        async def submit(**kwargs):
+            runner=agent.Agent(self.jobs.extensions)
+            state=await cloud_chat.start(runner,self.sessions,self.jobs.core,'owner',dict(request,autonomous=True,**kwargs))
+            await runner.worker
+            return runner,state
+        note=dict(summary='Из сохранённых сообщений')
+        with patch('initiative_context.context',return_value=[note]):
+            _,state=await submit(text=request['text']+'\n\n'+note['summary'],recall=dict(text=request['text'],notes=[note]))
+            self.assertEqual(state['status'],'review')
+        with patch.object(self.sessions.prepared,'reviewed',return_value=len(request['text'])):
+            _,state=await submit(text=request['text']+'\n\nСводка',prepared={})
+            self.assertEqual(state['status'],'review')
+        core=self.jobs.core
+        async def first_read(op,data):
+            if op=='panel.batch':return [dict(tokens=3,proposal=dict(name='tasks',arguments={}))]
+            if op=='ctl.tasks':return []
+            return await core(op,data)
+        self.jobs.core=first_read
+        runner,state=await submit()
+        self.assertEqual(state['status'],'share')
+        await runner.handle(core,'owner','agent.share',{'id':state['id'],'ticket':state['ticket'],
+                                                         'class':'public','text':'открытие катка'})
+        await runner.worker
+        self.assertEqual(state['status'],'review')
+        self.assertEqual(state['events'][-1]['name'],'web_search')
+        self.post.assert_not_awaited();self.read.assert_not_awaited()
+
+    async def test_auto_agent_search_grant_revocation_and_review_mode(self):
+        import agent,cloud_chat,focus
+        request=self.agent_search()
+        queued=await cloud_chat.enqueue(self.jobs,self.sessions,self.jobs.core,
+            dict(request,background=True,revision=self.jobs.autonomy.saved['revision']))
+        with self.db:
+            focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
+            focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
+        work=queued['ids'][0]
+        self.jobs.claim(self.jobs.get(work))
+        await self.jobs.worker
+        self.assertEqual(self.jobs.get(work)['status'],'review')
+        runner=agent.Agent(self.jobs.extensions)
+        state=await cloud_chat.start(runner,self.sessions,self.jobs.core,'owner',dict(request,autonomous=True),review=True)
+        await runner.worker
+        self.assertEqual(state['status'],'review')
+        self.post.assert_not_awaited();self.read.assert_not_awaited()
+
     async def test_main_agent_can_propose_unprompted_search_but_not_approve_or_share(self):
         import agent,cloud_chat,focus
         self.search_endpoint()
