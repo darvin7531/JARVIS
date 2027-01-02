@@ -23,11 +23,16 @@ def record(db,chat,seq,query,host,policy,channel=0,prices=None):
     sizes=CAPACITY.findall(query)
     if prices and len(sizes)==1:
         gb=int(re.match(r'\d+',sizes[0])[0])
+        origin=(chat,seq-1)
+        if channel and seq==1:
+            origin=db.execute('SELECT previous,count FROM chat_parts JOIN chats ON id=previous WHERE chat=?',
+                              (chat,)).fetchone() or origin
         previous=db.execute('SELECT query,samples FROM search_context WHERE chat=? AND seq=? AND channel=? '
                             'AND host=? AND endpoint=? AND policy=? AND expires>?',
-                            (chat,seq-1,channel,host,policy['endpoint'],policy['revision'],now)).fetchone()
+                            (*origin,channel,host,policy['endpoint'],policy['revision'],now)).fetchone()
         if previous and previous['samples'] and CAPACITY.sub('#',previous['query'].casefold())==CAPACITY.sub('#',query.casefold()):
             last=json.loads(previous['samples'])[-1]
+            if origin[0]!=chat and type(last[3]) is int:last[3]=[origin[0],last[3]]
             if last[0]!=gb and last[4]>now:samples.append(last)
         samples.append([gb,*prices,seq,now+900])
     db.execute('INSERT OR REPLACE INTO search_context(chat,seq,channel,query,host,endpoint,policy,expires,samples) '
@@ -41,10 +46,20 @@ def agent(db,chat,seq,event,channel=0):
 
 
 def save_comparison(sessions,selection,text,answer,on_turn=None):
-    save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection)
+    save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection,
+                        telegram=on_turn is not None)
     def move(chat,seq):
         # Reading the comparison moves the cursor but never renews either sample.
-        sessions.db.execute('UPDATE search_context SET seq=? WHERE chat=? AND seq=?',(seq,chat,seq-1))
+        if chat==selection['id']:
+            sessions.db.execute('UPDATE search_context SET seq=? WHERE chat=? AND seq=?',(seq,chat,seq-1))
+        else:
+            old=selection['id']
+            row=sessions.db.execute('SELECT samples FROM search_context WHERE chat=? AND channel=1',(old,)).fetchone()
+            samples=json.loads(row[0] or '[]')
+            for item in samples:
+                if type(item[3]) is int:item[3]=[old,item[3]]
+            sessions.db.execute('UPDATE search_context SET chat=?,seq=?,samples=? WHERE chat=?',
+                                (chat,seq,json.dumps(samples) if samples else None,old))
         if on_turn:on_turn(chat,seq)
     return save(answer,0,owner_only=True,plain=False,on_turn=move)
 
@@ -101,7 +116,8 @@ def refine(sessions,selection,text,channel=0):
     query,host=row['query'],row['host']
     if compare:
         if not web.price_evidence.requested(query):return None
-        samples=[item for item in json.loads(row['samples'] or '[]') if item[4]>time.time()]
+        samples=[item for item in json.loads(row['samples'] or '[]') if item[4]>time.time()
+                 and (type(item[3]) is int or (channel and item[3][0]==chat.get('previous')))]
         return 'comparison',price_comparison.compare(samples,compare)
     if (size and web.price_evidence.requested(query) and len(CAPACITY.findall(query))==1
             and not web.price_evidence.AMBIGUOUS.search(query)):

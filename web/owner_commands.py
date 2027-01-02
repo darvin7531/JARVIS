@@ -141,7 +141,8 @@ async def lookup(core,db,request):
 
 def queue_lookup(jobs,sessions,selection,text,request,core,*,on_turn=None,automatic=False):
     require(selection.get('context') is False,'invalid_request')
-    save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection,queued=True)
+    save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection,
+                        queued=True,telegram=on_turn is not None)
     key=secrets.token_urlsafe(18)
     # The durable row is not a network grant. Restart, expiry or logout must fail closed.
     deadline=time.monotonic()+70

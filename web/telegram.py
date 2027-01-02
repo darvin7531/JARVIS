@@ -260,8 +260,15 @@ class Telegram:
 
         def bind(chat):
             require(s is self.settings and self.channel()['room']==room,'stale_review')
-            if room is None:
-                self.db.execute("UPDATE chats SET title='Telegram' WHERE id=?",(chat,))
+            if chat!=room:
+                title='Telegram'
+                if room:
+                    self.sessions.get(room,data['session']['revision'])
+                    row=self.db.execute('SELECT part FROM chat_parts WHERE chat=?',(room,)).fetchone()
+                    number=(row[0] if row else 1)+1
+                    self.db.execute('INSERT INTO chat_parts VALUES(?,?,?)',(chat,room,number))
+                    title=f'Telegram · часть {number}'
+                self.db.execute('UPDATE chats SET title=? WHERE id=?',(title,chat))
                 self.db.execute('UPDATE telegram_channel SET room=?',(chat,))
 
         def commit(chat,seq):
@@ -358,18 +365,24 @@ class Telegram:
                     return
                 answer = await chat_news.respond(value,self.jobs,checked,config)
                 local = dict(data,destination=dict(model='JARVIS'))
-                save = self.sessions.begin(local,data['session'])
+                save = self.sessions.begin(local,data['session'],telegram=True)
                 save(answer,0,on_turn=commit,plain=False)
                 return
             await cloud_chat.enqueue(self.jobs,self.sessions,checked,data,on_turn=commit,quote=quote)
         except ValueError as exc:
             if s is not self.settings or self.channel()['offset']>uid:
                 return
+            if str(exc)=='segment_pending':
+                # Leave this update and the rest of the batch unacknowledged until the last turn settles.
+                self.search_review=review
+                return False
             if str(exc) in ('local_only','core_unavailable'):
                 raise
             with self.db:
                 advance()
-            text = ('Дождитесь завершения предыдущего задания в JARVIS.' if str(exc)=='busy' else
+            text = ('Общее хранилище чатов заполнено. Освободите место в панели и повторите вопрос.'
+                    if str(exc)=='sessions_full' else
+                    'Дождитесь завершения предыдущего задания в JARVIS.' if str(exc)=='busy' else
                     'Запрос не принят. Проверьте настройки и очередь в JARVIS.')
             if await self.core('panel.online',{}) and s is self.settings:
                 await api.send(self.token,link['chat'],text)
@@ -422,7 +435,9 @@ class Telegram:
                     require(await self.core('panel.online',{}),'local_only')
                     updates = await api.updates(self.token,self.channel()['offset'])
                     for update in updates:
-                        await self.receive(update)
+                        if await self.receive(update) is False:
+                            await asyncio.sleep(2)
+                            break
                 else:
                     await self.flush()
                 delay = 1

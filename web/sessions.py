@@ -91,6 +91,10 @@ class Sessions:
             CREATE TABLE IF NOT EXISTS chats(
                 id TEXT PRIMARY KEY, title TEXT NOT NULL, updated REAL NOT NULL,
                 revision INTEGER NOT NULL, count INTEGER NOT NULL, bytes INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS chat_parts(
+                chat TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+                previous TEXT NOT NULL UNIQUE REFERENCES chats(id) ON DELETE CASCADE,
+                part INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS turns(
                 chat TEXT REFERENCES chats(id) ON DELETE CASCADE,
                 seq INTEGER NOT NULL, model TEXT NOT NULL, tokens INTEGER NOT NULL,
@@ -139,7 +143,11 @@ class Sessions:
         require(isinstance(identity, str) and len(identity) <= 64, 'invalid_request')
         chat = self.db.execute('SELECT * FROM chats WHERE id=?', (identity,)).fetchone()
         require(chat and (expected is None or chat['revision'] == expected), 'session_stale')
-        return dict(chat)
+        result=dict(chat)
+        for link in self.db.execute('SELECT chat,previous FROM chat_parts WHERE chat=? OR previous=?',(identity,identity)):
+            if link['chat']==identity:result['previous']=link['previous']
+            else:result['next']=link['chat']
+        return result
 
     def listing(self, query):
         require(isinstance(query, str) and len(query) <= 256 and '\x00' not in query, 'invalid_request')
@@ -207,7 +215,7 @@ class Sessions:
                             (title.strip(), time.time(), chat['id']))
             return self.get(chat['id'])
 
-    def begin(self, data, selection, *, owner_length=None, admission=None, queued=False):
+    def begin(self, data, selection, *, owner_length=None, admission=None, queued=False, telegram=False):
         require(type(selection) is dict and set(selection) == {'id','revision','context'}, 'invalid_request')
         context = selection['context']
         require(type(context) is bool and data.get('class') == 'public', 'invalid_request')
@@ -219,21 +227,25 @@ class Sessions:
         identity = selection['id']
         rev = revision(selection['revision'])
         total, count = self.db.execute('SELECT coalesce(sum(bytes),0),count(*) FROM chats').fetchone()
+        # Check the final prompt (including any verified quote) before admitting work.
+        space = len(prompt.encode()) + 262144
+        chat = self.get(identity, rev) if identity is not None else None
+        if chat:
+            pending=self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(identity,)).fetchone()
+            if telegram and (chat['count']>=512 or chat['bytes']+space>MAX_THREAD):
+                require(not context,'invalid_request')
+                require(not pending,'segment_pending')
+                identity,rev=None,0
+            elif pending:
+                # Queue independent public turns only behind direct page reads, never a review or a model.
+                require(queued and not context and not self.db.execute('''SELECT 1 FROM chat_work w
+                    JOIN turns t USING(chat,seq) WHERE w.chat=? AND t.model!='JARVIS / web_search' ''',
+                    (identity,)).fetchone(),'busy')
         if identity is None:
             require(rev == 0, 'session_stale')
             require(count < 256, 'sessions_full')
             chat = dict(id=secrets.token_urlsafe(18), title=' '.join(owner_text.split())[:72],
                         revision=0, count=0, bytes=0)
-        else:
-            chat = self.get(identity, rev)
-            pending=self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(identity,)).fetchone()
-            if pending:
-                # Queue independent public turns only behind direct page reads, never a review or a model.
-                require(queued and not context and not self.db.execute('''SELECT 1 FROM chat_work w
-                    JOIN turns t USING(chat,seq) WHERE w.chat=? AND t.model!='JARVIS / web_search' ''',
-                    (identity,)).fetchone(),'busy')
-        # Reserve room for the largest accepted streaming reply before inference.
-        space = len(prompt.encode()) + 262144
         require(total + space <= MAX_TOTAL and chat['bytes'] + space <= MAX_THREAD
                 and chat['count'] < 512, 'sessions_full')
         pairs, compacted = [], False

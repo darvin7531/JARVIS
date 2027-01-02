@@ -21,7 +21,8 @@ def compare(samples,request):
         costs.append(cost);rates.append(rate)
         source='одно предложение' if count==1 else f'среднее по {count} предложениям'
         line=f'{gb} ГБ: {float(cost):.2f} ₽ · {float(rate):.2f} ₽/ГБ'.replace('.',',')
-        lines.append(f'{line} ({source}, см. сообщение №{seq})')
+        reference=f'№{seq}' if type(seq) is int else f'№{seq[1]} в предыдущей части'
+        lines.append(f'{line} ({source}, см. сообщение {reference})')
     if request[1]:return lines[int(request[1].casefold()=='второй')]
     for values,metric,verdict in ((costs,'Цена','Дешевле целиком'),(rates,'Цена за гигабайт','Выгоднее за гигабайт')):
         if values[0]==values[1]:lines.append(metric+' одинаковая.')

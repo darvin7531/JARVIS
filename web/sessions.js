@@ -27,7 +27,9 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
         });
       }
     }
+    if(current.previous)thread.append(action('previous','← Предыдущая часть',()=>open(current.previous),'ghost'));
     show(current,thread);
+    if(current.next)thread.append(action('next','Следующая часть →',()=>open(current.next),'ghost'));
     let before=current.before;
     if(!before)return;
     const older=action('older','Показать более ранние сообщения',async()=>{
@@ -48,7 +50,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       }catch(e){if(older.isConnected&&snapshot===current)toast(error(e))}
       finally{older.disabled=false}
     },'ghost');
-    thread.prepend(older);
+    if(current.previous)thread.firstElementChild.after(older);else thread.prepend(older);
     if(requested?.seq<before)toast('Нажмите «Показать более ранние сообщения», чтобы найти ответ.');
   }
 
