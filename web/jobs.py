@@ -69,6 +69,9 @@ class Jobs:
         self.autonomy = Autonomy(db,self.extensions.project)
         self.watches = Watches(db,self.wake,core,self.autonomy)
         self.wave = set()
+        self.lookups = {}
+        for row in db.execute("SELECT * FROM agent_jobs WHERE status='queued' AND json_extract(task,'$.lookup')=1").fetchall():
+            self.finish(row,'failed','stale_review')
         # An interrupted tool turn stays terminal, even between two model calls.
         for row in db.execute("SELECT * FROM agent_jobs WHERE archive=0 AND status='running'").fetchall():
             if row['phase']=='stopping':
@@ -162,7 +165,7 @@ class Jobs:
         rows = {row['id']:row for row in self.rows()}
         return [rows[entry[0]] for entry in entries]
 
-    def finish(self, row, status, error=None, progress=None, at=None):
+    def finish(self, row, status, error=None, progress=None, at=None, *, lookup=None):
         if status=='failed' and row['phase']=='model':
             saved = progress or json.loads(row['progress'])
             if error!='stale_review' and recover(row,saved,error):
@@ -170,7 +173,7 @@ class Jobs:
         with self.db:
             changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,at=?,revision=revision+1,
                 updated=?,unread=?,progress=?,tokens=?,phase=NULL WHERE id=? AND revision=?""",
-                (status,error,at if at is not None else row['at'],int(time.time()),status!='queued',
+                (status,error,at if at is not None else row['at'],int(time.time()),status!='queued' and lookup is None,
                  encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
@@ -182,7 +185,8 @@ class Jobs:
                         WHERE json_extract(w.jobs,'$[0]')=? AND key>0)""",
                     (int(time.time()),row['id']))
             if status in TERMINAL:
-                deliver(self.db,row['id'])
+                deliver(self.db,row['id'],lookup)
+                self.lookups.pop(row['id'],None)
         self.wake.set()
 
     def claim(self, row, decision=None, progress=None):
@@ -368,6 +372,7 @@ class Jobs:
                 self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
                     unread=1,updated=? WHERE id=? AND status IN ('queued','review','share','checkpoint')""",(int(time.time()),key))
             deliver(self.db,key)
+            self.lookups.pop(key,None)
 
     async def stop_plan(self, ids):
         with self.db:
@@ -401,6 +406,17 @@ class Jobs:
             return await self.core(op, data)
 
         try:
+            if task.get('lookup'):
+                execute=self.lookups.pop(row['id'],None)
+                if not execute:return self.finish(row,'failed','stale_review')
+                try:
+                    result=await execute()
+                except (ValueError,OSError) as exc:
+                    error=str(exc) if str(exc) in ('tool_budget','local_only','watch_paused','stale_review','agent_expired') else 'search_failed'
+                    return self.finish(row,'failed',error)
+                outcome=result[0].get('outcome','evidence')
+                error=None if outcome=='evidence' else outcome
+                return self.finish(row,'failed' if error else 'done',error,lookup=result)
             details = self.specialists.details(row,self.get)
             planned = tool_stage(row)
             if planned:

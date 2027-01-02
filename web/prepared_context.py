@@ -70,8 +70,8 @@ class Prepared:
                 through INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', tokens INTEGER NOT NULL DEFAULT 0,
                 prefix INTEGER NOT NULL DEFAULT 0, brief TEXT NOT NULL DEFAULT '', input_tokens INTEGER);
             CREATE TABLE IF NOT EXISTS prepared_jobs(
-                chat TEXT PRIMARY KEY REFERENCES chat_work(chat) ON DELETE CASCADE,
-                seq INTEGER NOT NULL, revision INTEGER NOT NULL);
+                chat TEXT NOT NULL, seq INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(chat,seq),
+                FOREIGN KEY(chat,seq) REFERENCES chat_work(chat,seq) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS prepared_pairs(
                 chat TEXT, seq INTEGER, bytes INTEGER NOT NULL, PRIMARY KEY(chat,seq),
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);

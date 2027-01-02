@@ -311,7 +311,7 @@ async def api(request):
             'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
             'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup','guide.ask','guide.module','guide.lookup','guide.apply'):
         return fail('busy',429)
-    if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
+    if jobs.active() and op not in ('guide.local','guide.lookup','jobs.cloud','jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog',
                                     'autonomy.get','autonomy.save'):
@@ -326,7 +326,7 @@ async def api(request):
         return fail('invalid_request',400)
     async with gate:
         async def core(operation, arguments):
-            if not owner.authorized(request):
+            if owner.token!=session_id or not owner.authorized(request):
                 raise ValueError('login_required')
             response = await invoke(request,operation,arguments)
             if not owner.authorized(request):
@@ -339,6 +339,8 @@ async def api(request):
         session_id = owner.token
         try:
             if op.startswith('guide.'):
+                if op=='guide.local' and not data.get('session'):
+                    return fail('invalid_request',400)
                 result = await guide.handle(op,data,jobs,telegram,extensions,core,session_id)
                 if not owner.authorized(request) or owner.token!=session_id:
                     return fail('login_required',401)

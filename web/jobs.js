@@ -202,7 +202,7 @@ export async function renderJobs(view,ui,id){
       if(job.brief.source)brief.append(muted('Переданный фрагмент'),div('agent-text',job.brief.source.text));
       settings.append(brief);
     }
-    if(job.status==='done'){
+    if(job.status==='done'&&!job.lookup){
       const handoff=button('Передать специалисту',()=>go('specialists',{...request(),text:job.answer}));
       handoff.id='job-handoff';
       controls.prepend(handoff);

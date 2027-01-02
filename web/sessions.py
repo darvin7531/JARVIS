@@ -103,7 +103,7 @@ class Sessions:
                 chat TEXT, seq INTEGER, PRIMARY KEY(chat,seq),
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS chat_work(
-                chat TEXT PRIMARY KEY, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
+                chat TEXT NOT NULL, seq INTEGER NOT NULL, jobs TEXT NOT NULL, PRIMARY KEY(chat,seq),
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
         ''')
         if 'watch_id' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
@@ -111,6 +111,24 @@ class Sessions:
         if 'display' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
             self.db.execute('ALTER TABLE watch_notices ADD COLUMN display TEXT')
 
+        # Upgrade existing links and their preparation grants together, including paused jobs.
+        if not any(r['name']=='seq' and r['pk'] for r in self.db.execute('PRAGMA table_info(chat_work)')):
+            self.db.executescript("""
+                BEGIN IMMEDIATE;
+                DROP TRIGGER IF EXISTS telegram_task_done;
+                ALTER TABLE chat_work RENAME TO old_chat_work;
+                CREATE TABLE chat_work(chat TEXT NOT NULL, seq INTEGER NOT NULL, jobs TEXT NOT NULL,
+                    PRIMARY KEY(chat,seq), FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
+                INSERT INTO chat_work SELECT * FROM old_chat_work;
+                CREATE TABLE IF NOT EXISTS prepared_jobs(chat TEXT,seq INTEGER,revision INTEGER);
+                ALTER TABLE prepared_jobs RENAME TO old_prepared_jobs;
+                CREATE TABLE prepared_jobs(chat TEXT NOT NULL,seq INTEGER NOT NULL,revision INTEGER NOT NULL,
+                    PRIMARY KEY(chat,seq), FOREIGN KEY(chat,seq) REFERENCES chat_work(chat,seq) ON DELETE CASCADE);
+                INSERT INTO prepared_jobs SELECT * FROM old_prepared_jobs;
+                DROP TABLE old_prepared_jobs;
+                DROP TABLE old_chat_work;
+                COMMIT;
+            """)
         search_context.init(self.db)
         self.prepared = prepared_context.Prepared(self)
 
@@ -162,8 +180,7 @@ class Sessions:
                 if alert['display']:
                     turn.update(original=turn['reply'],reply=alert['display'])
                 chat['watch'] = True
-            pending = self.db.execute('SELECT seq,jobs FROM chat_work WHERE chat=?',(chat['id'],)).fetchone()
-            if pending:
+            for pending in self.db.execute('SELECT seq,jobs FROM chat_work WHERE chat=?',(chat['id'],)):
                 chat['turns'][pending['seq']-1]['jobs'] = json.loads(pending['jobs'])
             return chat
         if op=='session.seen':
@@ -190,7 +207,7 @@ class Sessions:
                             (title.strip(), time.time(), chat['id']))
             return self.get(chat['id'])
 
-    def begin(self, data, selection, *, owner_length=None, admission=None):
+    def begin(self, data, selection, *, owner_length=None, admission=None, queued=False):
         require(type(selection) is dict and set(selection) == {'id','revision','context'}, 'invalid_request')
         context = selection['context']
         require(type(context) is bool and data.get('class') == 'public', 'invalid_request')
@@ -209,7 +226,12 @@ class Sessions:
                         revision=0, count=0, bytes=0)
         else:
             chat = self.get(identity, rev)
-            require(not self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(identity,)).fetchone(),'busy')
+            pending=self.db.execute('SELECT 1 FROM chat_work WHERE chat=?',(identity,)).fetchone()
+            if pending:
+                # Queue independent public turns only behind direct page reads, never a review or a model.
+                require(queued and not context and not self.db.execute('''SELECT 1 FROM chat_work w
+                    JOIN turns t USING(chat,seq) WHERE w.chat=? AND t.model!='JARVIS / web_search' ''',
+                    (identity,)).fetchone(),'busy')
         # Reserve room for the largest accepted streaming reply before inference.
         space = len(prompt.encode()) + 262144
         require(total + space <= MAX_TOTAL and chat['bytes'] + space <= MAX_THREAD
@@ -301,7 +323,7 @@ def notice(db,topic,updates,now,*,watch_id=None):
         chat = dict(id=key,count=seq,bytes=chat['bytes']+length)
 
 
-def deliver(db, job):
+def deliver(db, job,lookup=None):
     """Settle a linked turn in the same transaction as the final queue transition."""
     work = db.execute('SELECT chat,seq,jobs FROM chat_work,json_each(jobs) WHERE value=?',(job,)).fetchone()
     if not work:
@@ -312,7 +334,13 @@ def deliver(db, job):
         return
     reports = [json.loads(r['progress']) for r in rows]
     first = reports[0]
-    if rows[0]['status'] in ('done','failed') and first.get('owner_only'):
+    if lookup:
+        result,request,channel=lookup
+        reply=result['reply']
+        kind,query,policy=request
+        if kind=='search':
+            search_context.record(db,work['chat'],work['seq'],query[0],query[2],policy,channel,result.get('prices'))
+    elif rows[0]['status'] in ('done','failed') and first.get('owner_only'):
         event = first['events'][-1] if first['events'] else None
         search_context.agent(db,work['chat'],work['seq'],event,first.get('search_channel',0))
         reply = event['result'] if event and event['name']=='web_search' and (event['auto'] or event.get('outcome')) else first['answer']
@@ -322,6 +350,12 @@ def deliver(db, job):
         reply = reports[-1]['answer']
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
+    elif rows[0]['error'] in ('tool_budget','local_only','watch_paused','agent_expired','search_failed'):
+        reply={'tool_budget':'Исчерпан лимит инструментов. Поиск остановлен.',
+               'local_only':'Доступ к сети отключён. Поиск остановлен.',
+               'watch_paused':'Работа приостановлена. Поиск остановлен.',
+               'agent_expired':'Истекло время ожидания. Запрос не повторялся.',
+               'search_failed':'Не удалось завершить поиск. Запрос не повторялся.'}[rows[0]['error']]
     elif any(r['error']=='usage_pending' for r in rows):
         reply = ('Задание не завершено. Расход токенов не подтверждён. '
                  'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
@@ -351,10 +385,10 @@ def deliver(db, job):
                (len(reply.encode()),time.time(),work['chat']))
     if any(report.get('estimated') for report in reports):
         db.execute('INSERT OR IGNORE INTO estimated_turns VALUES(?,?)',(work['chat'],work['seq']))
-    pending = db.execute('SELECT revision FROM prepared_jobs WHERE chat=?',(work['chat'],)).fetchone()
+    pending = db.execute('SELECT revision FROM prepared_jobs WHERE chat=? AND seq=?',(work['chat'],work['seq'])).fetchone()
     grant = None
     if pending and not first.get('owner_only') and all(r['status']=='done' for r in rows):
         if all(not r.get('events') and 'findings' not in r and 'sources' not in r for r in reports):
             grant = pending[0]
-    db.execute('DELETE FROM chat_work WHERE chat=?',(work['chat'],))
+    db.execute('DELETE FROM chat_work WHERE chat=? AND seq=?',(work['chat'],work['seq']))
     prepared_context.record(db,work['chat'],work['seq'],grant)

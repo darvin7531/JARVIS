@@ -1,5 +1,5 @@
 // Owner control stays outside transcripts, tool observations and the ordinary cloud chat.
-export async function guide(ui,thread,draft,saved){
+export async function guide(ui,thread,draft,saved,track){
   const {api,config,div,row,muted,button,go,sidebar,explain}=ui;
   const text=draft.value.trim();
   const last=thread.lastElementChild;
@@ -28,6 +28,7 @@ export async function guide(ui,thread,draft,saved){
   thread.querySelector('.empty')?.remove();
   thread.append(div('bubble mine',text),area);
   if(local){
+    if(local.ids){track(area,local.ids,local.session.count);return true}
     if(local.clarify)area.cityTicket=local.clarify;
     if(!local.lookup&&!local.ticket){show(div('bubble',local.reply));return true}
     const confirm=button(local.lookup?'Подтвердить запрос':'Удалить модуль',async()=>{
@@ -36,7 +37,8 @@ export async function guide(ui,thread,draft,saved){
       try{
         const result=await api(local.lookup?'guide.lookup':'guide.remove',{ticket:local.lookup||local.ticket});
         if(result.session&&thread.isConnected)saved.commit(result.session);
-        show(div('bubble',result.reply));
+        if(result.ids)track(area,result.ids,result.session.count);
+        else show(div('bubble',result.reply));
       }catch(e){show(muted(explain(e)))}
     },'primary');
     confirm.id=local.lookup?'guide-lookup':'guide-remove';

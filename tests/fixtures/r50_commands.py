@@ -28,7 +28,19 @@ class Commands(unittest.IsolatedAsyncioTestCase):
                 self.charges+=1
                 return True
             return await self.core(name,args)
-        return await guide.handle('guide.'+op,data,self.jobs,self.bot,self.jobs.extensions,core,owner)
+        result=await guide.handle('guide.'+op,data,self.jobs,self.bot,self.jobs.extensions,core,owner)
+        if result and 'ids' in result:
+            key,=result['ids']
+            self.jobs.claim(self.jobs.get(key));await self.jobs.worker
+            chat=self.sessions.handle('session.open',dict(id=result['session']['id']))
+            return dict(session=chat,reply=chat['turns'][result['session']['count']-1]['reply'])
+        return result
+
+    async def finish_lookup(self):
+        for job in self.jobs.rows():
+            if job['status']=='queued' and json.loads(self.jobs.get(job['id'])['task']).get('lookup'):
+                self.jobs.claim(self.jobs.get(job['id']));await self.jobs.worker;await self.bot.flush()
+                return
 
     async def local(self,text):
         return await self.call('local',text=text,session={})
@@ -83,6 +95,50 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertIn('пятницу',a['reply']);self.assertEqual(b['reply'],'Второй ответ')
         self.assertEqual((a['tokens'],b['tokens'],self.batches,self.charges),(0,7,1,2))
         self.post.assert_awaited_once();self.read.assert_awaited_once()
+
+    async def test_unlink_and_restart_cannot_replay_queued_search(self):
+        import asyncio
+        self.agent_search();self.bot.core=self.jobs.core
+        event=r46_gateway.update(41,'Найди в интернете открытие катка')
+        await self.bot.receive(event)
+        key=self.jobs.rows()[0]['id']
+        self.db.close();self.open()
+        await self.bot.receive(event);await self.bot.flush()
+        self.assertEqual(self.jobs.get(key)['status'],'failed')
+        self.send.assert_awaited_once();self.post.assert_not_awaited()
+        self.assertEqual(self.charges,0)
+        self.agent_search();self.bot.core=self.jobs.core
+        started=asyncio.Event();resume=asyncio.Event()
+        async def hold(*args):
+            started.set();await resume.wait();return self.post.return_value
+        self.post.side_effect=hold
+        await self.bot.receive(r46_gateway.update(42,'Найди в интернете открытие катка'))
+        key=self.jobs.rows()[0]['id'];self.jobs.claim(self.jobs.get(key))
+        await asyncio.wait_for(started.wait(),2)
+        await self.api('unlink');resume.set()
+        await asyncio.gather(self.jobs.worker,return_exceptions=True);await self.bot.flush()
+        self.read.assert_not_awaited();self.send.assert_awaited_once()
+        self.assertEqual(self.charges,1);self.assertFalse(self.db.execute('SELECT 1 FROM chat_work').fetchone())
+
+    async def test_migration_preserves_pending_turn_and_scoped_preparation(self):
+        self.db.executescript("""
+            DROP TABLE prepared_jobs;
+            DROP TABLE chat_work;
+            CREATE TABLE chat_work(chat TEXT PRIMARY KEY,seq INTEGER NOT NULL,jobs TEXT NOT NULL,
+                FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);
+            CREATE TABLE prepared_jobs(chat TEXT PRIMARY KEY REFERENCES chat_work(chat) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,revision INTEGER NOT NULL);
+        """)
+        await self.bot.receive(r46_gateway.update(41,'Объясни радугу'))
+        room=self.bot.channel()['room']
+        with self.db:self.db.execute('INSERT INTO prepared_jobs VALUES(?,1,9)',(room,))
+        self.db.close();self.open()
+        job,=self.sessions.handle('session.open',dict(id=room))['turns'][0]['jobs']
+        self.assertEqual(tuple(self.db.execute('SELECT * FROM prepared_jobs').fetchone()),(room,1,9))
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+        self.jobs.finish(self.jobs.get(job),'cancelled')
+        self.assertFalse(self.db.execute('SELECT 1 FROM prepared_jobs').fetchone())
+        self.assertTrue(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='telegram_task_done'").fetchone())
 
     async def test_saved_local_weather_followups_reopen_and_never_use_page_as_prompt(self):
         import focus
@@ -173,6 +229,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         job,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
         self.jobs.claim(self.jobs.get(job));await self.jobs.worker;await self.bot.flush()
         await self.bot.receive(r46_gateway.update(42,'А если 32 ГБ?'))
+        await self.finish_lookup()
         room=self.bot.channel()['room']
         question='А что выгоднее за гигабайт?'
         key=dict(id=room,revision=self.sessions.get(room)['revision'],context=False)
@@ -218,6 +275,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         async def send(uid,text):
             event=r46_gateway.update(uid,text)
             await self.bot.receive(event);await self.bot.receive(event)
+            await self.finish_lookup()
         with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',return_value='{"results":[]}') as post:
             await send(41,'Погода в Москве')
             await send(42,'А в Казани?')
@@ -238,7 +296,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             await send(46,'А завтра?')
             await send(47,'Посчитай 2+3')
             await send(48,'А 128?')
-            self.assertEqual((post.await_count,self.charges),(5,5));self.assertFalse(self.jobs.rows())
+            self.assertEqual((post.await_count,self.charges),(5,5));self.assertTrue(all(j['tokens']==0 and j['status'] in ('done','failed') for j in self.jobs.rows()))
             self.assertNotIn('DDR4',str(cloud.await_args_list))
 
     async def test_automatic_agent_search_can_be_refined_without_second_generation(self):
@@ -263,6 +321,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         key=dict(id=room,revision=self.sessions.get(room)['revision'],context=False)
         self.assertIsNone(await self.call('local',text='А 32?',session=key))
         await self.bot.receive(r46_gateway.update(42,'А 32?'))
+        await self.finish_lookup()
         self.assertEqual(self.post.await_args.args[1]['q'],'цена DDR4 32 ГБ')
         self.assertEqual(self.batches,1)
         with patch('search_context.time.time',return_value=20000000000),patch('telegram.cloud_chat.enqueue'):
@@ -284,14 +343,16 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         results=[json.dumps(dict(results=[dict(title=t,url=u)])) for u,t in [(a,'Погода в Москве сейчас'),(b,'Оперативная память DDR4 16 ГБ')]]
         with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',side_effect=results) as post,patch('research.document',side_effect=pages):
             await self.bot.receive(r46_gateway.update(41,'как там погода в москве?'))
+            await self.finish_lookup()
             self.assertIn('+3°',self.send.await_args.args[2])
             price=r46_gateway.update(42,'слушай а какая сейчас на 1 января 2027 года цена на 16 гигов оперативки ddr4 в среднем')
             await self.bot.receive(price);await self.bot.receive(price)
+            await self.finish_lookup()
             text=self.send.await_args.args[2]
             self.assertEqual(post.await_args.args[1]['q'],'средняя цена оперативная память DDR4 16 ГБ 1 января 2027')
             for token in ('12 300','половина',b):self.assertIn(token,text)
             self.assertNotIn('stale_review',text);self.assertEqual((post.await_count,self.charges),(2,4))
-            cloud.assert_not_awaited();self.assertFalse(self.jobs.rows())
+            cloud.assert_not_awaited();self.assertTrue(all(j['tokens']==0 and j['status'] in ('done','failed') for j in self.jobs.rows()))
 
     async def test_automatic_panel_bound_to_endpoint_and_public_questions(self):
         import web_discovery as web,focus
@@ -342,11 +403,12 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             post.assert_not_awaited();read.assert_not_awaited()
             confirm=r46_gateway.update(42,'Подтверждаю поиск')
             await self.bot.receive(confirm);await self.bot.receive(confirm)
+            await self.finish_lookup()
             answer=self.send.await_args.args[2]
             for token in ('Щелково','+3°','−3°','36 км',urls[1]):self.assertIn(token,answer)
             self.assertNotIn('13:00',answer);self.assertNotIn('Точка росы',answer)
             self.assertEqual((post.await_count,read.await_count,self.charges),(1,2,3))
-            cloud.assert_not_awaited();self.assertFalse(self.jobs.rows())
+            cloud.assert_not_awaited();self.assertTrue(all(j['tokens']==0 and j['status'] in ('done','failed') for j in self.jobs.rows()))
 
     async def test_weather_rejects_stale_station_forecast_and_similar_city(self):
         import web_discovery as web
@@ -392,10 +454,11 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.assertIn('Подтверждаю поиск',self.send.await_args.args[2])
             confirm=r46_gateway.update(42,'Подтверждаю поиск')
             await self.bot.receive(confirm);await self.bot.receive(confirm)
+            await self.finish_lookup()
             self.assertEqual(post.await_args.args[1]['q'].lower(),'погода сейчас щелково')
             self.assertIn('−4 °C',self.send.await_args.args[2]);self.assertIn(url,self.send.await_args.args[2])
             self.assertEqual((post.await_count,read.await_count,self.charges),(1,1,2))
-            cloud.assert_not_awaited();self.assertFalse(self.jobs.rows())
+            cloud.assert_not_awaited();self.assertTrue(all(j['tokens']==0 and j['status'] in ('done','failed') for j in self.jobs.rows()))
 
     async def test_conversational_weather_keeps_only_city_and_requested_domain(self):
         self.search_endpoint()
@@ -551,6 +614,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             post.assert_not_awaited();cloud.assert_not_awaited()
             self.assertIsNone(await panel('Объясни, как работает Redis'))
             await self.bot.receive(r46_gateway.update(53,'Погода в Казани'))
+            await self.finish_lookup()
             post.assert_awaited_once();self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Казани')
 
     async def test_reply_targets_only_the_live_telegram_search_prompt(self):
@@ -574,6 +638,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             preview=self.send.await_args.args[2];self.assertIn('Москва',preview)
             confirm=reply(43,'Подтверждаю поиск',102,preview)
             await self.bot.receive(confirm);await self.bot.receive(confirm)
+            await self.finish_lookup()
             post.assert_awaited_once();self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Москва')
             await self.bot.receive(r46_gateway.update(44,'Погода в Казани'))
             await self.bot.receive(reply(45,'Подтверждаю поиск',102,preview))
@@ -664,11 +729,12 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             event=r46_gateway.update(43,'Подтверждаю поиск')
             await self.bot.receive(event)
             await self.bot.receive(event)
+            await self.finish_lookup()
             post.assert_awaited_once()
             self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Москва site:yandex.ru')
             self.assertEqual(self.charges,1)
             cloud.assert_not_awaited()
-        self.assertFalse(self.jobs.rows())
+        self.assertTrue(all(j['tokens']==0 and j['status'] in ('done','failed') for j in self.jobs.rows()))
 
     async def test_read_budget_and_preference_changes_stop_followups(self):
         import focus
@@ -1067,13 +1133,14 @@ class Commands(unittest.IsolatedAsyncioTestCase):
                 event=r46_gateway.update(i,text)
                 await self.bot.receive(event)
                 await self.bot.receive(event)
+                await self.finish_lookup()
             self.assertEqual(self.send.await_count,3)
             self.assertEqual(self.send.await_args_list[0].args[2],'18')
             self.assertIn('wttr.in',self.send.await_args_list[1].args[2])
             self.assertIn('+3°C',self.send.await_args.args[2])
             fetch.assert_awaited_once_with('Казани')
             self.assertEqual(self.charges,1)
-            self.assertFalse(self.jobs.rows())
+            self.assertTrue(all(j['tokens']==0 and j['status'] in ('done','failed') for j in self.jobs.rows()))
 
     async def test_weather_site_returns_only_short_plain_measurement(self):
         from contextlib import asynccontextmanager

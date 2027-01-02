@@ -59,6 +59,11 @@ def reschedule(jobs,hour):
 
 
 async def handle(op,data,jobs,telegram,tickets,core,session):
+    async def lookup(selection,text,request,*,automatic=False):
+        if not selection:
+            require(not jobs.active() and not jobs.watches.busy(),'busy')
+            return await commands.lookup(core,jobs.db,request)
+        return commands.queue_lookup(jobs,telegram.sessions,selection,text,request,core,automatic=automatic)
     if op=='guide.local':
         require(set(data)-{'clarify'}=={'text','session'} and type(data['text']) is str and type(data['session']) is dict,'invalid_request')
         text=data['text'].strip()
@@ -79,8 +84,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
         local=commands.local(text,jobs.db,tickets,session,chat=data['session'],
                              request=value if kind in ('search','city') else None,automatic=kind!='city')
         if local and 'search' in local:
-            if jobs.watches.busy():return dict(reply='Идёт фоновая проверка. Повторите поиск чуть позже.')
-            return await commands.lookup(core,telegram.sessions,selection,text,local['search'])
+            return await lookup(selection,text,local['search'],automatic=True)
         if local:return local
         if kind=='queue':
             entries=jobs.rows()
@@ -89,6 +93,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             tasks=await core('ctl.tasks',{})
             return dict(reply='\n'.join(f"{t['state']} · {t['title'] or t['id']}" for t in tasks) or 'Задач пока нет.')
         if kind!='news':return None
+        require(not jobs.active(),'busy')
         request=value
         result=dict(reply=await chat_news.respond(request,jobs,core,await core('provider',{})))
         if request[0]=='help':
@@ -101,7 +106,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
     if op in ('guide.lookup','guide.remove'):
         require(type(data.get('ticket')) is str,'invalid_request')
         value=tickets.take(session,op,data)
-        if op=='guide.lookup':return await commands.lookup(core,telegram.sessions,*value)
+        if op=='guide.lookup':return await lookup(*value)
         with jobs.db:
             require(jobs.db.execute('DELETE FROM owner_modules WHERE name=? AND steps=?',value).rowcount==1,'stale_review')
         return dict(reply='Модуль удалён.')

@@ -455,7 +455,19 @@ async function chat(view,requested){
   tier.ariaLabel='Модель';tier.value=autoTier?'auto':'t2';
   const saved=await sessions(ui,draft,tier,requested);
   if(!view.isConnected)return;
-  function display(turn,target=thread){
+  function track(area,ids,seq){
+    const {id}=saved.key();
+    area.replaceChildren(muted('Ищу в интернете. Можно отправить следующее сообщение.'));
+    monitor(ui,area,ids,async()=>{
+      const chat=await api('session.page',{id});
+      if(!area.isConnected||saved.key().id!==id)return;
+      if(chat.revision>saved.key().revision)saved.commit(chat);
+      const turn=chat.turns[seq-(chat.before||1)];
+      area.replaceChildren(div('bubble',turn?.reply||'Результат сохранён в истории чата.'));
+      if(area===thread.lastElementChild)area.scrollIntoView({block:'nearest'});
+    });
+  }
+  function display(turn,target=thread,seq){
     if(turn.source){target.append(notice(ui,turn));return}
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
     const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
@@ -464,6 +476,7 @@ async function chat(view,requested){
     if(turn.related?.length)answer.append(el('details',{className:'memory-links'},
       el('summary',{},'Из прошлых обсуждений'),recalled(turn.related)));
     if(turn.jobs){
+      if(turn.model==='JARVIS / web_search'){track(answer,turn.jobs,seq);return}
       reply.textContent='Работаю над поручением…';
       return;
     }
@@ -527,7 +540,7 @@ async function chat(view,requested){
     if(!withContext&&agentMode()){
       const before=draft.value;
       pending=send.disabled=true;saved.busy(true);
-      try{if(await guide(ui,thread,draft,saved)||!view.isConnected||draft.value!==before)return}
+      try{if(await guide(ui,thread,draft,saved,track)||!view.isConnected||draft.value!==before)return}
       catch(e){return toast(explain(e))}
       finally{pending=send.disabled=false;saved.busy(false)}
     }
@@ -639,7 +652,7 @@ async function chat(view,requested){
     draft.after(context);
     context.refresh();
   }
-  if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
+  if(saved.turns.at(-1)?.jobs&&saved.turns.at(-1).model!=='JARVIS / web_search')follow(saved.turns.at(-1).jobs);
   else if(cloud){
     const state=await api('agent.status');
     if(!view.isConnected)return;

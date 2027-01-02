@@ -329,7 +329,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
   const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('agent-text',state.goal),
     div('row spread',steps?muted(`Шаги: ${events.length} из ${steps}`):null,muted(`Токены: ${tokens.toLocaleString('ru-RU')}${state.estimated?' · оценка':''}`)),
     steps?div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})):null,
-    muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
+    state.lookup?muted('Поиск без модели. Результат — в исходном чате.'):muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
   if(state.unsaved)header.append(div('warn','Ответ не сохранён. Скопируйте его до следующего запуска.'));
   if(state.error)header.append(div('failure',error(state.error)));
   if(state.notice)header.append(div('warn',error(state.notice)));

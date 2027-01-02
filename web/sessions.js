@@ -17,7 +17,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
     function show(page,target){
       let seq=(page.before||1)-1;
       for(const turn of page.turns){
-        display(turn,target);
+        display(turn,target,seq+1);
         if(++seq!==requested?.seq)continue;
         const answer=target.lastElementChild;
         answer.tabIndex=-1;

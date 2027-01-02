@@ -1,7 +1,9 @@
 """Owner-initiated local actions. Never interpret a chat answer as a module or permission."""
+import asyncio
 import json
 import re
-import sqlite3
+import secrets
+import time
 from urllib.parse import quote_plus
 
 import basic_tools
@@ -131,25 +133,41 @@ def city_scope(request):
     return request[2],day[0].lower() if day else 'сейчас'
 
 
-async def lookup(core,sessions,selection,text,lookup,*,bind=None):
-    kind,query,prefs=lookup
-    if selection:
-        require(selection.get('context') is False,'invalid_request')
-        save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection)
-    if kind=='search':result=await web.answer(core,sessions.db,query,prefs)
-    else:result=dict(reply=await current_weather(core,query))
-    prices=result.pop('prices',None)
-    if not selection:return result
-    reply=result['reply']
-    def remember(chat,seq):
-        if bind:bind(chat)
-        if kind=='search':
-            search_context.record(sessions.db,chat,seq,query[0],query[2],prefs,int(bind is not None),prices)
-    try:
-        meta=save(reply,0,owner_only=True,plain=False,on_turn=remember)
-    except (ValueError,sqlite3.Error):
-        return dict(result,reply=reply+'\nНе удалось сохранить ответ в чате. Поиск не повторялся.')
-    return dict(result,session=meta)
+async def lookup(core,db,request):
+    kind,query,prefs=request
+    if kind=='search':return await web.answer(core,db,query,prefs)
+    return dict(reply=await current_weather(core,query))
+
+
+def queue_lookup(jobs,sessions,selection,text,request,core,*,on_turn=None,automatic=False):
+    require(selection.get('context') is False,'invalid_request')
+    save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection,queued=True)
+    key=secrets.token_urlsafe(18)
+    # The durable row is not a network grant. Restart, expiry or logout must fail closed.
+    deadline=time.monotonic()+70
+    async def execute():
+        def check():
+            require(time.monotonic()<deadline,'agent_expired')
+            if jobs.get(key)['phase']=='stopping':raise asyncio.CancelledError
+            if automatic:
+                require(web.automatic(jobs.db,request[1][0].partition(' site:')[0]),'stale_review')
+        async def checked(op,args):
+            check()
+            if op=='panel.charge':
+                with jobs.db:jobs.db.execute("UPDATE agent_jobs SET phase='tool' WHERE id=?",(key,))
+            result=await core(op,args)
+            check()
+            return result
+        check()
+        async with asyncio.timeout(deadline-time.monotonic()):
+            result=await lookup(checked,jobs.db,request)
+        check()
+        return result,request,int(on_turn is not None)
+    task=dict(goal='Поиск в интернете',lookup=True,selected=[])
+    meta=jobs.enqueue([(key,task,int(time.time()),[],None)],
+                      chat=lambda:save('',0,[key],owner_only=True,on_turn=on_turn))
+    jobs.lookups[key]=execute
+    return dict(session=meta,ids=[key])
 
 
 async def current_weather(core,city):

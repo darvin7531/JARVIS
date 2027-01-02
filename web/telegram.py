@@ -274,6 +274,7 @@ class Telegram:
             advance()
 
         async def checked(op,args):
+            require(s is self.settings,'stale_review')
             result = await self.core(op,args)
             require(s is self.settings,'stale_review')
             return result
@@ -296,7 +297,7 @@ class Telegram:
                 search_context.save_comparison(self.sessions,selection,text,value,commit)
                 return
             if kind or confirm:
-                pending=saved=None
+                pending=None
                 prompt=review.text if review and (confirm or kind=='retry') else text
                 # Local replies still require an enabled, paired channel and Core networking.
                 if kind not in ('transform','reply','limits','tasks','queue'):
@@ -323,7 +324,6 @@ class Telegram:
                         answer = commands.run([value[0]],value[1])
                         if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
                     elif kind in ('search','city') or confirm:
-                        claim()
                         lookup=review.lookup if confirm and review and review.expires>=time.monotonic() else None
                         if confirm:
                             answer='Запрос устарел. Повторите поиск.'
@@ -343,22 +343,15 @@ class Telegram:
                                     if lookup:answer+=' Для разового доступа ответьте «Подтверждаю поиск».'
                                     lookup=None
                         if lookup:
-                            try:
-                                result=await commands.lookup(checked,self.sessions,selection,prompt,lookup,bind=bind)
-                                answer,saved=result['reply'],result.get('session')
-                            except ValueError:
-                                answer='Поиск остановлен. Проверьте разрешения и лимит инструментов.'
+                            commands.queue_lookup(self.jobs,self.sessions,selection,prompt,lookup,checked,
+                                                  on_turn=commit,automatic=not confirm and lookup[0]=='search')
+                            return
                     else:
                         answer = await chat_news.respond(value,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):
                         if self.channel()['offset']<=uid:
                             claim()
-                        if saved:
-                            with self.db:
-                                key=delivery.attempt(self.db,'reply',saved['id'],saved['count'])
-                            mid=await self.send_saved(key,answer)
-                        else:
-                            mid=await api.send(self.token,link['chat'],answer)
+                        mid=await api.send(self.token,link['chat'],answer)
                         if pending and s is self.settings and self.channel()['offset']==uid+1:
                             expires,scope,lookup=pending
                             self.search_review=SearchPrompt(expires,uid+1,scope,prompt,selection,lookup,mid,answer)
@@ -413,8 +406,11 @@ class Telegram:
         if item:
             key,text=item
             revision = feedback.revision(self.db,notices) if notices else None
+            # Do not let a quoted page become model input through a Telegram reply.
+            private=self.db.execute("""SELECT 1 FROM telegram_attempts JOIN turns USING(chat,seq)
+                WHERE id=? AND model='JARVIS / web_search' """,(key,)).fetchone()
             message_id = await self.send_saved(key,text)
-            if s is self.settings and (s['replies'] or notices):
+            if not private and s is self.settings and (s['replies'] or notices):
                 with self.db:
                     thread.remember(self.db,message_id,text,notices=notices,revision=revision)
 
