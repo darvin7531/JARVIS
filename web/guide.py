@@ -63,7 +63,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
     async def lookup(selection,text,request,*,automatic=False):
         if not selection:
             require(not jobs.active() and not jobs.watches.busy(),'busy')
-            return await commands.lookup(core,jobs.db,request)
+            return await commands.lookup(core,jobs.db,request,automatic=automatic)
         return commands.queue_lookup(jobs,telegram.sessions,selection,text,request,core,automatic=automatic)
     if op=='guide.local':
         require(set(data)-{'clarify'}=={'text','session'} and type(data['text']) is str and type(data['session']) is dict,'invalid_request')

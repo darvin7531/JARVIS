@@ -1076,6 +1076,31 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError,'stale_review'):await self.local('Найди в интернете '+query)
         self.assertEqual(self.post.await_count,4)
 
+    async def test_source_checks_skip_mirrors_and_preserve_boundaries(self):
+        self.agent_search()
+        urls=['https://first.example/page','https://m.first.example/duplicate','https://other.example/report']
+        for query,a,b,expected in (
+                ('часы работы Эрмитажа','Часы работы Эрмитажа: с 10 до 18','Режим работы Эрмитажа: 10:00–18:00','evidence'),
+                ('курс доллара ЦБ РФ','Курс доллара ЦБ РФ: 87,25 рубля','Курс доллара ЦБ РФ: 89 ₽','conflict'),
+                ('погода сейчас Москва','Москва сейчас +1°','Москва сейчас −3°','conflict'),
+                ('Python 3.14 release date','Python 3.14 release date: 2025-10-07','Python 3.14 release date: 08.10.2025','conflict')):
+            with self.subTest(query=query):
+                self.post.return_value=json.dumps(dict(results=[dict(title=query,url=url) for url in urls]))
+                self.read.side_effect=[(urls[0],'text/plain',a),(urls[2],'text/plain',b)]
+                out=await self.local('Найди в интернете '+query)
+                self.assertEqual(out['outcome'],expected)
+                for url in (urls[0],urls[2]):self.assertIn(url,out['reply'])
+                self.assertNotIn(urls[1],out['reply'])
+        self.assertEqual((self.post.await_count,self.read.await_count,self.charges,self.batches),(4,8,12,0))
+        self.post.return_value=json.dumps(dict(results=[dict(title='часы работы Эрмитажа',url=url) for url in urls[:2]]))
+        self.read.side_effect=[(urls[0],'text/plain','Часы работы Эрмитажа: 10:00–18:00')]
+        one=await self.local('Часы работы Эрмитажа')
+        self.assertIn('Один источник',one['reply']);self.assertEqual(self.read.await_count,9)
+        self.post.return_value='{"results":[]}'
+        await self.local('Найди на first.example часы работы Эрмитажа')
+        self.assertEqual(self.post.await_count,6)
+        self.assertIn('site:first.example',self.post.await_args.args[1]['q'])
+
     async def test_no_web_evidence_is_not_a_completed_agent_answer(self):
         import cloud_chat
         request=self.agent_search()

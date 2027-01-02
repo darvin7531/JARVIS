@@ -9,7 +9,9 @@ import price_evidence
 import research
 import table_evidence
 import result_facts
+import source_check
 from extensions import require
+from watch_research import disputed
 
 
 SEARCH = re.compile(r'(?:(?:ну|так) )?(?:найди|поищи|посмотри|глянь|проверь|узнай|покажи) '
@@ -221,6 +223,7 @@ def passage(raw,mime,terms,city,needed=None,*,day=None,topic=''):
         raw=''.join(article.parts)
     # Ranking tolerates partial overlap, but a quote must identify the requested subject.
     subject=terms-words('часы режим работы opening hours курс дата релиза выхода release date на') if needed else terms
+    if needed and not subject:return ''
     dates=DATE.findall(topic.casefold())
     versions=VERSION.findall(price_evidence.DATE.sub('',topic))
     best='';score=0;heading=''
@@ -253,6 +256,7 @@ def passage(raw,mime,terms,city,needed=None,*,day=None,topic=''):
                 continue
             if NOW.search(prefix) and len(line)<=1200:return line
             continue
+        if needed and disputed(line):continue
         if needed and not needed.search(line):
             if len(line)<=140 and terms<=present:heading=line
             continue
@@ -296,9 +300,11 @@ def dated_range(topic,raw,mime):
     return None
 
 
-async def answer(core,db,request,prefs):
+async def answer(core,db,request,prefs,*,standing=False):
     query,city,host=request
-    def current():require(focus.get(db)==prefs,'stale_review')
+    topic=query.partition(' site:')[0]
+    def current():
+        require(focus.get(db)==prefs and (not standing or automatic(db,topic)),'stale_review')
     async def guarded(op,args):
         current()
         result=await core(op,args)
@@ -307,15 +313,17 @@ async def answer(core,db,request,prefs):
     async def active():
         require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
         require(await guarded('panel.online',{}),'local_only')
-    await active()
-    try:
-        hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':query,'class':'public'},discover=True,general=True)
-    except ValueError as exc:
-        if str(exc)!='search_failed':raise
-        return dict(outcome='search_failed',reply='Поисковик не ответил. Проверьте доступность обычного веб-поиска.')
-    await active()
-    if not hits:return dict(outcome='search_empty',reply='По этому запросу ничего не нашлось в веб-поиске.')
-    topic=query.partition(' site:')[0]
+    async def search(text):
+        await active()
+        try:
+            async with asyncio.timeout(18):
+                hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':text,'class':'public'},
+                                           discover=True,general=True)
+        except (ValueError,TimeoutError) as exc:
+            if not isinstance(exc,TimeoutError) and str(exc)!='search_failed':raise
+            return None
+        await active()
+        return hits
     terms=words(topic)
     needed=evidence(topic)
     if city is None and WEATHER.match(topic):
@@ -326,10 +334,24 @@ async def answer(core,db,request,prefs):
     prices=not city and price_evidence.requested(topic)
     offers=[]
     distribution=None
+    hits=await search(query)
+    if hits is None:return dict(outcome='search_failed',reply='Поисковик не ответил. Проверьте доступность обычного веб-поиска.')
     candidates=ranked(hits,terms,host,None if future else city,prices=prices)
+    note=''
+    if not candidates and standing and needed and not host and not (city or prices):
+        retry=source_check.alternate(topic)
+        if retry and automatic(db,retry):
+            hits=await search(retry)
+            note=f'Уточнённый запрос: «{retry}».\n'
+            if hits is None:return dict(outcome='search_failed',reply=note+'Поисковик не ответил.')
+            # A second search takes one page slot. Keep the original evidence requirements.
+            candidates=ranked(hits,terms,host,None)[:2]
+    if not hits:return dict(outcome='search_empty',reply=note+'По этому запросу ничего не нашлось в веб-поиске.')
     read=False
+    first=None
     for hit in candidates:
         url=hit['url']
+        if first and source_check.site(url)==source_check.site(first['url']):continue
         await active()
         await research.charge(guarded)
         try:
@@ -347,22 +369,36 @@ async def answer(core,db,request,prefs):
                 if any(focus.publisher(link)==focus.publisher(url) for _,link in offers):continue
                 if price:=price_evidence.offer(topic,raw,mime):offers.append((price,url))
                 continue
+            result=None
             if (mime=='text/html' and not city and not needed and not DATE.search(topic)
                     and not VERSION.search(topic) and '<table' in raw.casefold()):
                 value=table_evidence.measurement(raw,topic,focus.NOISE)
                 if value:
                     name,label,number=value
-                    return dict(outcome='evidence',reply=f'По таблице: {name} — {label}: {number}\nИсточник: {url}',
+                    result=dict(reply=f'По таблице: {name} — {label}: {number}\nИсточник: {url}',
                                 fact=result_facts.measurement(name,label,number,url))
-            quote=passage(raw,mime,terms,city,needed,topic=topic,day=future[0].lower() if future else None)
+            if not result:
+                quote=passage(raw,mime,terms,city,needed,topic=topic,day=future[0].lower() if future else None)
+                if not quote:continue
+                result=dict(reply=f'«{quote}»\nИсточник: {url}',claim=source_check.claim(quote,needed))
+                if city:result['fact']=result_facts.temperature(city,future[0].lower() if future else 'сейчас',quote,url)
         except (ValueError,OSError):continue
-        if quote:
-            result=dict(outcome='evidence',reply=f'«{quote}»\nИсточник: {url}')
-            if city:result['fact']=result_facts.temperature(city,future[0].lower() if future else 'сейчас',quote,url)
-            return result
+        result['url']=url
+        if first:
+            comparison=source_check.compare(first,result)
+            if comparison:
+                comparison['reply']=note+comparison['reply']
+                return comparison
+        else:
+            first=result
+            if not (result.get('claim') or result.get('fact')) or (city and OBSERVED.search(quote)):break
     await active()
+    if first:
+        single=dict(outcome='evidence',reply=note+'Один источник. '+first['reply'])
+        if first.get('fact'):single['fact']=first['fact']
+        return single
     if candidates and not read:
-        return dict(outcome='pages_unavailable',reply='Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.')
+        return dict(outcome='pages_unavailable',reply=note+'Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.')
     if prices:
         sample=price_evidence.summary(topic,offers)
         if sample:
@@ -370,4 +406,4 @@ async def answer(core,db,request,prefs):
             return dict(outcome='evidence' if count>=2 else 'partial',reply=reply,prices=(total,count,cards))
         if distribution:return dict(outcome='partial',reply=distribution)
         return dict(outcome='unverified',reply='Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.')
-    return dict(outcome='unverified',reply='Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.')
+    return dict(outcome='unverified',reply=note+'Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.')

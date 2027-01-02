@@ -161,7 +161,8 @@ class Agent:
                     result = excerpt
                 else:
                     result = await self.extensions.execute(core, self.session, ticket,
-                                                           purpose='agent.approve', excerpt=excerpt)
+                                                           purpose='agent.approve', excerpt=excerpt,
+                                                           standing=event['name']=='web_search' and event['auto'])
         except web_browser.PageUnavailable:
             self.check_time()
             event.update(status='review', needs_tab=True, read_failed=True)

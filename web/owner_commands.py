@@ -135,9 +135,9 @@ def city_scope(request):
     return request[2],day[0].lower() if day else 'сейчас'
 
 
-async def lookup(core,db,request):
+async def lookup(core,db,request,*,automatic=False):
     kind,query,prefs=request
-    if kind=='search':return await web.answer(core,db,query,prefs)
+    if kind=='search':return await web.answer(core,db,query,prefs,standing=automatic)
     return dict(reply=await current_weather(core,query))
 
 
@@ -163,7 +163,7 @@ def queue_lookup(jobs,sessions,selection,text,request,core,*,on_turn=None,automa
             return result
         check()
         async with asyncio.timeout(deadline-time.monotonic()):
-            result=await lookup(checked,jobs.db,request)
+            result=await lookup(checked,jobs.db,request,automatic=automatic)
         check()
         return result,request,int(on_turn is not None)
     task=dict(goal='Поиск в интернете',lookup=True,selected=[])

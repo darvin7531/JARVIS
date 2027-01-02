@@ -182,7 +182,7 @@ class Extensions:
         # Present exact bytes as text: browser numbers may round and Unicode can reorder labels.
         return dict(ticket=ticket,label=label,arguments=json.dumps(args,indent=2,ensure_ascii=True),plan=plan)
 
-    async def execute(self,core,session,data,*,purpose='ext.execute',excerpt=None):
+    async def execute(self,core,session,data,*,purpose='ext.execute',excerpt=None,standing=False):
         item,args,plan = self.take(session,purpose,data)
         if excerpt is not None:
             require(purpose=='agent.approve' and item==dict(builtin='browser'),'stale_review')
@@ -192,7 +192,7 @@ class Extensions:
             prefs=web_discovery.focus.get(self.search_db)
             require(plan==dict(revision=prefs['revision'],endpoint=prefs['endpoint']),'stale_review')
             # Search and each page charge separately, never also charge the wrapper.
-            return await web_discovery.answer(core,self.search_db,(args['query'],None,''),prefs)
+            return await web_discovery.answer(core,self.search_db,(args['query'],None,''),prefs,standing=standing)
         if 'project' in item:
             self.project.review(item,args)
             if network_tool(item['tool']):
