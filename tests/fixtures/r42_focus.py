@@ -20,8 +20,10 @@ def serve(peer):
     data=parse_qs(peer.rfile.read(int(peer.headers['Content-Length'])).decode())
     query,=data['q']
     if data.get('categories'):
-        assert data==dict(q=['погода сейчас Москва'],format=['json'],categories=['general'])
-        results=[dict(title='Погода в Москве сейчас',url='https://cloud.example/current')]
+        assert data==dict(q=[query],format=['json'],categories=['general'])
+        title,path={'погода сейчас Москва':('Погода в Москве сейчас','current'),
+                    'цена DDR4 16 ГБ':('DDR4 16 ГБ','ram16'),'цена DDR4 32 ГБ':('DDR4 32 ГБ','ram32')}[query]
+        results=[dict(title=title,url='https://cloud.example/'+path)]
         peer.send_response(200)
         peer.send_header('Content-Type','application/json')
         peer.end_headers()
@@ -229,6 +231,17 @@ def exercise(page,ok,post,state,restart,login,origin):
     assert before_search['inference']==after_search['inference']
     assert before_search['tool']['used']+2==after_search['tool']['used']
     print('Discovery TLS: composer, agent schema, exact query, selected page, no inference')
+    for text,price in [('Сколько стоит DDR4 16 ГБ?', '3200 ₽'),('А 32?', '4800 ₽')]:
+        draft.fill(text);draft.press('Enter');page.click('#guide-lookup')
+        expect(page.locator('.guide-answer').last).to_contain_text(price)
+    before_compare=ok('ctl.summary')['usage']
+    assert before_compare['tool']['used']==after_search['tool']['used']+4
+    draft.fill('Что из этого выгоднее?');draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('Выгоднее за гигабайт: 32 ГБ',timeout=4000)
+    assert ok('ctl.summary')['usage']==before_compare
+    assert '150,00 ₽/ГБ' in ok('session.open',id=chat['id'])['turns'][-1]['reply']
+    page.screenshot(path='target/r51-compare.png')
+    print('Price comparison TLS: two approved lookups, saved unit costs, no extra charge')
     draft.fill('Сохранить черновик')
     requests=[]
     def record(request):

@@ -69,12 +69,14 @@ class Peer(http.server.BaseHTTPRequestHandler):
             ids=['lab/atlas:2','atlas-t1','atlas-t1','<bad>',self.key,'atlas-t3']
             self.wfile.write(json.dumps({'data':[{'id':i} for i in ids]}).encode())
             return
-        if self.path=='/current':
+        if self.path in ('/current','/ram16','/ram32'):
             assert self.headers['Host']=='cloud.example' and not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
             self.send_response(200)
             self.send_header('Content-Type','text/html; charset=utf-8')
             self.end_headers()
-            self.wfile.write('<p>Москва, погода сейчас: облачно. Температура воздуха +6°.</p>'.encode())
+            body={'/current':'Москва, погода сейчас: облачно. Температура воздуха +6°.',
+                  '/ram16':'DDR4 16 ГБ — 3200 ₽','/ram32':'DDR4 32 ГБ — 4800 ₽'}[self.path]
+            self.wfile.write(f'<p>{body}</p>'.encode())
             return
         if self.path=='/page':
             return r45_chat.serve(self)

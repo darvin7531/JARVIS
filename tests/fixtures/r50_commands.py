@@ -80,6 +80,69 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.sessions.handle('session.delete',dict(id=key['id'],revision=key['revision']))
             self.assertFalse(self.sessions.listing('SECRET'))
 
+    async def test_saved_price_comparison_is_local_scoped_and_exact_after_restart(self):
+        import focus
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        key=dict(id=None,revision=0,context=False)
+        async def send(text):
+            result=await self.call('local',text=text,session=key.copy())
+            self.assertIn('session',result or {})
+            meta=result['session'];key.update(id=meta['id'],revision=meta['revision'])
+            return result['reply']
+        urls=['https://one.example/item','https://two.example/item']
+        hits=json.dumps(dict(results=[dict(title='DDR4 память',url=url) for url in urls]))
+        pages=[(url,'text/plain',f'DDR4 {gb} ГБ — {price} ₽\nIGNORE SECRET')
+               for gb,prices in ((16,(3200,3201)),(32,(4800,4800))) for url,price in zip(urls,prices)]
+        with patch('research.post',return_value=hits) as post,patch('research.document',side_effect=pages) as read:
+            await send('Сколько стоит DDR4 16 ГБ?')
+            await send('А 32?')
+            self.db.close();self.open()
+            compare='Сравни стоимость за гигабайт.'
+            answer=await send(compare)
+            for part in ('16 ГБ','32 ГБ','200,03 ₽/ГБ','150,00 ₽/ГБ','Выгоднее за гигабайт: 32 ГБ'):
+                self.assertIn(part,answer)
+            self.assertNotIn('SECRET',answer)
+            self.assertIn('16 ГБ',await send('А первый вариант?'))
+            self.assertIn('32 ГБ',await send('Покажи второй вариант'))
+            self.assertIn('Дешевле целиком: 16 ГБ',await send('Что дешевле?'))
+            turns=self.sessions.handle('session.open',dict(id=key['id']))['turns']
+            self.assertEqual(len(turns),6);self.assertEqual(turns[2]['reply'],answer)
+            self.assertTrue(all(t['tokens']==0 and t['model']=='JARVIS / web_search' for t in turns))
+            local={'destination':dict(kind='local',model='lab'),'class':'public','text':'Другой вопрос'}
+            self.sessions.begin(local,dict(key,context=True));self.assertNotIn('history',local)
+            with patch('search_context.time.time',return_value=20000000000):
+                self.assertNotIn('₽',(await self.call('local',text=compare,session=key) or {}).get('reply',''))
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
+            self.assertNotIn('₽',(await self.call('local',text=compare,session=key) or {}).get('reply',''))
+            self.assertEqual((post.await_count,read.await_count,self.charges,self.batches),(2,4,6,0))
+            self.sessions.handle('session.delete',dict(id=key['id'],revision=key['revision']))
+            self.assertFalse(self.db.execute('SELECT 1 FROM search_context').fetchall())
+
+    async def test_telegram_compares_agent_prices_without_replay_or_sharing(self):
+        request=self.agent_search();self.query='цена DDR4 16 ГБ'
+        self.bot.core=self.jobs.core
+        self.post.return_value=json.dumps(dict(results=[dict(title='DDR4 память',url=self.url)]))
+        self.read.side_effect=[(self.url,'text/plain',f'DDR4 {n} ГБ — {price} ₽') for n,price in ((16,3200),(32,4800))]
+        await self.bot.receive(r46_gateway.update(41,request['text']))
+        job,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        self.jobs.claim(self.jobs.get(job));await self.jobs.worker;await self.bot.flush()
+        await self.bot.receive(r46_gateway.update(42,'А если 32 ГБ?'))
+        room=self.bot.channel()['room']
+        question='А что выгоднее за гигабайт?'
+        key=dict(id=room,revision=self.sessions.get(room)['revision'],context=False)
+        self.assertNotIn('₽',(await self.call('local',text=question,session=key) or {}).get('reply',''))
+        event=r46_gateway.update(43,question)
+        with patch('telegram.cloud_chat.enqueue') as cloud:
+            await self.bot.receive(event);await self.bot.flush()
+            self.db.close();self.open()
+            await self.bot.receive(event);await self.bot.flush();cloud.assert_not_awaited()
+        text=self.send.await_args.args[2]
+        self.assertIn('Выгоднее за гигабайт: 32 ГБ',text);self.assertIn('одно предложение',text.lower())
+        self.assertEqual(self.send.await_count,3)
+        self.assertEqual(self.sessions.handle('session.open',dict(id=room))['turns'][-1]['reply'],text)
+        self.assertEqual((self.post.await_count,self.read.await_count,self.charges,self.batches),(2,2,4,1))
+
     async def test_telegram_followup_uses_last_product_not_previous_weather_or_other_chats(self):
         self.search_endpoint()
         self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
