@@ -253,6 +253,18 @@ def exercise(page,ok,post,state,restart,login,origin):
     assert '150,00 ₽/ГБ' in ok('session.open',id=chat['id'])['turns'][-1]['reply']
     page.screenshot(path='target/r51-compare.png')
     print('Price comparison TLS: two approved lookups, saved unit costs, no extra charge')
+    draft.fill('Следи за вторым вариантом и сообщи, когда подешевеет на 15%.');draft.press('Enter')
+    review=page.locator('.guide-answer').last
+    for value in ('32 ГБ','4800','4080','15%','/ram32'):expect(review).to_contain_text(value)
+    assert not ok('watch.list')
+    page.screenshot(path='target/r51-price-review.png')
+    page.click('#guide-price')
+    expect(review).to_contain_text('включено')
+    rule,=ok('watch.list')
+    assert rule['enabled'] and rule['minutes']==60 and '32 ГБ' in rule['topic']
+    assert ok('ctl.summary')['usage']==before_compare
+    ok('watch.delete',id=rule['id'],revision=rule['revision'])
+    print('Price watch TLS: second variant, scoped approval, hourly, no immediate charge')
     draft.fill('Сохранить черновик')
     requests=[]
     def record(request):

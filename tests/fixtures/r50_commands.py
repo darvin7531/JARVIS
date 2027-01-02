@@ -181,6 +181,80 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.sessions.handle('session.delete',dict(id=key['id'],revision=key['revision']))
             self.assertFalse(self.sessions.listing('SECRET'))
 
+    async def test_compare_to_price_watch_needs_consent_and_the_same_offers(self):
+        import focus,time
+        self.agent_search()
+        urls=['https://one.example/item','https://two.example/item']
+        self.post.return_value=json.dumps(dict(results=[dict(title='DDR4 память',url=u) for u in urls]))
+        key=dict(id=None,revision=0,context=False)
+        async def send(text):
+            result=await self.call('local',text=text,session=key.copy())
+            if result and 'session' in result:
+                meta=result['session'];key.update(id=meta['id'],revision=meta['revision'])
+            return result or {}
+        def pages(n,prices):
+            self.read.side_effect=[(u,'text/plain',f'DDR4 {n} ГБ — {p} ₽' if p else 'Нет в наличии')
+                                   for u,p in zip(urls,prices)]
+        pages(16,(3200,3200));await send('Сколько стоит DDR4 16 ГБ?')
+        pages(32,(4800,4800));await send('А 32?')
+        await send('Сравни стоимость за гигабайт.')
+        ask='Следи за вторым вариантом и сообщи, когда подешевеет на 15%.'
+        review=await send(ask)
+        self.assertIn('price_ticket',review)
+        for word in ('32 ГБ','4800','4080','15%','30 дней','час',*urls):self.assertIn(word,review['reply'])
+        self.assertFalse(self.jobs.watches.handle('watch.list',{}))
+        self.assertEqual((self.charges,self.batches),(6,0))
+        ticket=review['price_ticket']
+        with self.assertRaises(ValueError):await self.call('apply',owner='someone',ticket=ticket)
+        result=await self.call('apply',ticket=ticket)
+        self.assertIn('включено',result['reply'].lower());self.assertEqual(result['session']['count'],4)
+        with self.assertRaises(ValueError):await self.call('apply',ticket=ticket)
+        self.assertEqual(self.charges,6)
+        now=int(time.time());now+=86400+12*3600-now%86400
+        self.db.close();self.open();w=self.jobs.watches
+        async def core(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        w.core=core
+        def notices():return self.db.execute('SELECT source,reply FROM watch_notices JOIN turns USING(chat,seq)').fetchall()
+        with patch('time.time',lambda:now):
+            for size,prices in [(32,(3000,None)),(16,(1500,1500)),(32,(4080,4081)),(32,(4080,4080))]:
+                self.assertFalse(notices());pages(size,prices)
+                w.tick(now,True);await w.worker
+                self.assertIsNone(w.worker.exception())
+                if prices==(4080,4080):break
+                now+=3600
+            w.tick(now,True);await w.worker
+            notice,=notices();self.assertEqual(notice[0],urls[0]);self.assertIn('4080',notice[1])
+            self.assertIn('4800',notice[1]);self.assertIn('32 ГБ',notice[1]);self.assertIn('15%',notice[1])
+            self.db.close();self.open();now+=3600
+            self.jobs.watches.tick(now,True)
+            self.assertFalse(self.jobs.watches.busy());self.assertEqual(len(notices()),1)
+        self.assertEqual((self.post.await_count,self.batches),(2,0))
+        self.assertEqual(self.read.await_count,self.charges-2)
+
+    async def test_telegram_price_watch_first_choice_and_replay(self):
+        self.agent_search();self.bot.core=self.jobs.core
+        await self.api('save',enabled=True,notices=True,notice_text=True,current=self.status['current'])
+        self.post.return_value=json.dumps(dict(results=[dict(title='DDR4 память',url=self.url)]))
+        self.read.side_effect=[(self.url,'text/plain',f'DDR4 {n} ГБ — {p} ₽') for n,p in ((16,3200),(32,4800))]
+        async def send(n,text):
+            event=r46_gateway.update(n,text)
+            await self.bot.receive(event);await self.finish_lookup();await self.bot.flush()
+            await self.bot.receive(event)
+            return self.send.await_args.args[2]
+        await send(41,'Сколько стоит DDR4 16 ГБ?');await send(42,'А 32?');await send(43,'Что выгоднее?')
+        ask='Следи за первым вариантом и сообщи, если цена снизится на 15%'
+        self.assertIn('2720',await send(44,ask))
+        await send(45,'да');self.assertFalse(self.jobs.watches.handle('watch.list',{}))
+        self.assertIn('Подтверждаю наблюдение',await send(46,ask))
+        self.assertIn('включено',(await send(47,'Подтверждаю наблюдение')).lower())
+        self.db.close();self.open();await self.bot.receive(r46_gateway.update(47,'Подтверждаю наблюдение'))
+        item,=self.jobs.watches.handle('watch.list',{});self.assertIn('16 ГБ',item['topic'])
+        self.assertEqual((self.charges,self.batches),(4,0))
+        await self.api('unlink');self.assertFalse(self.jobs.watches.handle('watch.list',{})[0]['enabled'])
+
     async def test_saved_price_comparison_is_local_scoped_and_exact_after_restart(self):
         import focus
         self.search_endpoint()
