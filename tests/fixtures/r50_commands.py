@@ -650,7 +650,8 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         for part in ('990','2020','2012'):self.assertNotIn(part,found['reply'])
         for broken in (row.replace('135',''),row.replace('135','<script>135</script>'),
                        row.replace('135','<span hidden>135</span>'),row.replace('<td>135','<td colspan="2">135'),
-                       row.replace('Меридиан','Меркурий'),row.replace('135','<a href="/">инструкция</a>')):
+                       row.replace('Меридиан','Меркурий'),row.replace('Меридиан','Меридианный'),
+                       row.replace('Меридиан','Меридиан 2'),row.replace('135','<a href="/">инструкция</a>')):
             self.assertEqual((await lookup(header+other+broken+'</table>'))['outcome'],'unverified')
 
     async def test_agent_tool_choice_keeps_constraints_or_asks_without_repeating_inference(self):

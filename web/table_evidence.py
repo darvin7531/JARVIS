@@ -65,16 +65,36 @@ class Tables(HTMLParser):
         else:self.invalid=True
 
 
-def measurement(raw,terms,words,noise):
+def tokens(text):
+    return re.findall(r'[^\W_]+',text.casefold().replace('ё','е'))
+
+
+def requested_field(name,query):
+    # Keep names and model numbers intact. Only the leading noun may decline.
+    if not name or len(name)>=len(query):return None
+    for i in range(len(query)-len(name)+1):
+        part=query[i:i+len(name)]
+        if part[1:]!=name[1:]:continue
+        word=name[0]
+        if (part==name or (len(name)>1 and len(word)>=5 and word[-1] in 'ая'
+                           and part[0] in (word[:-1]+'и',word[:-1]+'ы'))):
+            return query[:i]+query[i+len(name):]
+
+
+
+def measurement(raw,topic,noise):
     table=Tables()
     try:table.feed(raw);table.close()
     except (AssertionError,ValueError):return None
+    query=tokens(topic)
     matches=set()
     for header,row in table.rows:
-        subject=words(row[0])
-        if not subject or not subject<terms or CONTROL.search(row[0]):continue
+        field=requested_field(tokens(row[0]),query)
+        if not field or CONTROL.search(row[0]):continue
         for label,value in zip(header[1:],row[1:]):
-            if not terms<=subject|words(label) or CONTROL.search(label):continue
+            if CONTROL.search(label):continue
+            # A unit may be omitted from the question, not another qualifier.
+            if field not in (tokens(label),tokens(label.partition(',')[0])):continue
             if not re.fullmatch(r'[+−-]?\d{1,9}(?:[.,]\d{1,6})?(?: ?[%°a-zа-я/²³]{1,10})?',value):continue
             line=f'{row[0]} — {label}: {value}'
             if not line.isprintable() or noise.search(line) or re.search(r'://|www\.|[<>]',line,re.I):continue

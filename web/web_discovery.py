@@ -347,7 +347,7 @@ async def answer(core,db,request,prefs):
                 continue
             if (mime=='text/html' and not city and not needed and not DATE.search(topic)
                     and not VERSION.search(topic) and '<table' in raw.casefold()):
-                value=table_evidence.measurement(raw,terms,words,focus.NOISE)
+                value=table_evidence.measurement(raw,topic,focus.NOISE)
                 if value:return dict(outcome='evidence',reply=f'По таблице: {value}\nИсточник: {url}')
             quote=passage(raw,mime,terms,city,needed,topic=topic,day=future[0].lower() if future else None)
         except (ValueError,OSError):continue
