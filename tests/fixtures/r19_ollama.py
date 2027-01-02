@@ -291,6 +291,8 @@ async def exercise(state):
         probe.save_turn=lambda *_:None
         choice=probe.launch(core)
         await probe.worker
+        # Agent.run settles cancellation; let the enclosing fixture report its deadline.
+        if asyncio.current_task().cancelling():raise asyncio.CancelledError
         assert choice['status']=='review',choice
         event,=choice['events']
         query=json.loads(event['arguments'])['query']
@@ -305,5 +307,5 @@ async def exercise(state):
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 with tempfile.TemporaryDirectory() as directory:
-    # Bound the whole R19–R32 sequence on shared CPU runners, not individual model turns.
-    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 600))
+    # Includes the R51 choice probe on shared CPU runners; leave room for setup in the 20-minute job.
+    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 840))
