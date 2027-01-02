@@ -349,9 +349,13 @@ async def answer(core,db,request,prefs,*,standing=False):
     if not hits:return dict(outcome='search_empty',reply=note+'По этому запросу ничего не нашлось в веб-поиске.')
     read=False
     first=None
+    attempted=set()
     for hit in candidates:
         url=hit['url']
-        if first and source_check.site(url)==source_check.site(first['url']):continue
+        # Once we have a claim, use the remaining budget only on a fresh publisher.
+        site=source_check.site(url)
+        if first and site in attempted:continue
+        attempted.add(site)
         await active()
         await research.charge(guarded)
         try:
