@@ -233,6 +233,9 @@ def deliver(db,now):
             updates=[digest_text.page(url,items) for url,items in pages.items()]
             for i in range(0,len(updates),5):
                 notice(db,prefix+rule['topic'],updates[i:i+5],now,watch_id=row['id'])
+        if alerts and 'price' in rule:
+            db.execute('UPDATE watches SET due=NULL,revision=revision+1 WHERE id=?',(row['id'],))
+            db.execute('UPDATE initiatives SET until=? WHERE id=?',(now,row['id']))
         if alerts:
             owner_last=now
             db.execute('UPDATE attention SET last_alert=?',(now,))

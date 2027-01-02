@@ -34,7 +34,7 @@ def record(db,chat,seq,query,host,policy,channel=0,prices=None):
             last=json.loads(previous['samples'])[-1]
             if origin[0]!=chat and type(last[3]) is int:last[3]=[origin[0],last[3]]
             if last[0]!=gb and last[4]>now:samples.append(last)
-        samples.append([gb,*prices,seq,now+900])
+        samples.append([gb,*prices[:2],seq,now+900,*prices[2:]])
     db.execute('INSERT OR REPLACE INTO search_context(chat,seq,channel,query,host,endpoint,policy,expires,samples) '
                'VALUES(?,?,?,?,?,?,?,?,?)',(chat,seq,channel,query,host,policy['endpoint'],policy['revision'],
                                           now+900,json.dumps(samples) if samples else None))
@@ -97,6 +97,11 @@ def constrained(goal,args):
     return dict(query=query)
 
 
+def samples(row,chat,channel):
+    return [item for item in json.loads(row['samples'] or '[]') if item[4]>time.time()
+            and (type(item[3]) is int or (channel and item[3][0]==chat.get('previous')))]
+
+
 def refine(sessions,selection,text,channel=0):
     clean=' '.join(text.rstrip('?!. ').split())
     size,day,place=CHANGE.fullmatch(clean),DAY.fullmatch(clean),PLACE.fullmatch(clean)
@@ -116,9 +121,7 @@ def refine(sessions,selection,text,channel=0):
     query,host=row['query'],row['host']
     if compare:
         if not web.price_evidence.requested(query):return None
-        samples=[item for item in json.loads(row['samples'] or '[]') if item[4]>time.time()
-                 and (type(item[3]) is int or (channel and item[3][0]==chat.get('previous')))]
-        return 'comparison',price_comparison.compare(samples,compare)
+        return 'comparison',price_comparison.compare(samples(row,chat,channel),compare)
     if (size and web.price_evidence.requested(query) and len(CAPACITY.findall(query))==1
             and not web.price_evidence.AMBIGUOUS.search(query)):
         updated=CAPACITY.sub(size[1]+' ГБ',query)

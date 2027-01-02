@@ -13,6 +13,7 @@ import initiative
 import initiative_context
 import interests
 import research
+import price_watch
 from watch_research import cloud_sample, investigate
 from extensions import require
 from mcp_remote import document
@@ -111,7 +112,7 @@ class Watches:
 
     def hourly_plan(self,rule):
         plan=rule.get('initiative')
-        if not self.hourly or not plan:
+        if not self.hourly or not plan or 'price' in rule:
             return False
         prefs=focus.get(self.db)
         return (plan['digest'],plan['offset'])==(prefs['digest'],prefs['offset'])
@@ -179,6 +180,18 @@ class Watches:
         self.retry_at = self.paused_until = 0
         self.wake.set()
 
+    def insert(self,base,now,*,delay=0):
+        # The caller owns the transaction, including chat and transport acknowledgment.
+        rule = json.dumps(base,ensure_ascii=False,sort_keys='initiative' in base)
+        require(self.db.execute('SELECT count(*) FROM watches').fetchone()[0]<24,'watch_limit')
+        require(not self.db.execute('SELECT 1 FROM watches WHERE rule=?',(rule,)).fetchone(),'stale_review')
+        key = secrets.token_urlsafe(18)
+        self.db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,?)',(key,rule,now+delay))
+        if 'initiative' in base:
+            self.db.execute('INSERT INTO initiatives(id,until) VALUES(?,?)',
+                            (key,now+base['initiative']['days']*initiative.DAY))
+        return key
+
     def handle(self,op,data,*,on_change=None):
         if op=='watch.decline':
             return self.decline(data)
@@ -223,14 +236,7 @@ class Watches:
                 base = definition({k:v for k,v in data.items() if k!='initiative'})
                 if 'initiative' in data:
                     base['initiative'] = initiative.validate(data['initiative'],base['url'],policy)
-                rule = json.dumps(base,ensure_ascii=False,sort_keys='initiative' in base)
-                require(self.db.execute('SELECT count(*) FROM watches').fetchone()[0]<24,'watch_limit')
-                require(not self.db.execute('SELECT 1 FROM watches WHERE rule=?',(rule,)).fetchone(),'stale_review')
-                key = secrets.token_urlsafe(18)
-                self.db.execute('INSERT INTO watches(id,revision,rule,due) VALUES(?,1,?,?)',(key,rule,now))
-                if 'initiative' in base:
-                    self.db.execute('INSERT INTO initiatives(id,until) VALUES(?,?)',
-                                    (key,now+base['initiative']['days']*initiative.DAY))
+                key=self.insert(base,now)
                 result = self.describe(self.db.execute('SELECT * FROM watches WHERE id=?',(key,)).fetchone())
             else:
                 fields = {'id','revision','value'} if op=='watch.feedback' else {'id','revision'}
@@ -246,6 +252,9 @@ class Watches:
                 if plan and op not in ('watch.pause','watch.delete'):
                     require(policy['mode']=='independent','watch_paused')
                     require(initiative.describe(self.db,key)['until']>now,'stale_review')
+                if 'price' in rule:
+                    require(op!='watch.feedback' or data['value']=='done','invalid_request')
+                    if op=='watch.check':require(not initiative.describe(self.db,key)['pending'],'stale_review')
                 if op=='watch.feedback':
                     require(plan,'invalid_request')
                     initiative.feedback(self.db,row,data['value'],now)
@@ -409,9 +418,12 @@ class Watches:
             return value
         try:
             require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
-            if automatic or (plan and plan['analysis']):
+            if automatic or 'price' in rule or (plan and plan['analysis']):
                 initiative.validate(plan,rule['url'],self.autonomy.saved)
                 require(not self.autonomy.stale(await guarded('provider',{})),'provider_changed')
+            if 'price' in rule:
+                await price_watch.check(guarded,self.db,key,rule)
+                return
             if row['investigation']:
                 updates = json.loads(row['investigation'])
                 try:

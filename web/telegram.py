@@ -10,6 +10,7 @@ import chat_news
 import web_discovery as web
 import focus
 import search_context
+import price_watch
 import owner_commands as commands
 from extensions import require
 from owner import atomic
@@ -30,6 +31,7 @@ class SearchPrompt(NamedTuple):
     lookup: tuple | None
     message_id: int
     body: str
+    price: tuple | None = None
 
 
 class Telegram:
@@ -95,6 +97,7 @@ class Telegram:
         with self.db:
             if reset:
                 self.db.execute('DELETE FROM search_context WHERE channel=1')
+                price_watch.pause_telegram(self.db)
                 ids = [row[0] for row in self.db.execute("""SELECT value FROM chat_work w JOIN telegram_outbox o
                     ON o.chat=w.chat AND o.seq=w.seq, json_each(w.jobs)""")]
                 self.jobs.cancel_pending(ids)
@@ -297,6 +300,30 @@ class Telegram:
             if review and review.selection!=selection:review=None
             kind,value=(None,None) if quote or confirm else commands.route(text,self.sessions,selection,channel=1,
                 follow=review.city_scope if review else None,confirming=bool(review and review.lookup))
+            price_confirm=text.casefold()==price_watch.CONFIRM.casefold()
+            if not quote and (kind=='price_watch' or price_confirm or (review and review.price and
+                    text.casefold() in ('да','ок','подтверждаю','нет','отмена','не надо'))):
+                approved=None
+                if price_confirm and review and review.price:
+                    config=await checked('provider',{})
+                    require(self.status(config)['ready'] and review.expires>=time.monotonic(),'stale_review')
+                    result=price_watch.apply(self.jobs,self.sessions,review.price,config,commit)
+                    if 'session' in result:return
+                    answer=result['reply']
+                elif kind=='price_watch':
+                    approved=price_watch.review(self.jobs,self.sessions,selection,text,1)
+                    answer=price_watch.MISSING
+                    if approved:
+                        answer=price_watch.preview(approved[2])
+                        if not s['notices']:answer+='\nУведомления Telegram выключены. Результат будет в панели.'
+                        answer+=f'\nДля запуска напишите «{price_watch.CONFIRM}».'
+                else:answer='Наблюдение не включено. Повторите поручение, чтобы получить новое подтверждение.'
+                require(self.channel()['offset']<=uid,'stale_review')
+                with self.db:advance()
+                mid=await api.send(self.token,link['chat'],answer)
+                if approved and s is self.settings and self.channel()['offset']==uid+1:
+                    self.search_review=SearchPrompt(time.monotonic()+300,uid+1,None,text,selection,None,mid,answer,approved)
+                return
             if prompt_reply and (not review or (not kind and not confirm)):
                 kind,value='reply','Поиск не запущен. Повторите запрос отдельным сообщением.'
                 confirm=False

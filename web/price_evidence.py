@@ -1,4 +1,5 @@
 """Local, ruble-only sample from matching product cards, not search snippets."""
+import hashlib
 import re
 
 import focus
@@ -66,26 +67,29 @@ def offer(topic,raw,mime):
         if not wanted<=words or sizes!=found:continue
         if 'ram' in wanted and (words-wanted)&{'ноутбук','моноблок','компьютер','пк','сервер'}:continue
         if any(w.isdecimal() or re.fullmatch(r'ddr\d',w) for w in words-wanted):continue
-        if price:return int(price[1].replace(' ',''))
+        if price:
+            # Pin the complete heading, not just the matching words, without storing page text.
+            return int(price[1].replace(' ','')),hashlib.sha256(product.encode()).hexdigest()
         heading = name
     return None
 
 
 def summary(topic,offers):
     sample = {}
-    for price,url in offers:
+    for (price,signature),url in offers:
         if type(price) is not int or price<=0:continue
         try:host = focus.publisher(research.address(url))
         except ValueError:continue
         # Merge sibling shops conservatively, even if a shared suffix reduces the sample.
-        sample.setdefault(tuple(host.split('.')[-2:]),(price,url))
+        sample.setdefault(tuple(host.split('.')[-2:]),(price,url,signature))
     if not sample:return None
     count = len(sample)
-    total = sum(price for price,_ in sample.values())
+    total = sum(price for price,_,_ in sample.values())
     if count==1:
         result = 'Только одно предложение. Недостаточно данных для средней цены.'
     else:
         mean = total/count
         result = f'Средняя цена по выборке ({count}): ≈ {mean:.0f} ₽. Это не средняя цена по рынку.'
     if date:=DATE.search(topic):result = f'Цены на {date[1]}. '+result
-    return total,count,'\n'.join([result,*(f'{price} ₽ — {url}' for price,url in sample.values())])
+    reply='\n'.join([result,*(f'{price} ₽ — {url}' for price,url,_ in sample.values())])
+    return total,count,reply,[(url,signature) for _,url,signature in sample.values()]

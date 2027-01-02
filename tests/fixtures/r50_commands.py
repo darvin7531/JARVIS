@@ -205,6 +205,10 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.jobs.watches.handle('watch.list',{}))
         self.assertEqual((self.charges,self.batches),(6,0))
         ticket=review['price_ticket']
+        expired=(await send(ask))['price_ticket']
+        with patch('search_context.time.time',return_value=time.time()+901):
+            with self.assertRaises(ValueError):await self.call('apply',ticket=expired)
+        self.assertFalse(self.jobs.watches.handle('watch.list',{}))
         with self.assertRaises(ValueError):await self.call('apply',owner='someone',ticket=ticket)
         result=await self.call('apply',ticket=ticket)
         self.assertIn('включено',result['reply'].lower());self.assertEqual(result['session']['count'],4)
@@ -254,6 +258,33 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         item,=self.jobs.watches.handle('watch.list',{});self.assertIn('16 ГБ',item['topic'])
         self.assertEqual((self.charges,self.batches),(4,0))
         await self.api('unlink');self.assertFalse(self.jobs.watches.handle('watch.list',{})[0]['enabled'])
+
+    async def test_price_alert_waits_for_morning_without_recharging(self):
+        import time
+        self.agent_search();self.bot.core=self.jobs.watches.core=self.jobs.core
+        await self.api('save',enabled=True,notices=True,notice_text=True,current=self.status['current'])
+        self.post.return_value=json.dumps(dict(results=[dict(title='DDR4 память',url=self.url)]))
+        self.read.side_effect=[(self.url,'text/plain',f'DDR4 {n} ГБ — {p} ₽') for n,p in ((16,3200),(32,4800),(32,4080))]
+        for uid,text in enumerate(('Сколько стоит DDR4 16 ГБ?','А 32?','Покажи второй вариант',
+                                   'Следи за ценой и сообщи, если она снизится на 15%.','Подтверждаю наблюдение'),41):
+            await self.bot.receive(r46_gateway.update(uid,text));await self.finish_lookup();await self.bot.flush()
+        w=self.jobs.watches
+        self.assertEqual(len(w.handle('watch.list',{})),1)
+        now=int(time.time());now+=86400+23*3600-now%86400
+        with patch('time.time',lambda:now):
+            w.tick(now,True);await w.worker
+            self.assertEqual(w.handle('watch.list',{})[0]['pending'],1)
+            self.db.close();self.open();w=self.jobs.watches
+            async def core(op,args):
+                self.assertEqual(op,'ctl.inbox');return dict(paused=False)
+            w.core=core;now+=7*3600;w.tick(now,True)
+            self.assertFalse(w.busy());self.assertEqual(self.read.await_count,3)
+            self.assertFalse(self.db.execute('SELECT 1 FROM watch_notices').fetchone())
+            now+=3600;w.tick(now,True);await w.worker
+            self.send.reset_mock();await self.bot.flush();await self.bot.flush()
+            self.send.assert_awaited_once();body=self.send.await_args.args[2]
+            self.assertIn('4080',body);self.assertIn(self.url,body)
+            self.assertFalse(w.handle('watch.list',{})[0]['enabled'])
 
     async def test_saved_price_comparison_is_local_scoped_and_exact_after_restart(self):
         import focus

@@ -30,18 +30,19 @@ export async function guide(ui,thread,draft,saved,track){
   if(local){
     if(local.ids){track(area,local.ids,local.session.count);return true}
     if(local.clarify)area.cityTicket=local.clarify;
-    if(!local.lookup&&!local.ticket){show(div('bubble',local.reply));return true}
-    const confirm=button(local.lookup?'Подтвердить запрос':'Удалить модуль',async()=>{
+    const price=local.price_ticket;
+    if(!price&&!local.lookup&&!local.ticket){show(div('bubble',local.reply));return true}
+    const confirm=button(price?'Включить наблюдение':local.lookup?'Подтвердить запрос':'Удалить модуль',async()=>{
       if(!fresh())return show(muted('Запрос устарел.'));
       show(muted('Выполняю…'));
       try{
-        const result=await api(local.lookup?'guide.lookup':'guide.remove',{ticket:local.lookup||local.ticket});
+        const result=await api(price?'guide.apply':local.lookup?'guide.lookup':'guide.remove',{ticket:price||local.lookup||local.ticket});
         if(result.session&&thread.isConnected)saved.commit(result.session);
         if(result.ids)track(area,result.ids,result.session.count);
         else show(div('bubble',result.reply));
       }catch(e){show(muted(explain(e)))}
     },'primary');
-    confirm.id=local.lookup?'guide-lookup':'guide-remove';
+    confirm.id=price?'guide-price':local.lookup?'guide-lookup':'guide-remove';
     show(div('bubble',local.reply),row(confirm,cancel));return true;
   }
   const destination={kind:config.kind,base_url:config.base_url,model:config.models.t2};

@@ -302,7 +302,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     const toggle=enabled?action('Приостановить','pause'):action('Возобновить','resume');
     toggle.disabled=!enabled&&(review||blocked);
     const checkNow=action('Проверить сейчас','check');
-    checkNow.disabled=running||blocked;
+    checkNow.disabled=running||blocked||!!(row.price&&row.pending);
     const feedback=(label,value)=>{
       const b=button(label,()=>change('feedback',row,value));
       b.setAttribute('aria-pressed',String(row.feedback===value));
@@ -314,10 +314,12 @@ export function renderWatch(view,{el,div,button,api,explain}){
       div('row spread',el('strong',{dir:'auto'},row.topic),
         div(enabled&&!expired?'pill':'pill off',expired?'Завершено':!enabled?'На паузе':running?'Проверяю…':frequency)),
       row.automatic?div('accent','Тема выбрана автоматически'):div('muted','Добавлено вручную'),
+      row.price?div('watch-plan',plan.goal,div('muted',`До ${jobTime(until)} · Одно уведомление · Без модели`)):
       plan?div('watch-plan',row.automatic?null:el('bdi',{},plan.goal),
         div('muted',`До ${jobTime(until)} · ${priorities[plan.priority]} приоритет · Сводка в ${hours[plan.digest]} (${zone(plan.offset)})`),
         plan.analysis?el('bdi',{dir:'ltr'},recipient(plan.analysis)):div('muted','Без облачной оценки')):null,
       div('watch-target',el('bdi',{dir:'ltr'},row.url),row.query?el('bdi',{},'Запрос: '+row.query):null,
+        row.price?.cards.length>1?div('muted',row.price.cards.slice(1).map(([url])=>url).join(' · ')):null,
         row.sources?.length?div('muted','Сайты в последней подборке: ',el('bdi',{dir:'ltr'},row.sources.join(' · '))):null,
         plan?.verify?el('bdi',{},'Сверка: '+plan.verify):null,
         row.terms.length?div('muted','Любая из фраз: '+row.terms.join(' · ')):null),
@@ -329,7 +331,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
         el('ul',{},...row.notes.map(text=>el('li',{dir:'auto'},text)))):null,
       row.error?div('failure',error(row.error)):null,
       blocked&&!expired&&row.error!=='provider_changed'?div('warn',changed?errors.provider_changed:goalMode):null,
-      plan&&enabled&&!expired?div('row watch-feedback',feedback('Больше такого','more'),feedback('Меньше такого','less'),
+      plan&&!row.price&&enabled&&!expired?div('row watch-feedback',feedback('Больше такого','more'),feedback('Меньше такого','less'),
         button('Завершить цель',()=>change('feedback',row,'done'))):null,
       div('row watch-actions',expired?null:toggle,enabled&&!expired?checkNow:null,action('Удалить','delete','danger')));
   }

@@ -15,7 +15,7 @@ def compare(samples,request):
     costs=[]
     rates=[]
     lines=[]
-    for gb,total,count,seq,_ in samples:
+    for gb,total,count,seq,*_ in samples:
         cost=Fraction(total,count)
         rate=cost/gb
         costs.append(cost);rates.append(rate)

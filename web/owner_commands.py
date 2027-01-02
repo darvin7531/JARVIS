@@ -14,6 +14,7 @@ import web_discovery as web
 import mcp_remote
 import research
 import search_context
+import price_watch
 from extensions import require
 
 
@@ -64,6 +65,7 @@ def route(text,sessions,selection,*,follow=None,confirming=False,channel=0):
     if key in ('мои задачи','покажи задачи'):return 'tasks',None
     if key in ('покажи лимиты','сколько осталось токенов','остаток токенов'):return 'limits',None
     if match:=transform(text):return 'transform',match
+    if price_watch.REQUEST.fullmatch(' '.join(text.rstrip('!. ').split())):return 'price_watch',None
     if request:=chat_news.intent(text):return 'news',request
     if query:=web.question(text):return 'search',query
     if follow is not None:

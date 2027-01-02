@@ -5,6 +5,7 @@ import time
 import basic_tools
 import owner_commands as commands
 import chat_news
+import price_watch
 import search_context
 import interests
 import focus
@@ -74,6 +75,12 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             require(chat==data['session'],'stale_review')
         selection=data['session']
         kind,value=commands.route(text,telegram.sessions,selection,follow=follow) if not text.startswith('/') else (None,None)
+        if kind=='price_watch':
+            require(selection.get('context') is False,'invalid_request')
+            proposal=price_watch.review(jobs,telegram.sessions,selection,text,0)
+            if not proposal:return dict(reply=price_watch.MISSING)
+            return dict(reply=price_watch.preview(proposal[2]),
+                        price_ticket=tickets.issue(session,'guide.apply',('price',proposal)))
         if kind=='comparison':
             meta=search_context.save_comparison(telegram.sessions,selection,text,value)
             return dict(reply=value,session=meta)
@@ -115,6 +122,9 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
         require(type(data.get('ticket')) is str and set(data)=={'ticket'},'invalid_request')
         require(not jobs.watches.busy(),'busy')
         review=tickets.take(session,op,data)
+        if review[0]=='price':
+            require(await core('panel.online',{}),'local_only')
+            return price_watch.apply(jobs,telegram.sessions,review[1],config)
         if review[0]=='module':return commands.save(jobs.db,*review[1:])
         previous,expected,action,value,summary=review
         require(previous==snapshot(jobs,telegram) and expected==config and not jobs.autonomy.stale(config),'stale_review')

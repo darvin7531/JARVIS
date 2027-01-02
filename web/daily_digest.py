@@ -35,6 +35,7 @@ def delay(prefs,now):
 
 MATCHING = """FROM watches w JOIN initiatives i USING(id)
             WHERE w.due IS NOT NULL AND i.until>?
+            AND json_extract(w.rule,'$.price') IS NULL
             AND json_extract(w.rule,'$.initiative.digest')=?
             AND json_extract(w.rule,'$.initiative.offset')=?"""
 ACTIVE = MATCHING+" AND i.feedback!='less'"
