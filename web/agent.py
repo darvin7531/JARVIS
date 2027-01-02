@@ -188,7 +188,9 @@ class Agent:
         if excerpt is not None:
             event.update(owner_excerpt=True, label='Браузер / Выдержка владельца')
         if event['name']=='web_search':
-            if event['auto'] and 'prices' in result:event['prices']=result['prices']
+            if event['auto']:
+                for key in ('prices','fact'):
+                    if result.get(key):event[key]=result[key]
             event['outcome'],result=result['outcome'],result['reply']
             if event['outcome']!='evidence':
                 # A failed lookup isn't a citation or a reason to run another inference.

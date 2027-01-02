@@ -4,6 +4,7 @@ import re
 import time
 
 import price_comparison
+import result_facts
 
 
 def init(db):
@@ -12,37 +13,43 @@ def init(db):
         query TEXT NOT NULL, host TEXT NOT NULL, endpoint TEXT NOT NULL,
         policy INTEGER NOT NULL, expires REAL NOT NULL,
         FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE)""")
-    if 'samples' not in {r[1] for r in db.execute('PRAGMA table_info(search_context)')}:
-        db.execute('ALTER TABLE search_context ADD COLUMN samples TEXT')
+    columns={r[1] for r in db.execute('PRAGMA table_info(search_context)')}
+    if 'samples' not in columns:db.execute('ALTER TABLE search_context ADD COLUMN samples TEXT')
+    if 'facts' not in columns:db.execute('ALTER TABLE search_context ADD COLUMN facts TEXT')
 
 
-def record(db,chat,seq,query,host,policy,channel=0,prices=None):
+def record(db,chat,seq,query,host,policy,channel=0,prices=None,fact=None):
     query=query.partition(' site:')[0]
     now=time.time()
-    samples=[]
+    samples=[];facts=[]
     sizes=CAPACITY.findall(query)
-    if prices and len(sizes)==1:
-        gb=int(re.match(r'\d+',sizes[0])[0])
+    if fact or (prices and len(sizes)==1):
         origin=(chat,seq-1)
         if channel and seq==1:
             origin=db.execute('SELECT previous,count FROM chat_parts JOIN chats ON id=previous WHERE chat=?',
                               (chat,)).fetchone() or origin
-        previous=db.execute('SELECT query,samples FROM search_context WHERE chat=? AND seq=? AND channel=? '
+        previous=db.execute('SELECT query,samples,facts FROM search_context WHERE chat=? AND seq=? AND channel=? '
                             'AND host=? AND endpoint=? AND policy=? AND expires>?',
                             (*origin,channel,host,policy['endpoint'],policy['revision'],now)).fetchone()
+    if fact:
+        old=json.loads(previous['facts']) if previous and previous['facts'] else []
+        fresh=[item for item in old if item['expires']>now and item['chat'] in (chat,origin[0])]
+        facts=result_facts.add(fresh,dict(fact,query=query,chat=chat,expires=now+900))
+    if prices and len(sizes)==1:
+        gb=int(re.match(r'\d+',sizes[0])[0])
         if previous and previous['samples'] and CAPACITY.sub('#',previous['query'].casefold())==CAPACITY.sub('#',query.casefold()):
             last=json.loads(previous['samples'])[-1]
             if origin[0]!=chat and type(last[3]) is int:last[3]=[origin[0],last[3]]
             if last[0]!=gb and last[4]>now:samples.append(last)
         samples.append([gb,*prices[:2],seq,now+900,*prices[2:]])
-    db.execute('INSERT OR REPLACE INTO search_context(chat,seq,channel,query,host,endpoint,policy,expires,samples) '
-               'VALUES(?,?,?,?,?,?,?,?,?)',(chat,seq,channel,query,host,policy['endpoint'],policy['revision'],
-                                          now+900,json.dumps(samples) if samples else None))
+    db.execute('INSERT OR REPLACE INTO search_context(chat,seq,channel,query,host,endpoint,policy,expires,samples,facts) '
+               'VALUES(?,?,?,?,?,?,?,?,?,?)',(chat,seq,channel,query,host,policy['endpoint'],policy['revision'],
+                                          now+900,json.dumps(samples) if samples else None,json.dumps(facts) if facts else None))
 
 
 def agent(db,chat,seq,event,channel=0):
     if event and event['name']=='web_search' and event['auto'] and event.get('plan'):
-        record(db,chat,seq,json.loads(event['arguments'])['query'],'',event['plan'],channel,event.get('prices'))
+        record(db,chat,seq,json.loads(event['arguments'])['query'],'',event['plan'],channel,event.get('prices'),event.get('fact'))
 
 
 def save_comparison(sessions,selection,text,answer,on_turn=None):
@@ -106,19 +113,24 @@ def refine(sessions,selection,text,channel=0):
     clean=' '.join(text.rstrip('?!. ').split())
     size,day,place=CHANGE.fullmatch(clean),DAY.fullmatch(clean),PLACE.fullmatch(clean)
     compare=price_comparison.REQUEST.fullmatch(clean)
-    if not (size or day or place or compare) or not selection.get('id'):return None
+    operation=result_facts.REQUEST.fullmatch(clean)
+    if not (size or day or place or compare or operation) or not selection.get('id'):return None
     if type(selection.get('revision')) is not int:raise ValueError('invalid_request')
     chat=sessions.get(selection['id'],selection['revision'])
     row=sessions.db.execute('SELECT * FROM search_context WHERE chat=? AND seq=? AND channel=?',
                             (chat['id'],chat['count'],channel)).fetchone()
     if not row:return None
     if row['expires']<=time.time():
-        return ('reply','Данные устарели. Уточните варианты для нового поиска.') if compare else None
+        return ('reply','Данные устарели. Уточните варианты для нового поиска.') if compare or operation else None
     import web_discovery as web
     prefs=web.focus.get(sessions.db)
     if (row['endpoint'],row['policy'])!=(prefs['endpoint'],prefs['revision']):
         return 'reply','Настройки поиска изменились. Задайте вопрос полностью.'
     query,host=row['query'],row['host']
+    if operation and (row['facts'] or web.WEATHER.match(query)):
+        facts=[f for f in json.loads(row['facts'] or '[]') if f['expires']>time.time()
+               and f['chat'] in (chat['id'],chat.get('previous'))]
+        return result_facts.resolve(facts,operation,host)
     if compare:
         if not web.price_evidence.requested(query):return None
         return 'comparison',price_comparison.compare(samples(row,chat,channel),compare)

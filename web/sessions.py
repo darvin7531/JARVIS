@@ -353,7 +353,7 @@ def deliver(db, job,lookup=None):
         reply=result['reply']
         kind,query,policy=request
         if kind=='search':
-            search_context.record(db,work['chat'],work['seq'],query[0],query[2],policy,channel,result.get('prices'))
+            search_context.record(db,work['chat'],work['seq'],query[0],query[2],policy,channel,result.get('prices'),result.get('fact'))
     elif rows[0]['status'] in ('done','failed') and first.get('owner_only'):
         event = first['events'][-1] if first['events'] else None
         search_context.agent(db,work['chat'],work['seq'],event,first.get('search_channel',0))

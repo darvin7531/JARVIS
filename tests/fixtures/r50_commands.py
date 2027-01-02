@@ -208,6 +208,34 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertIn('сопостав',await send(47,'Сравни их'))
         self.assertEqual((self.batches,self.charges),(0,4))
 
+    async def test_weather_comparison_refuses_mixed_period_range_and_expired_source(self):
+        import time
+        self.agent_search();key=dict(id=None,revision=0,context=False)
+        async def send(text,city=None,body=None):
+            if city:
+                self.post.return_value=json.dumps(dict(results=[dict(title='Погода '+city,url=self.url)]))
+                self.read.return_value=(self.url,'text/plain',body)
+            result=await self.call('local',text=text,session=key.copy()) or {}
+            if 'session' in result:
+                meta=result['session'];key.update(id=meta['id'],revision=meta['revision'])
+            return result.get('reply','')
+        now=time.time()
+        with patch('search_context.time.time',lambda:now):
+            await send('Погода в Москве?','Москва','Москва сейчас +8°')
+            await send('А завтра?','Москва','Москва завтра +1°')
+            self.assertIn('сопостав',await send('Где теплее?'))
+            await send('А в Казани?','Казани','В Казани завтра от +3° до +7°')
+            self.assertIn('сопостав',await send('Где теплее?'))
+            await send('А в Казани?','Казани','В Казани завтра +7°F')
+            self.assertIn('сопостав',await send('Где теплее?'))
+            await send('А в Москве?','Москва','Москва завтра +2°')
+            now+=600
+            await send('А в Казани?','Казани','Казани завтра +2°')
+            self.assertIn('одинаковые',await send('Где теплее?'))
+            now+=310
+            self.assertIn('сопостав',await send('Обнови первый вариант'))
+            self.assertEqual((self.post.await_count,self.charges,self.batches),(6,12,0))
+
     async def test_saved_local_weather_followups_reopen_and_never_use_page_as_prompt(self):
         import focus
         self.search_endpoint()

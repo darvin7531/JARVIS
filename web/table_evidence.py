@@ -98,5 +98,5 @@ def measurement(raw,topic,noise):
             if not re.fullmatch(r'[+−-]?\d{1,9}(?:[.,]\d{1,6})?(?: ?[%°a-zа-я/²³]{1,10})?',value):continue
             line=f'{row[0]} — {label}: {value}'
             if not line.isprintable() or noise.search(line) or re.search(r'://|www\.|[<>]',line,re.I):continue
-            matches.add(line)
+            matches.add((row[0],label,value))
     return matches.pop() if len(matches)==1 else None

@@ -8,6 +8,7 @@ import interests
 import price_evidence
 import research
 import table_evidence
+import result_facts
 from extensions import require
 
 
@@ -101,6 +102,7 @@ def city_reply(text,host,period='сейчас'):
 def weather_query(city,host,period='сейчас'):
     if not CITY.fullmatch(city) or not public(city) or re.search(r'\b(?:здесь|улице|у меня|через|на|и)\b',city,re.I):
         return 'погода '+period,'',host
+    if city.casefold() in {'питер','питере','санкт-петербурге'}:city='Санкт-Петербург'
     if city.casefold() in {'москву','москве','москва','москвы'}:city='Москва'
     return 'погода '+period+' '+city,city,host
 
@@ -348,10 +350,16 @@ async def answer(core,db,request,prefs):
             if (mime=='text/html' and not city and not needed and not DATE.search(topic)
                     and not VERSION.search(topic) and '<table' in raw.casefold()):
                 value=table_evidence.measurement(raw,topic,focus.NOISE)
-                if value:return dict(outcome='evidence',reply=f'По таблице: {value}\nИсточник: {url}')
+                if value:
+                    name,label,number=value
+                    return dict(outcome='evidence',reply=f'По таблице: {name} — {label}: {number}\nИсточник: {url}',
+                                fact=result_facts.measurement(name,label,number,url))
             quote=passage(raw,mime,terms,city,needed,topic=topic,day=future[0].lower() if future else None)
         except (ValueError,OSError):continue
-        if quote:return dict(outcome='evidence',reply=f'«{quote}»\nИсточник: {url}')
+        if quote:
+            result=dict(outcome='evidence',reply=f'«{quote}»\nИсточник: {url}')
+            if city:result['fact']=result_facts.temperature(city,future[0].lower() if future else 'сейчас',quote,url)
+            return result
     await active()
     if candidates and not read:
         return dict(outcome='pages_unavailable',reply='Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.')
