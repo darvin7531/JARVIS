@@ -57,7 +57,7 @@ def remember(db, message_id, text, *, notices=(), revision=None):
         ORDER BY sent DESC, message_id DESC LIMIT 64)''', (now - TTL, now))
 
 
-def _receipt(db, message, bot_id):
+def target_message(message, bot_id):
     if not isinstance(message, dict):
         return None
     outer = message.copy()
@@ -75,8 +75,16 @@ def _receipt(db, message, bot_id):
         return None
     mid = target.get('message_id')
     raw = _payload(mid, target.get('text'))
+    return (source,mid,raw) if raw else None
+
+
+def _receipt(db, message, bot_id):
+    target = target_message(message, bot_id)
+    if not target:
+        return None
+    (user,room,question),mid,raw = target
     budget = 4096 - 200 - len(question.encode())
-    if not raw or budget <= 0:
+    if budget <= 0:
         return None
     now = time.time()
     row = db.execute('''SELECT ids FROM telegram_thread LEFT JOIN telegram_thread_notices USING(message_id)

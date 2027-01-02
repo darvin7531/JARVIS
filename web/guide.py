@@ -67,27 +67,24 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             require(type(data['clarify']) is str,'invalid_request')
             chat,follow=tickets.take(session,'guide.city',{'ticket':data['clarify']})
             require(chat==data['session'],'stale_review')
-        local=commands.local(text,jobs.db,tickets,session,chat=data['session'],follow=follow)
+        kind,value=commands.route(text,follow=follow) if not text.startswith('/') else (None,None)
+        if kind=='reply':return dict(reply=value)
+        if kind=='transform':return dict(reply=commands.run([value[0]],value[1]))
+        if kind=='limits':return dict(reply=await commands.limits(core))
+        local=commands.local(text,jobs.db,tickets,session,chat=data['session'],
+                             request=value if kind in ('search','city') else None,automatic=kind!='city')
         if local and 'search' in local:
             if jobs.watches.busy():return dict(reply='Идёт фоновая проверка. Повторите поиск чуть позже.')
             return await commands.lookup(core,jobs.db,*local['search'])
         if local:return local
-        if text.casefold() in ('покажи очередь','мои задания','что в очереди?'):
+        if kind=='queue':
             entries=jobs.rows()
             return dict(reply='\n'.join(f"{r['status']} · {r['goal'][:120]}" for r in entries[:12]) or 'В очереди нет заданий.')
-        if text.casefold() in ('мои задачи','покажи задачи'):
+        if kind=='tasks':
             tasks=await core('ctl.tasks',{})
             return dict(reply='\n'.join(f"{t['state']} · {t['title'] or t['id']}" for t in tasks) or 'Задач пока нет.')
-        if text.casefold() in ('покажи лимиты','сколько осталось токенов?','остаток токенов'):
-            usage=(await core('ctl.summary',{}))['usage']
-            lines=[]
-            for k,label in (('inference','Токены'),('tool','Инструменты')):
-                used,cap=usage[k]['used'],usage[k]['limit']
-                lines.append(f'{label}: учтено {used}'+(f', осталось {max(0,cap-used)} из {cap}' if cap is not None else ''))
-            return dict(reply='\n'.join(lines))
-        request=chat_news.intent(text)
-        if not request:
-            return None
+        if kind!='news':return None
+        request=value
         result=dict(reply=await chat_news.respond(request,jobs,core,config))
         if request[0]=='help':
             result['reply']+='\n«Посчитай 2+3», «Переведи 2 км в м», «Мои задачи», «Покажи очередь», «Покажи лимиты», «Погода в Казани».\nЛокальные модули: /модули · /модуль имя: описание · /запусти имя: данные.'

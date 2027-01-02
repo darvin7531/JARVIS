@@ -3,6 +3,7 @@ import asyncio
 import json
 import secrets
 import time
+from typing import NamedTuple
 
 import cloud_chat
 import chat_news
@@ -17,6 +18,15 @@ import telegram_thread as thread
 import telegram_api as api
 import telegram_delivery as delivery
 from telegram_pair import Pairing, private_text
+
+
+class SearchPrompt(NamedTuple):
+    expires: float
+    offset: int
+    city_host: str | None
+    lookup: tuple | None
+    message_id: int
+    body: str
 
 
 class Telegram:
@@ -187,12 +197,20 @@ class Telegram:
         link = s['linked']
         source = private_text(message) if isinstance(message,dict) else None
         quote = None
+        prompt_reply = False
+        review = self.search_review
+        if review and (review.expires < time.monotonic() or review.offset != channel['offset']):
+            review = None
         if (link and (s['replies'] or s['feedback']) and isinstance(message,dict) and 'reply_to_message' in message
                 and isinstance(message.get('from'),dict) and message['from'].get('id')==link['user']
                 and isinstance(message.get('chat'),dict) and message['chat'].get('id')==link['chat']):
-            answer = thread.reply(self.db,message,s['bot']['id'])
-            if answer:
-                source,quote = answer[:3],answer[3]
+            target = thread.target_message(message,s['bot']['id']) if s['replies'] and review else None
+            if target and target[1:]==(review.message_id,review.body.encode()):
+                source,prompt_reply = target[0],True
+            else:
+                answer = thread.reply(self.db,message,s['bot']['id'])
+                if answer:
+                    source,quote = answer[:3],answer[3]
         if not link and source and self.token:
             self.pair.claim(message)
         choice = feedback.action(source[2]) if quote else None
@@ -252,36 +270,50 @@ class Telegram:
 
         try:
             require(await checked('panel.online',{}),'local_only')
-            request = None if quote else chat_news.intent(source[2])
-            simple = None if quote else commands.transform(source[2].strip())
             text=source[2].strip()
-            review,self.search_review=self.search_review,None
-            if quote or request or simple or not review or review[0]<time.monotonic() or review[1]!=channel['offset']:
+            if review and (review is not self.search_review or review.expires < time.monotonic()):
                 review=None
+            self.search_review=None
             confirm=not quote and text.casefold()=='подтверждаю поиск'
-            follow=review[2] if review else None
-            query=None if quote or request or simple or confirm else web.question(text,follow)
-            if request or simple or query or confirm:
+            kind,value=(None,None) if quote or confirm else commands.route(text,
+                follow=review.city_host if review else None,confirming=bool(review and review.lookup))
+            if prompt_reply and (not review or (not kind and not confirm)):
+                kind,value='reply','Поиск не запущен. Повторите запрос отдельным сообщением.'
+                confirm=False
+            if kind or confirm:
+                pending=None
                 config = await checked('provider',{})
                 require(self.status(config)['ready'],'stale_review')
                 require(self.channel()['offset']<=uid,'stale_review')
-                if simple or query or confirm or request[0] in ('news','sources','filtered','saved','refresh'):
+                if kind!='news' or value[0] in ('news','sources','filtered','saved','refresh'):
                     # No chat transcript, tool output or quote goes to a model for a headline lookup.
                     def claim():
                         require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
                         with self.db:
                             advance()
-                    if simple:
-                        answer = commands.run([simple[0]],simple[1])
+                    if kind=='reply':
+                        answer=value
+                    elif kind=='retry':
+                        answer=review.body
+                        pending=(review.expires,None,review.lookup)
+                    elif kind=='limits':
+                        answer=await commands.limits(checked)
+                    elif kind in ('queue','tasks'):
+                        answer='Задачи и очередь доступны в личной панели JARVIS.'
+                    elif kind=='transform':
+                        answer = commands.run([value[0]],value[1])
                         if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
-                    elif query or confirm:
+                    elif kind in ('search','city') or confirm:
                         claim()
-                        lookup=review[3] if confirm and review else None
+                        lookup=review.lookup if confirm and review and review.expires>=time.monotonic() else None
                         if confirm:
                             answer='Запрос устарел. Повторите поиск.'
                         else:
+                            query=value
                             _,city,host=query
-                            if city and host=='wttr.in':
+                            if city and host=='wttr.in' and kind=='city':
+                                answer='Укажите город и сайт в одном сообщении: «Погода в Казани через wttr.in».'
+                            elif city and host=='wttr.in':
                                 try:
                                     answer=await commands.current_weather(checked,city)
                                 except ValueError:
@@ -290,8 +322,8 @@ class Telegram:
                                 answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
                             else:
                                 answer,lookup=web.preview(self.db,query)
-                                if city=='' or (lookup and not web.automatic(self.db,query[0])):
-                                    self.search_review=(time.monotonic()+300,uid+1,host if city=='' else None,lookup)
+                                if city=='' or (lookup and (kind=='city' or not web.automatic(self.db,query[0]))):
+                                    pending=(time.monotonic()+300,host if city=='' else None,lookup)
                                     if lookup:answer+=' Для разового доступа ответьте «Подтверждаю поиск».'
                                     lookup=None
                         if lookup:
@@ -300,13 +332,16 @@ class Telegram:
                             except ValueError:
                                 answer='Поиск остановлен. Проверьте разрешения и лимит инструментов.'
                     else:
-                        answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
+                        answer = await chat_news.respond(value,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):
                         if self.channel()['offset']<=uid:
                             claim()
-                        await api.send(self.token,link['chat'],answer)
+                        mid=await api.send(self.token,link['chat'],answer)
+                        if pending and s is self.settings and self.channel()['offset']==uid+1:
+                            expires,host,lookup=pending
+                            self.search_review=SearchPrompt(expires,uid+1,host,lookup,mid,answer)
                     return
-                answer = await chat_news.respond(request,self.jobs,checked,config)
+                answer = await chat_news.respond(value,self.jobs,checked,config)
                 local = dict(data,destination=dict(model='JARVIS'))
                 save = self.sessions.begin(local,data['session'])
                 save(answer,0,on_turn=commit,plain=False)

@@ -59,7 +59,7 @@ def public(text):
             and not interests.LOCAL.search(text))
 
 
-def question(text,follow=None):
+def question(text):
     """Return (query, city or None, required domain). An empty city requests clarification."""
     clean=' '.join(text.rstrip('?!., ').split())
     source=SOURCE.search(clean)
@@ -81,9 +81,20 @@ def question(text,follow=None):
         if source and query:
             query=SOURCE.sub('',query).strip()
         return query,None,host
-    elif follow is not None and not source and CITY.fullmatch(clean) and clean.casefold() not in ('нет','отмена','стоп','да','спасибо'):
-        city,host=re.sub('^(?:в|во) ','',clean,flags=re.I),follow
     else:return None
+    return weather_query(city,host)
+
+
+def city_reply(text,host):
+    # Free text is not evidence of a location. Keep a bare candidate local until reviewed.
+    city=re.sub(r'^(?:в|во|город) ', '', ' '.join(text.split()),flags=re.I)
+    if not CITY.fullmatch(city) or (' ' in city and not all(w[0].isupper() for w in city.split())):
+        return None
+    query=weather_query(city,host)
+    return query if query[1] else None
+
+
+def weather_query(city,host):
     if not CITY.fullmatch(city) or not public(city) or re.search(r'\b(?:здесь|улице|у меня|через|на|и)\b',city,re.I):
         return '','',host
     if city.casefold() in {'москву','москве','москва','москвы'}:city='Москва'

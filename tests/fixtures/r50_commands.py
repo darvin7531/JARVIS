@@ -244,8 +244,14 @@ class Commands(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.send.await_count,2*i+2)
             post.assert_not_awaited();cloud.assert_not_awaited();self.assertEqual(self.charges,0)
             self.assertIsNone(self.bot.search_review)
+            city=(await panel('Узнай погоду'))['clarify']
+            self.assertIn('lookup',await panel('Казань',clarify=city))
+            await self.bot.receive(r46_gateway.update(51,'Узнай погоду'))
+            await self.bot.receive(r46_gateway.update(52,'Казань'))
+            self.assertIn('Подтверждаю поиск',self.send.await_args.args[2])
+            post.assert_not_awaited();cloud.assert_not_awaited()
             self.assertIsNone(await panel('Объясни, как работает Redis'))
-            await self.bot.receive(r46_gateway.update(51,'Погода в Казани'))
+            await self.bot.receive(r46_gateway.update(53,'Погода в Казани'))
             post.assert_awaited_once();self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Казани')
 
     async def test_reply_targets_only_the_live_telegram_search_prompt(self):

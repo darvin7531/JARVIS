@@ -4,6 +4,7 @@ import re
 from urllib.parse import quote_plus
 
 import basic_tools
+import chat_news
 import interests
 import focus
 import web_discovery as web
@@ -47,9 +48,36 @@ def modules(db):
     return dict(db.execute('SELECT name,steps FROM owner_modules ORDER BY name'))
 
 
-def local(text,db,tickets,session,*,chat=None,follow=None):
-    if match:=transform(text):
-        return dict(reply=run([match[0]],match[1]))
+def route(text,*,follow=None,confirming=False):
+    """Classify only the owner's current text. Session rights stay with the transport."""
+    key=' '.join(text.casefold().rstrip('?!., ').split())
+    if follow is not None or confirming:
+        if key in ('нет','не надо','не нужно','отмена','отмени','отмени поиск','стоп','передумал','спасибо'):
+            return 'reply','Поиск отменён.'
+    if key in ('покажи очередь','мои задания','что в очереди'):return 'queue',None
+    if key in ('мои задачи','покажи задачи'):return 'tasks',None
+    if key in ('покажи лимиты','сколько осталось токенов','остаток токенов'):return 'limits',None
+    if match:=transform(text):return 'transform',match
+    if request:=chat_news.intent(text):return 'news',request
+    if query:=web.question(text):return 'search',query
+    if follow is not None:
+        if query:=web.city_reply(text,follow):return 'city',query
+        return 'reply','Не удалось определить город. Поиск не запускал. Напишите, например, «Погода в Казани».'
+    if confirming and key in ('да','ок','хорошо','подтверждаю'):
+        return 'retry',None
+    return None,None
+
+
+async def limits(core):
+    usage=(await core('ctl.summary',{}))['usage']
+    lines=[]
+    for k,label in (('inference','Токены'),('tool','Инструменты')):
+        used,cap=usage[k]['used'],usage[k]['limit']
+        lines.append(f'{label}: учтено {used}'+(f', осталось {max(0,cap-used)} из {cap}' if cap is not None else ''))
+    return '\n'.join(lines)
+
+
+def local(text,db,tickets,session,*,chat,request=None,automatic=True):
     if m:=MODULE.fullmatch(text):
         found=existing(db,m[1].casefold(),m[2].strip())
         return dict(reply=found) if found else None
@@ -67,7 +95,7 @@ def local(text,db,tickets,session,*,chat=None,follow=None):
     if text.casefold().startswith(('/модул','/запусти','/удали модуль')):
         return dict(reply='Команды: /модули · /запусти имя: данные · /модуль имя: описание · /удали модуль имя')
 
-    if request:=web.question(text,follow):
+    if request:
         query,city,host=request
         if city=='':
             return dict(reply=web.preview(db,request)[0],clarify=tickets.issue(session,'guide.city',(chat,host)))
@@ -75,7 +103,7 @@ def local(text,db,tickets,session,*,chat=None,follow=None):
             return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
                         lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
         reply,lookup=web.preview(db,request)
-        if lookup and web.automatic(db,query):return dict(search=lookup)
+        if automatic and lookup and web.automatic(db,query):return dict(search=lookup)
         return dict(reply=reply,lookup=tickets.issue(session,'guide.lookup',lookup)) if lookup else dict(reply=reply)
 
 
