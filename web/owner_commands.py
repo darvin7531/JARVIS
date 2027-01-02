@@ -138,12 +138,13 @@ async def lookup(core,sessions,selection,text,lookup,*,bind=None):
         save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection)
     if kind=='search':result=await web.answer(core,sessions.db,query,prefs)
     else:result=dict(reply=await current_weather(core,query))
+    prices=result.pop('prices',None)
     if not selection:return result
     reply=result['reply']
     def remember(chat,seq):
         if bind:bind(chat)
         if kind=='search':
-            search_context.record(sessions.db,chat,seq,query[0],query[2],prefs,int(bind is not None))
+            search_context.record(sessions.db,chat,seq,query[0],query[2],prefs,int(bind is not None),prices)
     try:
         meta=save(reply,0,owner_only=True,plain=False,on_turn=remember)
     except (ValueError,sqlite3.Error):

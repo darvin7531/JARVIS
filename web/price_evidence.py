@@ -81,10 +81,11 @@ def summary(topic,offers):
         sample.setdefault(tuple(host.split('.')[-2:]),(price,url))
     if not sample:return None
     count = len(sample)
+    total = sum(price for price,_ in sample.values())
     if count==1:
         result = 'Только одно предложение. Недостаточно данных для средней цены.'
     else:
-        mean = sum(price for price,_ in sample.values())/count
+        mean = total/count
         result = f'Средняя цена по выборке ({count}): ≈ {mean:.0f} ₽. Это не средняя цена по рынку.'
     if date:=DATE.search(topic):result = f'Цены на {date[1]}. '+result
-    return count,'\n'.join([result,*(f'{price} ₽ — {url}' for price,url in sample.values())])
+    return total,count,'\n'.join([result,*(f'{price} ₽ — {url}' for price,url in sample.values())])

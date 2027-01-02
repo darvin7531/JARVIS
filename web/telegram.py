@@ -292,6 +292,9 @@ class Telegram:
             if prompt_reply and (not review or (not kind and not confirm)):
                 kind,value='reply','Поиск не запущен. Повторите запрос отдельным сообщением.'
                 confirm=False
+            if kind=='comparison':
+                search_context.save_comparison(self.sessions,selection,text,value,commit)
+                return
             if kind or confirm:
                 pending=saved=None
                 prompt=review.text if review and (confirm or kind=='retry') else text
@@ -300,7 +303,7 @@ class Telegram:
                     config = await checked('provider',{})
                     require(self.status(config)['ready'],'stale_review')
                 require(self.channel()['offset']<=uid,'stale_review')
-                search_context.clear(self.db,selection)
+                if kind not in ('search','retry') and not confirm:search_context.clear(self.db,selection,1)
                 if kind!='news' or value[0] in ('news','sources','filtered','saved','refresh'):
                     # No chat transcript, tool output or quote goes to a model for a headline lookup.
                     def claim():

@@ -69,7 +69,10 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             require(chat==data['session'],'stale_review')
         selection=data['session']
         kind,value=commands.route(text,telegram.sessions,selection,follow=follow) if not text.startswith('/') else (None,None)
-        if kind or text.startswith('/'):search_context.clear(jobs.db,selection)
+        if kind=='comparison':
+            meta=search_context.save_comparison(telegram.sessions,selection,text,value)
+            return dict(reply=value,session=meta)
+        if (kind and kind!='search') or text.startswith('/'):search_context.clear(jobs.db,selection)
         if kind=='reply':return dict(reply=value)
         if kind=='transform':return dict(reply=commands.run([value[0]],value[1]))
         if kind=='limits':return dict(reply=await commands.limits(core))

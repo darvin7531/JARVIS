@@ -358,8 +358,8 @@ async def answer(core,db,request,prefs):
     if prices:
         sample=price_evidence.summary(topic,offers)
         if sample:
-            count,reply=sample
-            return dict(outcome='evidence' if count>=2 else 'partial',reply=reply)
+            total,count,reply=sample
+            return dict(outcome='evidence' if count>=2 else 'partial',reply=reply,prices=(total,count))
         if distribution:return dict(outcome='partial',reply=distribution)
         return dict(outcome='unverified',reply='Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.')
     return dict(outcome='unverified',reply='Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.')

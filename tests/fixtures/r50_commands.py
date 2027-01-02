@@ -143,6 +143,25 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sessions.handle('session.open',dict(id=room))['turns'][-1]['reply'],text)
         self.assertEqual((self.post.await_count,self.read.await_count,self.charges,self.batches),(2,2,4,1))
 
+    async def test_comparison_refuses_mismatched_products_dates_and_missing_offers(self):
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        url='https://shop.example/ram'
+        hits=json.dumps(dict(results=[dict(title='DDR4 DDR5 память',url=url)]))
+        with patch('research.post',return_value=hits) as post,patch('research.document') as read:
+            for question,card in [('Цена DDR5 32 ГБ','DDR5 32 ГБ — 4800 ₽'),
+                                  ('Цена DDR4 32 ГБ на 1 января 2027','DDR4 32 ГБ 1 января 2027 — 4800 ₽'),
+                                  ('А 32?','Цена не указана')]:
+                key=dict(id=None,revision=0,context=False)
+                for text,body in [('Цена DDR4 16 ГБ','DDR4 16 ГБ — 3200 ₽'),(question,card)]:
+                    read.return_value=(url,'text/plain',body)
+                    result=await self.call('local',text=text,session=key.copy())
+                    key.update(id=result['session']['id'],revision=result['session']['revision'])
+                answer=await self.call('local',text='Что выгоднее?',session=key.copy())
+                self.assertIn('две сопоставимые цены',answer['reply'])
+                self.assertNotIn('₽',answer['reply'])
+            self.assertEqual((post.await_count,read.await_count,self.batches),(6,6,0))
+
     async def test_telegram_followup_uses_last_product_not_previous_weather_or_other_chats(self):
         self.search_endpoint()
         self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
