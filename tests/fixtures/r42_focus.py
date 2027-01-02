@@ -218,6 +218,13 @@ def exercise(page,ok,post,state,restart,login,origin):
     expect(result).to_contain_text('+6°')
     expect(result).to_contain_text('https://cloud.example/current')
     page.screenshot(path='target/r51-discovery.png')
+    saved=ok('session.open',id=chat['id'])['turns'][-1]
+    assert saved['text']=='Какая сейчас погода в Москве?' and 'https://cloud.example/current' in saved['reply']
+    draft.fill('А завтра?')
+    draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('погода завтра Москва')
+    page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()
+    print('Search context TLS: approved result saved and tomorrow scoped to Moscow without dispatch')
     after_search=ok('ctl.summary')['usage']
     assert before_search['inference']==after_search['inference']
     assert before_search['tool']['used']+2==after_search['tool']['used']

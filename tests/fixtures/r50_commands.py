@@ -39,6 +39,91 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.db:
             focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
 
+    async def test_saved_local_weather_followups_reopen_and_never_use_page_as_prompt(self):
+        import focus
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        key=dict(id=None,revision=0,context=False)
+        async def send(text):
+            result=await self.call('local',text=text,session=key.copy())
+            self.assertIn('session',result or {})
+            meta=result['session'];key.update(id=meta['id'],revision=meta['revision'])
+            return result['reply']
+        url='https://yandex.ru/pogoda/test'
+        hits=json.dumps(dict(results=[dict(title='Погода в Москве и Казани',url=url)]))
+        body='Москва, погода сейчас +3°. Маркер SECRET.\nТула, завтра +30°.\nМосква, завтра +7°.\nКазани завтра +9°.'
+        with patch('research.post',return_value=hits) as post,patch('research.document',return_value=(url,'text/plain',body)):
+            first=await send('Погода в Москве на Яндексе')
+            self.assertIn(url,first);self.assertIn('+3°',first)
+            self.db.close();self.open()
+            self.assertIn('+7°',await send('А завтра?'))
+            self.assertEqual(post.await_args.args[1]['q'],'погода завтра Москва site:yandex.ru')
+            other=await self.call('local',text='А в другом городе?',session=key.copy())
+            self.assertIn('clarify',other);self.assertEqual(post.await_count,2)
+            result=await self.call('local',text='Казани',session=key.copy(),clarify=other['clarify'])
+            self.assertIn('Казани',result['reply']);self.assertIn('завтра',result['reply'])
+            result=await self.call('lookup',ticket=result['lookup'])
+            self.assertIn('+9°',result['reply']);self.assertIn('session',result)
+            self.assertEqual(post.await_args.args[1]['q'],'погода завтра Казани site:yandex.ru')
+            self.assertNotIn('SECRET',str(post.await_args_list))
+            saved=self.sessions.handle('session.open',dict(id=key['id']))
+            self.assertEqual([r['text'] for r in saved['turns']],['Погода в Москве на Яндексе','А завтра?','Казани'])
+            self.assertTrue(all(r['tokens']==0 and r['model']=='JARVIS / web_search' for r in saved['turns']))
+            self.assertEqual(saved['turns'][0]['reply'],first)
+            with self.assertRaisesRegex(ValueError,'session_stale'):await self.call('local',text='А завтра?',session=key)
+            key['revision']=saved['revision']
+            local={'destination':dict(kind='local',model='lab'),'class':'public','text':'Другой вопрос'}
+            self.sessions.begin(local,dict(key,context=True));self.assertNotIn('history',local)
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
+            await self.call('local',text='А завтра?',session=key)
+            self.assertEqual((post.await_count,self.charges,self.batches),(3,6,0))
+            self.sessions.handle('session.delete',dict(id=key['id'],revision=key['revision']))
+            self.assertFalse(self.sessions.listing('SECRET'))
+
+    async def test_telegram_followup_uses_last_product_not_previous_weather_or_other_chats(self):
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        async def send(uid,text):
+            event=r46_gateway.update(uid,text)
+            await self.bot.receive(event);await self.bot.receive(event)
+        with patch('telegram.cloud_chat.enqueue') as cloud,patch('research.post',return_value='{"results":[]}') as post:
+            await send(41,'Погода в Москве')
+            await send(42,'А в Казани?')
+            self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Казани')
+            await send(43,'средняя цена DDR4 16 ГБ на 1 января 2027')
+            await send(44,'А если 32 ГБ?')
+            self.assertEqual(post.await_args.args[1]['q'],'средняя цена DDR4 32 ГБ 1 января 2027')
+            await send(45,'А 64?')
+            self.assertEqual(post.await_args.args[1]['q'],'средняя цена DDR4 64 ГБ 1 января 2027')
+            room=self.bot.channel()['room']
+            turns=self.sessions.handle('session.open',dict(id=room))['turns']
+            self.assertEqual(len(turns),5);self.assertEqual(turns[-1]['reply'],self.send.await_args.args[2])
+            await self.bot.flush();self.assertEqual(self.send.await_count,5)
+            self.assertFalse(self.db.execute('SELECT 1 FROM telegram_outbox').fetchone())
+            await self.call('local',text='А 32?',session=dict(id=None,revision=0,context=False))
+            await send(46,'А завтра?')
+            await send(47,'Посчитай 2+3')
+            await send(48,'А 128?')
+            self.assertEqual((post.await_count,self.charges),(5,5));self.assertFalse(self.jobs.rows())
+            self.assertNotIn('DDR4',str(cloud.await_args_list))
+
+    async def test_automatic_agent_search_can_be_refined_without_second_generation(self):
+        import agent,cloud_chat
+        request=self.agent_search();self.query='цена DDR4 16 ГБ'
+        runner=agent.Agent(self.jobs.extensions)
+        state=await cloud_chat.start(runner,self.sessions,self.jobs.core,'owner',dict(request,autonomous=True))
+        await runner.worker
+        saved=state['saved'];key=dict(id=saved['id'],revision=saved['revision'],context=False)
+        result=await self.call('local',text='А если 32 ГБ?',session=key)
+        self.assertIn('session',result or {})
+        self.assertEqual(self.post.await_args.args[1]['q'],'цена DDR4 32 ГБ')
+        self.assertEqual(self.batches,1)
+
     async def test_granted_telegram_weather_then_dated_price_and_replay(self):
         self.search_endpoint()
         self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
