@@ -261,9 +261,13 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
     const event=events.at(-1);
     const card=panel(h(`[${events.length}] ${event.label}`));
     if(coordinator){card.id='plan-decision';card.tabIndex=-1}
+    if(event.check)card.append(muted('Что проверяет агент'),el('strong',{},event.check));
+    if(event.source)card.append(muted('Источник · адрес не передаётся модели автоматически'),pre(event.source),
+      muted('Оставьте один непрерывный фрагмент страницы. После передачи модель оценит данные и ответит или предложит новый поиск.'));
     if(status==='review'){
       const page=event.name==='browser';
-      card.append(muted(page?'Адрес страницы':'Аргументы для инструмента'),pre(page?JSON.parse(event.arguments).url:event.arguments));
+      if(event.check)card.append(muted('Запрос поисковику'),pre(JSON.parse(event.arguments).query));
+      else card.append(muted(page?'Адрес страницы':'Аргументы для инструмента'),pre(page?JSON.parse(event.arguments).url:event.arguments));
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
       if(event.needs_tab){
         card.append(muted(event.read_failed?
@@ -299,6 +303,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
       draft.oninput=()=>consent.checked=false;
       function share(){
         if(!draft.value.trim()){draft.focus();return toast('Оставьте фрагмент для модели или остановите задание.')}
+        if(event.source&&!event.result.includes(draft.value))return toast('Выберите текст без изменений из исходной страницы.');
         if(!consent.checked){consent.focus();return toast('Подтвердите отправку публичного фрагмента.')}
         consent.checked=false;
         return {...request(),text:draft.value,class:'public'};

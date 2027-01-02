@@ -300,7 +300,7 @@ def dated_range(topic,raw,mime):
     return None
 
 
-async def answer(core,db,request,prefs,*,standing=False):
+async def answer(core,db,request,prefs,*,standing=False,check=None):
     query,city,host=request
     topic=query.partition(' site:')[0]
     def current():
@@ -338,7 +338,7 @@ async def answer(core,db,request,prefs,*,standing=False):
     if hits is None:return dict(outcome='search_failed',reply='Поисковик не ответил. Проверьте доступность обычного веб-поиска.')
     candidates=ranked(hits,terms,host,None if future else city,prices=prices)
     note=''
-    if not candidates and standing and needed and not host and not (city or prices):
+    if not candidates and not check and standing and needed and not host and not (city or prices):
         retry=source_check.alternate(topic)
         if retry and automatic(db,retry):
             hits=await search(retry)
@@ -367,6 +367,11 @@ async def answer(core,db,request,prefs,*,standing=False):
         except (ValueError,OSError):continue
         await active()
         try:
+            if check:
+                # A candidate for owner review, not a verified answer or an automatic model observation.
+                _,excerpt,_=research.extract(raw,mime,topic+' '+check)
+                if not terms.intersection(words(excerpt)) or re.search(r'капч|captcha|проверка браузера|access denied',excerpt,re.I):continue
+                return dict(outcome='excerpt',reply=excerpt,source=url)
             if prices:
                 if not distribution and (summary:=dated_range(topic,raw,mime)):
                     distribution=f'{summary} Это порог для половины моделей, не средняя цена.\nИсточник: {url}'
@@ -403,7 +408,7 @@ async def answer(core,db,request,prefs,*,standing=False):
         return single
     if candidates and not read:
         return dict(outcome='pages_unavailable',reply=note+'Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.')
-    if prices:
+    if prices and not check:
         sample=price_evidence.summary(topic,offers)
         if sample:
             total,count,reply,cards=sample

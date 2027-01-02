@@ -47,8 +47,15 @@ def record(db,chat,seq,query,host,policy,channel=0,prices=None,fact=None):
                                           now+900,json.dumps(samples) if samples else None,json.dumps(facts) if facts else None))
 
 
+def with_sources(answer,events):
+    # Resolve links locally after synthesis; a source URL isn't part of the reviewed excerpt.
+    links=[f"[{i}] {e['source']}" for i,e in enumerate(events,1)
+           if e.get('source') and 'shared' in e and f'[{i}]' in answer]
+    return answer+'\n\nИсточники:\n'+'\n'.join(links) if links else answer
+
+
 def agent(db,chat,seq,event,channel=0):
-    if event and event['name']=='web_search' and event['auto'] and event.get('plan'):
+    if event and event['name']=='web_search' and event['auto'] and event.get('plan') and not event.get('check'):
         record(db,chat,seq,json.loads(event['arguments'])['query'],'',event['plan'],channel,event.get('prices'),event.get('fact'))
 
 
@@ -87,7 +94,7 @@ PLACE=re.compile(r'а (?:в|во) (.+)',re.I)
 def constrained(goal,args):
     """Never recover constraints from prior turns, attached context or a worker prompt."""
     import web_discovery as web
-    if not (type(args) is dict and set(args)=={'query'} and web.safe_query(args['query']) and web.safe_query(goal)):
+    if not (type(args) is dict and set(args) in ({'query'},{'query','check'}) and web.safe_query(args['query']) and web.safe_query(goal)):
         return args  # The normal proposal validator must still reject invalid input.
     query=args['query']
     for field in (CAPACITY,web.DATE):
@@ -101,7 +108,7 @@ def constrained(goal,args):
             def key(value):return value.casefold().replace(' ','').replace('гб','gb')
             if sorted(map(key,wanted))!=sorted(map(key,proposed)):return None
     if not web.safe_query(query):return None
-    return dict(query=query)
+    return dict(args,query=query)
 
 
 def samples(row,chat,channel):

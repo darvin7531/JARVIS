@@ -10,7 +10,7 @@ import time
 import job_results
 import research
 from watch import Watches
-from agent import Agent, encoded
+from agent import Agent, encoded, identity_for
 from autonomy import Autonomy
 from checkpoints import pause, recover, resume
 from extensions import require
@@ -473,7 +473,7 @@ class Jobs:
             for event in agent.state['events']:
                 item = catalog[event['name']][1]
                 args = json.loads(event['arguments'])
-                agent.seen.add(encoded([item,args]))
+                agent.seen.add(identity_for(item,args))
                 if 'shared' in event:
                     agent.observations.append(dict(name=event['name'],arguments=args,result=event['shared']))
             if decision == 'approve':

@@ -1210,6 +1210,9 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state['status'],'share',state.get('error'))
         self.assertTrue(state['events'][0]['auto']);self.assertIn(plans[0],state['events'][0]['check'])
         self.assertEqual((self.charges,len(calls)),(2,1))
+        with self.assertRaisesRegex(ValueError,'invalid_request'):
+            await decide('share',text='Выдуманная цитата',**{'class':'public'})
+        self.assertEqual(len(calls),1)
         await decide('share',text=excerpts[0],**{'class':'public'})
         self.assertEqual(state['status'],'review');self.assertEqual(self.charges,2)
         self.assertEqual(state['events'][-1]['check'],plans[1])
@@ -1432,6 +1435,9 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         async def propose(query):
             return await ext.propose(self.core,'owner',dict(builtin='web_search'),dict(query=query),purpose='agent.approve')
         with patch('research.post') as post:
+            for check in ('','x'*241,'строка\nстрока',None,True):
+                with self.assertRaisesRegex(ValueError,'invalid_search'):
+                    await ext.propose(self.core,'owner',dict(builtin='web_search'),dict(query='музей',check=check),purpose='agent.approve')
             with self.assertRaises(ValueError):await propose('пароль от почты')
             review=await propose('открытие катка')
             with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))

@@ -38,7 +38,7 @@ async def exercise(state):
     url = 'http://127.0.0.1:11434/v1'
     await core('save_provider', dict(kind='local', base_url=url, max_output=256, limit=100000,
         models=dict.fromkeys(('t1','t2','t3'), name), allow_public=True))
-    await core('ctl.budget', dict(kind='tool', expected=0, limit=5, offline=True))
+    await core('ctl.budget', dict(kind='tool', expected=0, limit=7, offline=True))
     await core('ctl.register', dict(host='lab'))
     await core('ctl.note.add', dict(host='lab', text='Atlas launch code is 74623.', public=True))
     agent = Agent(Extensions(state, 'http://127.0.0.1:8787'))
@@ -299,6 +299,39 @@ async def exercise(state):
         assert event['name']=='web_search' and 'моск' in query.casefold() and not event['auto'],event
         assert (await core('ctl.summary',{}))['usage']['tool']==paid['tool']
         print('R51 hosted model: selected web_search from memory, tasks and web_search; no dispatch:',query)
+        probe.forget()
+        # Real native choice and synthesis, but never dispatch to an external site.
+        from unittest.mock import patch
+        goal=('Research the current public admission rules for the Nivora fellowship online. '
+              'State the evidence you need in the optional check field. Which profession is eligible? '
+              'Use only the reviewed excerpt and cite it as [1].')
+        probe=Agent(agent.extensions)
+        await probe.prepare(core,'hosted',dict(public,goal=goal))
+        probe.call['text']=goal
+        probe.save_turn=lambda *_:None
+        before=(await core('ctl.summary',{}))['usage']
+        choice=probe.launch(core);await probe.worker
+        if asyncio.current_task().cancelling():raise asyncio.CancelledError
+        assert choice['status']=='review',choice
+        event,=choice['events']
+        query=json.loads(event['arguments'])['query']
+        assert event['name']=='web_search' and 'nivora' in query.lower() and event.get('check'),event
+        url='https://rules.example/admission'
+        excerpt='Nivora fellowship: only astronomers can apply.'
+        hits=json.dumps(dict(results=[dict(url=url,title='Nivora fellowship eligibility rules')]))
+        with patch('research.post',return_value=hits),patch('research.document',return_value=(url,'text/plain',excerpt)):
+            await probe.handle(core,'hosted','agent.approve',dict(id=choice['id'],ticket=choice['ticket']))
+            await probe.worker
+        assert choice['status']=='share' and event['result']==excerpt,choice
+        await probe.handle(core,'hosted','agent.share',dict(id=choice['id'],ticket=choice['ticket'],
+                           text=excerpt,**{'class':'public'}))
+        await probe.worker
+        if asyncio.current_task().cancelling():raise asyncio.CancelledError
+        assert choice['status']=='done' and 'astronom' in choice['answer'].lower() and '[1] '+url in choice['answer'],choice
+        after=(await core('ctl.summary',{}))['usage']
+        assert after['tool']['used']==before['tool']['used']+2
+        assert after['inference']['used']==before['inference']['used']+choice['tokens']
+        print('Investigation hosted: native plan, reviewed synthetic page, cited answer:',event['check'],choice['answer'])
         probe.forget()
     finally:
         await queue.close(None)

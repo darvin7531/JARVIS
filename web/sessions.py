@@ -362,6 +362,9 @@ def deliver(db, job,lookup=None):
                    (work['chat'],work['seq']))
     elif rows[-1]['status']=='done':
         reply = reports[-1]['answer']
+        if any(e.get('source') for e in first.get('events',[])):
+            reply=search_context.with_sources(reply,first['events'])
+            db.execute("UPDATE turns SET model='JARVIS / web_search' WHERE chat=? AND seq=?",(work['chat'],work['seq']))
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
     elif rows[0]['error'] in ('tool_budget','local_only','watch_paused','agent_expired','search_failed'):
