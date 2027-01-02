@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import time
+import threading
 from urllib.parse import parse_qs
 from playwright.sync_api import expect
 
@@ -12,6 +13,8 @@ TOPIC='Godot'
 questions=['Как сделать освещение в Godot?', 'Разрабатываю игру на Godot',
            'Завтра нужно подготовить демонстрацию проекта Vega', 'Мне больше не интересен Godot']
 queries=[]
+reading=threading.Event()
+release=threading.Event()
 version=0
 
 
@@ -216,8 +219,16 @@ def exercise(page,ok,post,state,restart,login,origin):
     expect(page.locator('.guide-answer').last).to_contain_text('погода сейчас Москва')
     assert ok('ctl.summary')['usage']==before_search
     page.click('#guide-lookup')
-    result=page.locator('.guide-answer').last
-    expect(result).to_contain_text('+6°')
+    try:
+        assert reading.wait(6),'page not requested'
+        draft.fill('Посчитай 12+5');draft.press('Enter')
+        expect(page.locator('.guide-answer').last).to_have_text('17',timeout=3000)
+        assert ok('session.open',id=chat['id'])['turns'][-1]['jobs']
+    finally:release.set()
+    result=page.locator('.guide-answer').filter(has_text='+6°')
+    expect(result).to_have_count(1,timeout=10000)
+    expect(page.locator('.guide-answer').last).to_have_text('17')
+    print('Nonblocking search TLS: arithmetic answered before page release; original turn updated')
     expect(result).to_contain_text('https://cloud.example/current')
     page.screenshot(path='target/r51-discovery.png')
     saved=ok('session.open',id=chat['id'])['turns'][-1]

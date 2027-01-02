@@ -39,6 +39,51 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         with self.db:
             focus.store(self.db,dict(focus.get(self.db),endpoint='https://index.example/search'))
 
+    async def test_slow_search_releases_telegram_and_keeps_both_turns(self):
+        import asyncio
+        self.agent_search();started=asyncio.Event();resume=asyncio.Event()
+        async def hold(url,limit):
+            started.set();await resume.wait()
+            return url,'text/plain','Открытие катка в пятницу.'
+        self.read.side_effect=hold
+        core=self.jobs.core
+        async def checked(op,args):
+            if op=='panel.batch':
+                self.assertNotIn('катка',str(args));self.assertNotIn('пятницу',str(args))
+                self.batches+=1;return [dict(text='Второй ответ',tokens=7)]
+            return await core(op,args)
+        self.bot.core=self.jobs.core=checked
+        first=r46_gateway.update(41,'Найди в интернете открытие катка')
+        admission=asyncio.create_task(self.bot.receive(first))
+        try:
+            done,_=await asyncio.wait([admission],timeout=1)
+            self.assertIn(admission,done,'poll blocked on page read')
+            await admission
+            self.post.assert_not_awaited()
+            room=self.bot.channel()['room']
+            job,=self.jobs.rows();self.jobs.claim(self.jobs.get(job['id']))
+            await asyncio.wait_for(started.wait(),2)
+            await self.bot.receive(r46_gateway.update(42,'Посчитай 12+5'))
+            self.assertEqual(self.send.await_args.args[2],'17')
+            second=r46_gateway.update(43,'Объясни радугу')
+            await self.bot.receive(second);await self.bot.receive(second)
+            turns=self.sessions.handle('session.open',dict(id=room))['turns']
+            self.assertEqual([t['text'] for t in turns],['Найди в интернете открытие катка','Объясни радугу'])
+            self.assertTrue(all(t.get('jobs') for t in turns));self.assertEqual(self.batches,0)
+        finally:
+            resume.set();await admission
+            if self.jobs.worker:await self.jobs.worker
+        await self.bot.flush();self.assertIn('пятницу',self.send.await_args.args[2])
+        self.assertEqual(self.send.await_count,2)
+        key,=turns[1]['jobs'];self.jobs.claim(self.jobs.get(key));await self.jobs.worker
+        self.db.close();self.open()
+        await self.bot.receive(first);await self.bot.receive(second);await self.bot.flush();await self.bot.flush()
+        self.assertEqual(self.send.await_count,3);self.assertEqual(self.send.await_args.args[2],'Второй ответ')
+        a,b=self.sessions.handle('session.open',dict(id=room))['turns']
+        self.assertIn('пятницу',a['reply']);self.assertEqual(b['reply'],'Второй ответ')
+        self.assertEqual((a['tokens'],b['tokens'],self.batches,self.charges),(0,7,1,2))
+        self.post.assert_awaited_once();self.read.assert_awaited_once()
+
     async def test_saved_local_weather_followups_reopen_and_never_use_page_as_prompt(self):
         import focus
         self.search_endpoint()

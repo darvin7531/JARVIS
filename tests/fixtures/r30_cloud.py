@@ -74,6 +74,8 @@ class Peer(http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type','text/html; charset=utf-8')
             self.end_headers()
+            if self.path=='/current':
+                r42_focus.reading.set();assert r42_focus.release.wait(9)
             body={'/current':'Москва, погода сейчас: облачно. Температура воздуха +6°.',
                   '/ram16':'DDR4 16 ГБ — 3200 ₽','/ram32':'DDR4 32 ГБ — 4800 ₽'}[self.path]
             self.wfile.write(f'<p>{body}</p>'.encode())
