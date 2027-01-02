@@ -151,6 +151,21 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert set(polls[first:]) == {103}
     status = linked()
     assert sent == [reply]
+    receipt=status['deliveries'][0]
+    assert receipt['status']=='accepted' and receipt['chat']==saved['id'] and receipt['seq']==1
+    page.goto(panel_url)
+    page.wait_for_selector('#session-new:enabled',state='attached')
+    r46_ui.settings(page,'security')
+    panel=page.locator('#telegram')
+    r46_ui.expect(panel).to_contain_text('Принято Telegram')
+    assert ANSWER not in panel.inner_text()
+    panel.get_by_role('button',name='Открыть ответ',exact=True).scroll_into_view_if_needed()
+    page.screenshot(path='target/r46-receipt.png')
+    panel.get_by_role('button',name='Открыть ответ',exact=True).click()
+    r46_ui.expect(page.locator('.thread .reply .bubble').last).to_have_text(ANSWER)
+    page.goto('about:blank')
+    assert sent==[reply] and len(peer.seen)==calls+3
+    print('Telegram receipt: opened saved turn after restart without inference or a second send')
 
     push(103, QUESTION, reply_to_message=dict(reply, text='Подменённая цитата'))
     wait(lambda: 104 in polls, 'altered quote not acknowledged')

@@ -104,6 +104,8 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             turns=self.sessions.handle('session.open',dict(id=room))['turns']
             self.assertEqual(len(turns),5);self.assertEqual(turns[-1]['reply'],self.send.await_args.args[2])
             await self.bot.flush();self.assertEqual(self.send.await_count,5)
+            latest=self.bot.status()['deliveries'][0]
+            self.assertEqual((latest['kind'],latest['status'],latest['chat'],latest['seq']),('reply','accepted',room,5))
             self.assertFalse(self.db.execute('SELECT 1 FROM telegram_outbox').fetchone())
             await self.call('local',text='А 32?',session=dict(id=None,revision=0,context=False))
             await send(46,'А завтра?')

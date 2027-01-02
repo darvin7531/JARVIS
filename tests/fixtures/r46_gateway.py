@@ -496,6 +496,44 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((token,chat),(TOKEN,USER))
         self.assertNotRegex(text,'private|sensitive|news.example')
 
+    async def test_reply_receipts_survive_failures_and_are_bound_to_the_saved_turn(self):
+        for uid,error,outcome in ((41,'telegram_rejected','rejected'),(42,'telegram_unavailable','unknown'),(43,None,'accepted')):
+            event=update(uid,'private request')
+            await self.bot.receive(event)
+            for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+                self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='private result',tokens=7))
+            async def transport(*args):
+                self.assertFalse(self.db.in_transaction)
+                self.assertEqual(self.bot.status()['deliveries'][0]['status'],'unknown')
+                if error:raise ValueError(error)
+                return 555
+            self.send.side_effect=transport
+            if error:
+                with self.assertRaisesRegex(ValueError,error):await self.bot.flush()
+            else:await self.bot.flush()
+            self.db.close();self.open()
+            await self.bot.receive(event);await self.bot.flush()
+            history=(await self.api('status'))['deliveries']
+            self.assertNotIn('private',str(history))
+            self.assertEqual(len(history),uid-40)
+            self.assertEqual(history[0]['status'],outcome)
+            self.assertEqual((history[0]['chat'],history[0]['seq']),(self.bot.channel()['room'],uid-40))
+            self.assertEqual(self.send.await_count,uid-40)
+        chat=self.sessions.get(history[0]['chat'])
+        self.sessions.handle('session.delete',dict(id=chat['id'],revision=chat['revision']))
+        self.assertEqual((await self.api('status'))['deliveries'],[])
+
+    async def test_unlink_during_send_discards_even_a_late_acceptance(self):
+        await self.bot.receive(update(41,'question'))
+        for key in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='reply',tokens=1))
+        async def unlink(*args):
+            await self.api('unlink');return 991
+        self.send.side_effect=unlink
+        await self.bot.flush()
+        self.assertEqual((await self.api('status'))['deliveries'],[])
+        self.send.assert_awaited_once()
+
     async def test_dropped_send_is_not_replayed(self):
         await self.bot.receive(update(41,'question'))
         for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
