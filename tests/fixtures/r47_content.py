@@ -29,6 +29,36 @@ class Content(unittest.IsolatedAsyncioTestCase):
         notice(self.db,topic,[dict(text=reply,url=source)],now)
         return delivery.notice_marker(self.db)
 
+    async def test_russian_digest_groups_commits_and_keeps_source_identity(self):
+        import initiative,focus,json
+        url='https://github.com/acme/atlas/commits/main/'
+        news='https://news.example/ai'
+        raw=['fix(compaction): keep persisted messages when the context overflows',
+             'fix(compaction): handle session_id when the lock is busy',
+             'test(compaction): simulate lock contention on isolated hosts']
+        rows=[dict(text=t,url=url) for t in raw]+[dict(text='Эксперт рассказал о новых моделях ИИ',url=news)]
+        rule=dict(topic='Atlas',initiative=focus.plan(focus.DEFAULT,'Atlas'))
+        with self.db:
+            self.db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('a',1,?,1)",(json.dumps(rule),))
+            self.db.execute("INSERT INTO initiatives(id,until) VALUES('a',?)",(30*initiative.DAY,))
+            for hour in (7,9):
+                initiative.record(self.db,'a',rule,dict(level='digest',updates=rows),hour*3600)
+                initiative.deliver(self.db,9*3600)
+        chat,=self.sessions.listing('')
+        saved=self.sessions.handle('session.open',dict(id=chat['id']))['turns']
+        self.assertEqual(len(saved),2)
+        ids=[]
+        marker,body=content.notice(self.db,0,True,included=ids)
+        self.assertEqual(len(ids),2);self.assertEqual(body.count(url),1);self.assertEqual(body.count(news),1)
+        self.assertIn(rows[-1]['text'],body)
+        for text in (saved[0]['reply'],body):
+            self.assertNotRegex(text,'fix\\(|test\\(|persisted messages|session_id')
+            self.assertIn('сжат',text.casefold());self.assertIn('блокиров',text.casefold())
+            self.assertIn('тест',text.casefold());self.assertIn('переполн',text.casefold())
+        self.assertEqual(saved[0]['original'],'\n\n'.join(raw))
+        self.assertEqual(content.notice(self.db,marker,True),(marker,None))
+        self.assertNotIn('сжат',content.notice(self.db,0,False)[1])
+
     def test_digest_cursor_and_preview_do_not_consume(self):
         old = self.add('Old','previous')
         self.add('Сводка · Orion','Release 2.0\nПроверьте совместимость.')

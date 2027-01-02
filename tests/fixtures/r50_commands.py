@@ -513,6 +513,39 @@ class Commands(unittest.IsolatedAsyncioTestCase):
                     selected=cloud_chat.public_tools(self.db),session=dict(id=None,revision=0,context=False),
                     destination=dict(kind='openai',base_url=self.config['base_url'],model='lab'),**{'class':'public'})
 
+    async def test_agent_tool_choice_keeps_constraints_or_asks_without_repeating_inference(self):
+        import agent,cloud_chat
+        request=self.agent_search()
+        original=self.jobs.core;calls=[]
+        async def core(op,args):
+            if op=='panel.batch':
+                call,=args['calls'];calls.append(call)
+                if 'Объясни' in call['text']:return [dict(tokens=2,text='Это тип памяти.')]
+            return await original(op,args)
+        self.jobs.core=core
+        goal='Во сколько обойдётся DDR4 16 ГБ на 1 января 2027 года?'
+        self.query='цена DDR4'
+        async def ask(text):
+            runner=agent.Agent(self.jobs.extensions)
+            state=await cloud_chat.start(runner,self.sessions,core,'owner',dict(request,text=text,autonomous=True))
+            await runner.worker
+            self.assertEqual(state['status'],'done');return state
+        self.assertEqual((await ask('Объясни принцип работы DDR4'))['answer'],'Это тип памяти.')
+        self.post.assert_not_awaited()
+        state=await ask(goal)
+        self.assertEqual(self.post.await_args.args[1]['q'],'цена DDR4 16 ГБ 1 января 2027')
+        self.assertEqual(json.loads(state['events'][0]['arguments'])['query'],self.post.await_args.args[1]['q'])
+        self.query='цена DDR4 32 ГБ'
+        await self.bot.receive(r46_gateway.update(41,goal))
+        job=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])[0]
+        self.jobs.claim(self.jobs.get(job));await self.jobs.worker;await self.bot.flush()
+        self.assertIn('уточн',self.send.await_args.args[2].casefold())
+        self.assertEqual(len(calls),3);self.post.assert_awaited_once()
+        for call in calls:
+            self.assertNotIn('observations',call);self.assertNotIn('history',call)
+            spec=next(tool for tool in call['tools'] if tool['name']=='web_search')
+            self.assertIn('date',spec['description']);self.assertIn('constraints',spec['description'])
+
     async def test_auto_agent_search_finishes_in_saved_chat_without_model_history(self):
         import agent,cloud_chat,prepared_context
         request=self.agent_search()
