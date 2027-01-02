@@ -220,6 +220,30 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.sessions.handle('session.delete',dict(id=key['id'],revision=key['revision']))
             self.assertFalse(self.db.execute('SELECT 1 FROM search_context').fetchall())
 
+    async def test_size_rollover_keeps_telegram_price_followups_local(self):
+        self.agent_search();self.bot.core=self.jobs.core
+        self.post.return_value=json.dumps(dict(results=[dict(title='DDR4 память',url=self.url)]))
+        self.read.side_effect=[(self.url,'text/plain',f'DDR4 {n} ГБ — {price} ₽') for n,price in ((16,3200),(32,4800))]
+        async def send(n,text):
+            event=r46_gateway.update(n,text)
+            await self.bot.receive(event);await self.finish_lookup();await self.bot.flush()
+            await self.bot.receive(event)
+            return self.bot.channel()['room']
+        old=await send(41,'Сколько стоит DDR4 16 ГБ?')
+        with patch('sessions.MAX_THREAD',262144+64):
+            new=await send(42,'А 32?')
+        self.assertNotEqual(new,old)
+        self.db.close();self.open()
+        self.assertEqual(await send(43,'Что выгоднее за гигабайт?'),new)
+        answer=self.send.await_args.args[2]
+        self.assertIn('Выгоднее за гигабайт: 32 ГБ',answer)
+        self.assertIn('предыдущ',answer.lower())
+        self.assertEqual((self.post.await_count,self.read.await_count,self.charges,self.batches),(2,2,4,0))
+        self.assertEqual(self.send.await_count,3)
+        self.sessions.handle('session.delete',dict(id=old,revision=self.sessions.get(old)['revision']))
+        await send(44,'Что выгоднее за гигабайт?')
+        self.assertNotIn('3200',self.send.await_args.args[2]);self.assertEqual(self.charges,4)
+
     async def test_telegram_compares_agent_prices_without_replay_or_sharing(self):
         request=self.agent_search();self.query='цена DDR4 16 ГБ'
         self.bot.core=self.jobs.core

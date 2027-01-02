@@ -473,6 +473,57 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('лимит ответа',answer)
         self.assertNotIn('budget_exhausted',answer)
 
+    async def test_full_telegram_room_continues_once_after_last_work_settles(self):
+        import history_pages
+        await self.bot.receive(update(41,'original private sentinel'))
+        old=self.bot.channel()['room']
+        first=self.jobs.rows()[0]['id']
+        self.jobs.finish(self.jobs.get(first),'done',progress=dict(answer='original answer',tokens=7))
+        await self.bot.flush()
+        with self.db:
+            self.db.executemany('INSERT INTO turns VALUES(?,?,?,?,?,?)',
+                [(old,n,'lab',0,'x','y') for n in range(2,512)])
+            self.db.execute('UPDATE chats SET count=511,bytes=bytes+1020 WHERE id=?',(old,))
+        await self.bot.receive(update(42,'last question'))
+        last=self.jobs.rows()[0]['id']
+        self.assertEqual(self.sessions.get(old)['count'],512)
+        event=update(43,'new question')
+        self.assertIs(await self.bot.receive(event),False)
+        self.assertEqual(self.bot.channel()['offset'],43)
+        self.assertEqual(self.bot.channel()['room'],old)
+        self.jobs.finish(self.jobs.get(last),'done',progress=dict(answer='old end',tokens=5))
+        await self.bot.receive(event)
+        new=self.bot.channel()['room'];self.assertNotEqual(new,old)
+        self.assertEqual(self.bot.channel()['offset'],44)
+        self.db.close();self.open();await self.bot.receive(event)
+        job,=[j for j in self.jobs.rows() if j['status']=='queued']
+        calls=[]
+        async def core(op,args):
+            if op!='panel.batch':return await self.core(op,args)
+            calls.append(args);return [dict(text='new answer',tokens=3)]
+        self.jobs.core=core;self.jobs.claim(self.jobs.get(job['id']));await self.jobs.worker
+        self.assertEqual(len(calls),1);self.assertNotIn('private sentinel',str(calls));self.assertNotIn('old end',str(calls))
+        await self.bot.flush();await self.bot.flush();await self.bot.flush()
+        self.assertEqual([x.args[2] for x in self.send.await_args_list],['original answer','old end','new answer'])
+        a=history_pages.page(self.sessions,dict(id=old));b=self.sessions.handle('session.open',dict(id=new))
+        self.assertEqual((a['next'],b['previous'],a['count'],b['count']),(new,old,512,1))
+        self.assertEqual((a['turns'][-1]['reply'],b['turns'][0]['reply']),('old end','new answer'))
+        self.assertEqual([(i['chat'],i['seq']) for i in (await self.api('status'))['deliveries']],[(new,1),(old,512),(old,1)])
+        self.sessions.handle('session.delete',dict(id=old,revision=a['revision']))
+        self.assertNotIn('previous',self.sessions.get(new));self.assertEqual(self.bot.channel()['room'],new)
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+
+    async def test_telegram_total_limit_never_rotates_or_discards_history(self):
+        await self.bot.receive(update(41,'keep this question'))
+        job,=self.jobs.rows();self.jobs.finish(self.jobs.get(job['id']),'done',progress=dict(answer='keep',tokens=1))
+        await self.bot.flush();room=self.bot.channel()['room']
+        with patch('sessions.MAX_TOTAL',262144),patch('sessions.MAX_THREAD',262144):
+            await self.bot.receive(update(42,'no space'))
+        self.assertIn('хранилище',self.send.await_args.args[2].lower())
+        self.assertEqual(len(self.jobs.rows()),1);self.assertEqual(self.bot.channel()['room'],room)
+        self.assertEqual(self.sessions.handle('session.open',dict(id=room))['turns'][0]['reply'],'keep')
+        self.assertEqual(len(self.sessions.listing('')),1)
+
     async def test_only_linked_chat_and_no_replay_after_restart(self):
         await self.bot.receive(update(41,'not ours',who=12345679))
         group = update(42,'group')

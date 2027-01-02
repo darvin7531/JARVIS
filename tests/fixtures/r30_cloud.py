@@ -385,7 +385,7 @@ def exercise(page, state):
     page.set_viewport_size(dict(width=1360, height=920))
     def exercise_panel():
         r47_panel.exercise(ok,post,Peer,WEB_GOAL,WEB_RESULT,DEST,SELECTED,usage)
-    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel)
+    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel, state)
     r47_presence.exercise(page)
     r49_tls.exercise(page,ok,post,DEST,Peer,restart,chat)
     r49_controls.exercise(page)

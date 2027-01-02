@@ -1,6 +1,7 @@
 """Hosted R30 namespace: owner panel → Bot API → saved cloud jobs → private reply."""
 import json
 import re
+import sqlite3
 import threading
 import time
 
@@ -80,7 +81,7 @@ def wait(predicate, reason):
         assert changed.wait_for(predicate, timeout=30), (reason, polls[-5:], len(sent))
 
 
-def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel):
+def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel, state):
     calls = len(peer.seen)
     tools = ok('ctl.summary')['usage']['tool']['used']
     previous = {j['id'] for j in ok('jobs.list')}
@@ -176,6 +177,11 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert {j['id'] for j in ok('jobs.list')} == previous
     usage(calls + 1, tools)
 
+    # Fill just the first Telegram part with real saved rows before a verified Reply.
+    with sqlite3.connect(state/'sessions.sqlite3') as db:
+        db.executemany('INSERT INTO turns VALUES(?,?,?,?,?,?)',
+                       [(saved['id'],n,'lab',0,'x','y') for n in range(2,513)])
+        db.execute('UPDATE chats SET count=512,bytes=bytes+1022,revision=revision+1 WHERE id=?',(saved['id'],))
     push(104, QUESTION, reply_to_message=reply)
     wait(lambda: len(sent) >= 2 and 105 in polls, 'missing reply to quoted answer or offset')
     follow = sent[1]
@@ -193,8 +199,22 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert all(j['goal'] == FOLLOW_UP and j['specialist']['cloud'] and j['status'] == 'done' for j in jobs)
     updated, = ok('session.list', query=GOAL)
     assert updated['id'] == saved['id']
-    turns = [turn, dict(turn, text=FOLLOW_UP, reply=TRANSLATION)]
-    assert ok('session.open', id=saved['id'])['turns'] == turns
+    older=ok('session.page',id=saved['id'])
+    newer=ok('session.open',id=older['next'])
+    assert older['count']==512 and newer['previous']==saved['id']
+    assert newer['turns']==[dict(turn,text=FOLLOW_UP,reply=TRANSLATION)]
+    assert ok('session.open',id=saved['id'])['turns'][0]==turn
+    page.goto(panel_url)
+    page.locator(f'#conversations [data-id="{newer["id"]}"]').click()
+    r46_ui.expect(page.locator('.thread .reply .bubble').last).to_have_text(TRANSLATION)
+    page.click('#session-previous')
+    r46_ui.expect(page.locator('#session-older')).to_be_visible()
+    page.click('#session-next')
+    r46_ui.expect(page.locator('.thread .reply .bubble').last).to_have_text(TRANSLATION)
+    page.screenshot(path='target/r46-continuation.png')
+    page.goto('about:blank')
+    assert sent==[reply,follow] and len(peer.seen)==calls+2
+    print('Telegram rollover TLS: verified Reply at 513, both history links, no replay')
 
     alert, watch = r47_panel.watch_delivery(page,ok,panel_url,sent,OWNER)
     tools += 3
@@ -223,7 +243,8 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert ok('telegram.disconnect', revision=status['revision'])['bot'] is None
     assert ok('telegram.status')['bot'] is None
     assert sent == [reply, follow, alert, confirmation] and ok('session.list', query=GOAL) == [updated]
-    assert ok('session.open', id=saved['id'])['turns'] == turns
+    assert ok('session.open',id=saved['id'])['turns'][0]==turn
+    assert ok('session.open',id=newer['id'])['turns']==newer['turns']
     assert not ok('session.list', query='Бывший владелец')
     assert {j['id'] for j in ok('jobs.list')} == previous | {j['id'] for j in jobs}
     usage(calls + 2, tools)
