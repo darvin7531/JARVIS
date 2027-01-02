@@ -5,6 +5,8 @@ import time
 import basic_tools
 import owner_commands as commands
 import chat_news
+import price_watch
+import search_context
 import interests
 import focus
 import initiative
@@ -58,29 +60,49 @@ def reschedule(jobs,hour):
 
 
 async def handle(op,data,jobs,telegram,tickets,core,session):
-    config=await core('provider',{})
+    async def lookup(selection,text,request,*,automatic=False):
+        if not selection:
+            require(not jobs.active() and not jobs.watches.busy(),'busy')
+            return await commands.lookup(core,jobs.db,request,automatic=automatic)
+        return commands.queue_lookup(jobs,telegram.sessions,selection,text,request,core,automatic=automatic)
     if op=='guide.local':
-        require(set(data)=={'text','session'} and type(data['text']) is str,'invalid_request')
+        require(set(data)-{'clarify'}=={'text','session'} and type(data['text']) is str and type(data['session']) is dict,'invalid_request')
         text=data['text'].strip()
-        local=commands.local(text,jobs.db,tickets,session)
+        follow=None
+        if 'clarify' in data:
+            require(type(data['clarify']) is str,'invalid_request')
+            chat,follow=tickets.take(session,'guide.city',{'ticket':data['clarify']})
+            require(chat==data['session'],'stale_review')
+        selection=data['session']
+        kind,value=commands.route(text,telegram.sessions,selection,follow=follow) if not text.startswith('/') else (None,None)
+        if kind=='price_watch':
+            require(selection.get('context') is False,'invalid_request')
+            proposal=price_watch.review(jobs,telegram.sessions,selection,text,0)
+            if not proposal:return dict(reply=price_watch.MISSING)
+            return dict(reply=price_watch.preview(proposal[2]),
+                        price_ticket=tickets.issue(session,'guide.apply',('price',proposal)))
+        if kind=='comparison':
+            meta=search_context.save_comparison(telegram.sessions,selection,text,value)
+            return dict(reply=value,session=meta)
+        if (kind and kind!='search') or text.startswith('/'):search_context.clear(jobs.db,selection)
+        if kind=='reply':return dict(reply=value)
+        if kind=='transform':return dict(reply=commands.run([value[0]],value[1]))
+        if kind=='limits':return dict(reply=await commands.limits(core))
+        local=commands.local(text,jobs.db,tickets,session,chat=data['session'],
+                             request=value if kind in ('search','city') else None,automatic=kind!='city')
+        if local and 'search' in local:
+            return await lookup(selection,text,local['search'],automatic=True)
         if local:return local
-        if text.casefold() in ('покажи очередь','мои задания','что в очереди?'):
+        if kind=='queue':
             entries=jobs.rows()
             return dict(reply='\n'.join(f"{r['status']} · {r['goal'][:120]}" for r in entries[:12]) or 'В очереди нет заданий.')
-        if text.casefold() in ('мои задачи','покажи задачи'):
+        if kind=='tasks':
             tasks=await core('ctl.tasks',{})
             return dict(reply='\n'.join(f"{t['state']} · {t['title'] or t['id']}" for t in tasks) or 'Задач пока нет.')
-        if text.casefold() in ('покажи лимиты','сколько осталось токенов?','остаток токенов'):
-            usage=(await core('ctl.summary',{}))['usage']
-            lines=[]
-            for k,label in (('inference','Токены'),('tool','Инструменты')):
-                used,cap=usage[k]['used'],usage[k]['limit']
-                lines.append(f'{label}: учтено {used}'+(f', осталось {max(0,cap-used)} из {cap}' if cap is not None else ''))
-            return dict(reply='\n'.join(lines))
-        request=chat_news.intent(text)
-        if not request:
-            return None
-        result=dict(reply=await chat_news.respond(request,jobs,core,config))
+        if kind!='news':return None
+        require(not jobs.active(),'busy')
+        request=value
+        result=dict(reply=await chat_news.respond(request,jobs,core,await core('provider',{})))
         if request[0]=='help':
             result['reply']+='\n«Посчитай 2+3», «Переведи 2 км в м», «Мои задачи», «Покажи очередь», «Покажи лимиты», «Погода в Казани».\nЛокальные модули: /модули · /модуль имя: описание · /запусти имя: данные.'
         if request[0]=='track':
@@ -91,14 +113,18 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
     if op in ('guide.lookup','guide.remove'):
         require(type(data.get('ticket')) is str,'invalid_request')
         value=tickets.take(session,op,data)
-        if op=='guide.lookup':return await commands.lookup(core,jobs.db,*value)
+        if op=='guide.lookup':return await lookup(*value)
         with jobs.db:
             require(jobs.db.execute('DELETE FROM owner_modules WHERE name=? AND steps=?',value).rowcount==1,'stale_review')
         return dict(reply='Модуль удалён.')
+    config=await core('provider',{})
     if op=='guide.apply':
         require(type(data.get('ticket')) is str and set(data)=={'ticket'},'invalid_request')
         require(not jobs.watches.busy(),'busy')
         review=tickets.take(session,op,data)
+        if review[0]=='price':
+            require(await core('panel.online',{}),'local_only')
+            return price_watch.apply(jobs,telegram.sessions,review[1],config)
         if review[0]=='module':return commands.save(jobs.db,*review[1:])
         previous,expected,action,value,summary=review
         require(previous==snapshot(jobs,telegram) and expected==config and not jobs.autonomy.stale(config),'stale_review')

@@ -131,7 +131,7 @@ class Admission(unittest.IsolatedAsyncioTestCase):
     async def test_queue_learns_only_the_live_draft(self):
         self.history()
         queued = await self.submit('jobs.cloud')
-        self.assertEqual(len(queued['ids']),2)
+        self.assertEqual(len(queued['ids']),1)
         for key in queued['ids']:
             row = self.jobs.get(key)
             self.check_message(json.loads(row['task']),'goal')

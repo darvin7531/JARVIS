@@ -68,6 +68,10 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     page.goto('about:blank')
     ok('logout')
     assert post('watch.list').status==401 and post('watch.add',**RULE).status==401
+    assert post('watch.health').status==401
+    probe=page.request.get(origin+'/health')
+    assert probe.status==200 and not probe.body()
+    print('Scheduler TLS: anonymous liveness only; diagnostics require owner login')
     # Advance only the disposable schedule, no production clock bypass or explicit run request.
     revision=2
     with sqlite3.connect(state/'sessions.sqlite3') as db:
@@ -155,5 +159,5 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     assert not stopped['enabled'] and not post('watch.resume',**key(stopped)).ok
     ok('watch.delete',**key(stopped))
     ok('autonomy.save',**dict(settings,revision=ok('autonomy.get')['revision']))
-    usage(13,10)
+    usage(11,10)
     print('R34: idle check after logout, durable chat, live draft, filtered page, search, revoke and no inference OK')

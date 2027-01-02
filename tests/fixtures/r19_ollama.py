@@ -17,7 +17,7 @@ from jobs import Jobs
 async def exercise(state):
     binary = 'target/debug/jarvis'
     root = state / 'core'
-    subprocess.run([binary, 'setup', root], check=True)
+    subprocess.run([binary, 'setup', root, '--panel-public'], check=True)
 
     async def core(op, data):
         proc = await asyncio.create_subprocess_exec(binary, 'panel-api', root, state/'secrets',
@@ -38,7 +38,7 @@ async def exercise(state):
     url = 'http://127.0.0.1:11434/v1'
     await core('save_provider', dict(kind='local', base_url=url, max_output=256, limit=100000,
         models=dict.fromkeys(('t1','t2','t3'), name), allow_public=True))
-    await core('ctl.budget', dict(kind='tool', expected=0, limit=5, offline=True))
+    await core('ctl.budget', dict(kind='tool', expected=0, limit=7, offline=True))
     await core('ctl.register', dict(host='lab'))
     await core('ctl.note.add', dict(host='lab', text='Atlas launch code is 74623.', public=True))
     agent = Agent(Extensions(state, 'http://127.0.0.1:8787'))
@@ -279,6 +279,60 @@ async def exercise(state):
         assert paid['tool']['used']==usage['tool']['used']+1
         assert paid['inference']['used']==usage['inference']['used']+turn['tokens']
         print('R32: local worker chose a public query under a one-call limit; saved result:',turn['reply'])
+        # No tool name in the question, no scripted proposal and no external search.
+        import cloud_chat,focus
+        with saved.db:
+            focus.store(saved.db,dict(focus.get(saved.db),endpoint='https://index.example/search'))
+        probe=Agent(agent.extensions)
+        public=dict(task,goal='Какая сейчас погода в Москве? Нужны свежие данные из интернета.',
+                    selected=cloud_chat.public_tools(saved.db),grants=[])
+        await probe.prepare(core,'hosted',public)
+        probe.call['text']=public['goal']
+        probe.save_turn=lambda *_:None
+        choice=probe.launch(core)
+        await probe.worker
+        # Agent.run settles cancellation; let the enclosing fixture report its deadline.
+        if asyncio.current_task().cancelling():raise asyncio.CancelledError
+        assert choice['status']=='review',choice
+        event,=choice['events']
+        query=json.loads(event['arguments'])['query']
+        assert event['name']=='web_search' and 'моск' in query.casefold() and not event['auto'] and not event.get('check'),event
+        assert (await core('ctl.summary',{}))['usage']['tool']==paid['tool']
+        print('R51 hosted model: selected web_search from memory, tasks and web_search; no dispatch:',query)
+        probe.forget()
+        # Real native choice and synthesis, but never dispatch to an external site.
+        from unittest.mock import patch
+        goal=('Research the current public admission rules for the Nivora fellowship online. '
+              'State the evidence you need in the optional check field. Which profession is eligible? '
+              'Use only the reviewed excerpt and cite it as [1].')
+        probe=Agent(agent.extensions)
+        await probe.prepare(core,'hosted',dict(public,goal=goal))
+        probe.call['text']=goal
+        probe.save_turn=lambda *_:None
+        before=(await core('ctl.summary',{}))['usage']
+        choice=probe.launch(core);await probe.worker
+        if asyncio.current_task().cancelling():raise asyncio.CancelledError
+        assert choice['status']=='review',choice
+        event,=choice['events']
+        query=json.loads(event['arguments'])['query']
+        assert event['name']=='web_search' and 'nivora' in query.lower() and event.get('check'),event
+        url='https://rules.example/admission'
+        excerpt='Nivora fellowship: only astronomers can apply.'
+        hits=json.dumps(dict(results=[dict(url=url,title='Nivora fellowship eligibility rules')]))
+        with patch('research.post',return_value=hits),patch('research.document',return_value=(url,'text/plain',excerpt)):
+            await probe.handle(core,'hosted','agent.approve',dict(id=choice['id'],ticket=choice['ticket']))
+            await probe.worker
+        assert choice['status']=='share' and event['result']==excerpt,choice
+        await probe.handle(core,'hosted','agent.share',dict(id=choice['id'],ticket=choice['ticket'],
+                           text=excerpt,**{'class':'public'}))
+        await probe.worker
+        if asyncio.current_task().cancelling():raise asyncio.CancelledError
+        assert choice['status']=='done' and 'astronom' in choice['answer'].lower() and '[1] '+url in choice['answer'],choice
+        after=(await core('ctl.summary',{}))['usage']
+        assert after['tool']['used']==before['tool']['used']+2
+        assert after['inference']['used']==before['inference']['used']+choice['tokens']
+        print('Investigation hosted: native plan, reviewed synthetic page, cited answer:',event['check'],choice['answer'])
+        probe.forget()
     finally:
         await queue.close(None)
         await saved.close(None)
@@ -286,5 +340,5 @@ async def exercise(state):
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 with tempfile.TemporaryDirectory() as directory:
-    # Bound the whole R19–R32 sequence on shared CPU runners, not individual model turns.
-    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 600))
+    # Includes native research and synthesis on shared CPU runners within the 20-minute job.
+    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 960))

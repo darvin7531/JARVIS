@@ -69,6 +69,25 @@ class Peer(http.server.BaseHTTPRequestHandler):
             ids=['lab/atlas:2','atlas-t1','atlas-t1','<bad>',self.key,'atlas-t3']
             self.wfile.write(json.dumps({'data':[{'id':i} for i in ids]}).encode())
             return
+        if self.path=='/hours':
+            host=self.headers['Host']
+            assert not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
+            hours={'cloud.example':'10:00–18:00','museum.example':'11:00–19:00'}[host]
+            self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8');self.end_headers()
+            self.wfile.write(('Часы работы Эрмитажа: '+hours).encode());return
+        if self.path in ('/current','/kazan','/ram16','/ram32','/lyra'):
+            assert self.headers['Host']=='cloud.example' and not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
+            self.send_response(200)
+            self.send_header('Content-Type','text/html; charset=utf-8')
+            self.end_headers()
+            if self.path=='/current':
+                r42_focus.reading.set();assert r42_focus.release.wait(9)
+            body={'/lyra':'Лира. Допускаются сельские школы. '+UNSHARED,
+                  '/current':'Москва, погода сейчас: облачно. Температура воздуха +6°.',
+                  '/kazan':'В Казани сейчас +9°.',
+                  '/ram16':'DDR4 16 ГБ — 3200 ₽','/ram32':'DDR4 32 ГБ — 4800 ₽'}[self.path]
+            self.wfile.write(f'<p>{body}</p>'.encode())
+            return
         if self.path=='/page':
             return r45_chat.serve(self)
         if self.path=='/notes':
@@ -87,6 +106,15 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if 'сельской школе программа Лира' in body['messages'][0]['content']:
+            if 'CHECK:' in body['messages'][0]['content']:
+                return self.respond(dict(content='{"accept":true,"feedback":""}'),'stop')
+            if len(body['messages'])==1:
+                args=dict(query='Лира условия участия',check='Проверить требования к участникам')
+                call=dict(index=0,id='research',type='function',function=dict(name='web_search',arguments=json.dumps(args)))
+                return self.respond(dict(tool_calls=[call]),'tool_calls')
+            assert body['messages'][-1]['content']=='Допускаются сельские школы.' and '/lyra' not in str(body)
+            return self.respond(dict(content='Да, школа подходит [1].'),'stop')
         if 'Уникальные строки по алфавиту' in body['messages'][0]['content']:
             assert len(body['messages'])==1 and 'R49-approved' not in str(body)
             return self.respond(dict(content='{"steps":["dedupe","sort"]}'),'stop')
@@ -103,7 +131,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.respond(*r45_chat.response(body))
         if r43_gateway.active:
             return self.respond(*r43_gateway.response(body))
-        if len(self.seen)>24:
+        if len(self.seen)>16:
             text=body['messages'][0]['content']
             if text in r42_focus.questions or text.startswith(('Atlas','Меня интересует')):
                 assert len(body['messages'])==1 and 'tools' not in body
@@ -111,17 +139,17 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if r42_focus.version:
                 return self.respond(*r42_focus.assess(body))
             return self.respond(*r37_research.respond(body))
-        if len(self.seen)==23:
+        if len(self.seen)==15:
             assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
             assert body['model']==DEST['model']
             return self.respond(dict(content=GREETING),'stop')
-        if len(self.seen)==24:
+        if len(self.seen)==16:
             assert body['messages']==[dict(role='user',content=GOAL)] and body['model']==DEST['model']
             assert [t['function']['name'] for t in body['tools']]==['memory','tasks']
             call=dict(index=0,id='lookup',type='function',
                       function=dict(name='memory',arguments=json.dumps({'query':'Atlas'})))
             return self.respond(dict(tool_calls=[call]),'tool_calls')
-        if len(self.seen)>13:
+        if len(self.seen)>11:
             assert body['stream'] is True and len(body['messages'])==1
             return self.respond(*r33_cloud.respond(body,EXCERPT,extra={r35_route.SHORT:r35_route.ANSWER,
                                                                      r35_route.HARD:r33_cloud.TITLE}))
@@ -247,8 +275,8 @@ def exercise(page, state):
     assert not post('provider_models',**dict(query,base_url='https://cloud.example/other')).ok
     assert Peer.catalog==2 and not Peer.seen
     print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
-    # R47 reads a baseline and two revisions of the isolated watch source.
-    ok('ctl.budget', kind='tool', expected=0, limit=63, offline=True)
+    # Keep R47's baseline and two revisions after four search/page pairs and a two-page cross-check.
+    ok('ctl.budget', kind='tool', expected=0, limit=65+4*2+3, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,
@@ -353,7 +381,7 @@ def exercise(page, state):
     r33_cloud.exercise(page,ok,post,draft,usage,first,restart)
     r34_watch.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
     r34_browser.exercise(page,ok,r34_watch.URL)
-    usage(13,11)
+    usage(11,11)
     print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
     r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
     r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
@@ -374,7 +402,7 @@ def exercise(page, state):
     page.set_viewport_size(dict(width=1360, height=920))
     def exercise_panel():
         r47_panel.exercise(ok,post,Peer,WEB_GOAL,WEB_RESULT,DEST,SELECTED,usage)
-    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel)
+    r46_telegram.exercise(page, ok, restart, usage, Peer, DEST, login, exercise_panel, state)
     r47_presence.exercise(page)
     r49_tls.exercise(page,ok,post,DEST,Peer,restart,chat)
     r49_controls.exercise(page)
@@ -412,6 +440,29 @@ def exercise(page, state):
         command(text)
         expect(page.locator('.guide-answer')).to_have_count(previous+1)
     expect(page.locator('.guide-answer').last).to_contain_text('Инструменты')
+    command('Узнай погоду')
+    expect(page.locator('.guide-answer').last).to_contain_text('город')
+    command('Не надо!')
+    expect(page.locator('.guide-answer').last).to_contain_text('отмен')
+    command('Узнай погоду')
+    expect(page.locator('.guide-answer').last).to_contain_text('город')
+    command('Покажи лимиты')
+    expect(page.locator('.guide-answer').last).to_contain_text('Инструменты')
+    expect(page.locator('#guide-lookup')).to_have_count(0)
+    assert len(Peer.seen)==count
+    print('Local turns: cancellation and limits interrupt a pending city without lookup or inference')
+    command('Сколько   будет 9-2?')
+    expect(page.locator('.guide-answer').last).to_have_text('7',timeout=4000)
+    assert len(Peer.seen)==count
+    print('Shared router: spaced arithmetic reached the server without an inference')
+    command('так глянь на яндексе погоду')
+    expect(page.locator('.guide-answer').last).to_contain_text('город')
+    command('МОСКВУ')
+    expect(page.locator('.guide-answer').last).to_contain_text('Москва')
+    command('погоду глянь в москве через яндекс погоду')
+    expect(page.locator('.guide-answer').last).to_contain_text('yandex.ru')
+    assert len(Peer.seen)==count
+    print('Weather: colloquial source request and next-turn city stay local in the same chat')
     command('Погода в Казани')
     expect(page.locator('#guide-lookup')).to_be_visible()
     page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()

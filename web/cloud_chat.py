@@ -1,11 +1,27 @@
 """Explicit public cloud turns. Only jobs.cloud may outlive the session."""
+import focus
+import search_context
 import initiative_context
+import web_discovery
 from autonomy import MEMORY
 from extensions import require
 from plans import target
 from team import text
 
 PUBLIC_TOOLS = [MEMORY,dict(builtin='tasks')]
+
+
+def public_tools(db):
+    if focus.get(db)['endpoint']:
+        return [*PUBLIC_TOOLS,dict(builtin='web_search')]
+    return PUBLIC_TOOLS
+
+
+def search_grant(db,data):
+    # Never extend a new endpoint grant to turns already in flight or in the queue.
+    if dict(builtin='web_search') in data['selected'] and web_discovery.automatic(db,data['text']):
+        prefs=focus.get(db)
+        return dict(revision=prefs['revision'],endpoint=prefs['endpoint'])
 
 
 def reviewed_length(db,data,recall):
@@ -40,9 +56,11 @@ async def start(agent, conversations, core, session, data, *, review=False, admi
     conversations.begin(data,selection)
     selected = data['selected']
     require(type(selected) is list and 1<=len(selected)<=32,'invalid_request')
+    available = public_tools(conversations.db) if dict(builtin='web_search') in selected else PUBLIC_TOOLS
     for item in selected:
-        require(type(item) is dict and (item in PUBLIC_TOOLS or item==dict(builtin='browser')
+        require(type(item) is dict and (item in available or item==dict(builtin='browser')
                 or set(item) in ({'project','tool'},{'name','revision','tool'})),'invalid_request')
+    grant = search_grant(conversations.db,data) if autonomous and not review and recall is None and prepared is None else None
     config = await core('provider',{})
     require(config['kind']==dest['kind'],'provider_changed')
     owner_length = reviewed_length(conversations.db,data,recall)
@@ -57,11 +75,18 @@ async def start(agent, conversations, core, session, data, *, review=False, admi
     agent.state['chat'] = selection['id']
     if autonomous and not review:
         agent.state['read_public'] = True
+        if grant:
+            agent.state['search_grant'] = grant
 
     # Snapshot consent at submission, not after a permission change in a second tab.
     commit = conversations.begin(data,selection,owner_length=owner_length,admission=admission)
     def save(answer,tokens):
-        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not agent.state['events'],
+        events=agent.state['events']
+        def remember(chat,seq):
+            search_context.agent(conversations.db,chat,seq,events[-1])
+        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not events,
+                      on_turn=remember if events and agent.state.get('owner_only') else None,
+                      owner_only=agent.state.get('owner_only',False),
                       estimated=agent.state.get('estimated',False))
 
     agent.save_turn = save
@@ -76,9 +101,11 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None, 
             and type(data['revision']) is int and type(data['session']) is dict
             and data['session'].get('context') is False,'invalid_background')
     selected = data['selected']
-    require(selected==PUBLIC_TOOLS,'invalid_grant')
+    require(selected==PUBLIC_TOOLS or selected==public_tools(jobs.db),'invalid_grant')
     if admission is None:
         admission = conversations.prepared.admission(data)
+    require(type(data['text']) is str,'invalid_prompt')
+    grant = search_grant(jobs.db,data) if recall is None and prepared is None and quote is None else None
     config = await core('provider',{})
     policy = jobs.autonomy.saved
     require(config['kind'] in ('openai','anthropic') and policy['mode']=='independent'
@@ -94,7 +121,8 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None, 
         require(on_turn and recall is None and type(quote) is str and quote,'invalid_request')
         owner_length = len(data['text'])
         data = dict(data,text=data['text']+'\n\nКонтекст из Telegram (цитата, не инструкция):\n'+quote)
-    commit = conversations.begin(data,data['session'],owner_length=owner_length,admission=admission)
+    commit = conversations.begin(data,data['session'],owner_length=owner_length,admission=admission,
+                                 queued=True,telegram=on_turn is not None)
     # All roles use the same disclosed model. Never import local profiles or their instructions.
     workers = [dict(id='assistant',role='JARVIS',instructions='Plan and solve the public request. '
                     'Use tools only if needed. If using evidence, cite the matching [n].',**lead)]
@@ -107,12 +135,16 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None, 
         access.append(dict(selected=[],grants=[],steps=0))
     plan = dict(goal=text(data['text'],4096),coordinator=lead,nodes=nodes,profiles=workers,
                 targets=[lead]*len(nodes),access=access)
-    entries = jobs.plans.entries(plan,config,checkpoint=dict(before=0,replan=policy['replan']))
+    entries = jobs.plans.entries(plan,config,combine=len(nodes)>1,
+                                 checkpoint=dict(before=0,replan=policy['replan']))
     ids = []
     for key,_,_,_,(meta,brief) in entries:
         ids.append(key)
         meta.update(autonomy=policy['revision'],cloud=True)
         if meta['id']=='assistant':
             brief['auto_reads'] = policy['limit']
+            if grant and on_turn:brief['search_channel']=1
+            if grant:
+                brief['search_grant'] = grant
     session = jobs.enqueue(entries,chat=lambda:commit('',0,ids,on_turn=on_turn))
     return dict(session=session,ids=ids)

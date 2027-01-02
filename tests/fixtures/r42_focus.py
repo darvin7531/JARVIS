@@ -1,7 +1,9 @@
 """Turn saved cross-chat evidence into unattended, scoped work."""
 import json
+import re
 import sqlite3
 import time
+import threading
 from urllib.parse import parse_qs
 from playwright.sync_api import expect
 
@@ -12,6 +14,8 @@ TOPIC='Godot'
 questions=['Как сделать освещение в Godot?', 'Разрабатываю игру на Godot',
            'Завтра нужно подготовить демонстрацию проекта Vega', 'Мне больше не интересен Godot']
 queries=[]
+reading=threading.Event()
+release=threading.Event()
 version=0
 
 
@@ -19,6 +23,21 @@ def serve(peer):
     assert not any(peer.headers.get(k) for k in ('Cookie','Authorization','Referer'))
     data=parse_qs(peer.rfile.read(int(peer.headers['Content-Length'])).decode())
     query,=data['q']
+    if data.get('categories'):
+        assert data==dict(q=[query],format=['json'],categories=['general'])
+        if query=='часы работы Эрмитажа':
+            results=[dict(title=query,url='https://'+host+'/hours') for host in ('cloud.example','museum.example')]
+        else:
+            title,path={'Лира условия участия':('Лира: условия участия','lyra'),
+                        'погода сейчас Москва':('Погода в Москве сейчас','current'),
+                        'погода сейчас Казани':('Погода в Казани сейчас','kazan'),
+                        'цена DDR4 16 ГБ':('DDR4 16 ГБ','ram16'),'цена DDR4 32 ГБ':('DDR4 32 ГБ','ram32')}[query]
+            results=[dict(title=title,url='https://cloud.example/'+path)]
+        peer.send_response(200)
+        peer.send_header('Content-Type','application/json')
+        peer.end_headers()
+        peer.wfile.write(json.dumps(dict(results=results)).encode())
+        return
     assert data==dict(q=[query],format=['json'])
     queries.append(query)
     results=[dict(title=query+' archive',url='https://news.example/old')]
@@ -195,6 +214,101 @@ def exercise(page,ok,post,state,restart,login,origin):
         expect(bubbles.last).to_contain_text('Vega',timeout=14000)
     assert seen.value.ok
     expect(bubbles).to_have_count(2)
+    before_search=ok('ctl.summary')['usage']
+    draft.fill('Какой сегодня репертуар у городского театра?')
+    draft.press('Enter')
+    expect(page.locator('#cloud-schemas summary')).to_contain_text('web_search')
+    expect(page.locator('#cloud-confirm')).to_contain_text('Поиск в интернете')
+    page.keyboard.press('Escape')
+    draft.fill('Какая сейчас погода в Москве?')
+    draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('погода сейчас Москва')
+    assert ok('ctl.summary')['usage']==before_search
+    page.click('#guide-lookup')
+    try:
+        assert reading.wait(6),'page not requested'
+        draft.fill('Посчитай 12+5');draft.press('Enter')
+        expect(page.locator('.guide-answer').last).to_have_text('17',timeout=3000)
+        assert ok('session.open',id=chat['id'])['turns'][-1]['jobs']
+    finally:release.set()
+    result=page.locator('.guide-answer').filter(has_text='+6°')
+    expect(result).to_have_count(1,timeout=10000)
+    expect(page.locator('.guide-answer').last).to_have_text('17')
+    print('Nonblocking search TLS: arithmetic answered before page release; original turn updated')
+    expect(result).to_contain_text('https://cloud.example/current')
+    page.screenshot(path='target/r51-discovery.png')
+    saved=ok('session.open',id=chat['id'])['turns'][-1]
+    assert saved['text']=='Какая сейчас погода в Москве?' and 'https://cloud.example/current' in saved['reply']
+    draft.fill('А завтра?')
+    draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('погода завтра Москва')
+    page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()
+    print('Search context TLS: approved result saved and tomorrow scoped to Moscow without dispatch')
+    after_search=ok('ctl.summary')['usage']
+    assert before_search['inference']==after_search['inference']
+    assert before_search['tool']['used']+2==after_search['tool']['used']
+    print('Discovery TLS: composer, agent schema, exact query, selected page, no inference')
+    draft.fill('А в Казани?');draft.press('Enter');page.click('#guide-lookup')
+    expect(page.locator('.guide-answer').last).to_contain_text('+9°')
+    after_city=ok('ctl.summary')['usage']
+    assert after_city['tool']['used']==after_search['tool']['used']+2
+    draft.fill('Где теплее?');draft.press('Enter')
+    comparison=page.locator('.guide-answer').last
+    for word in ('В Казани теплее на 3 °C','В Казани сейчас: +9 °C','/current','/kazan'):expect(comparison).to_contain_text(word)
+    page.screenshot(path='target/r51-facts.png')
+    draft.fill('Обнови первый вариант');draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('погода сейчас Москва')
+    page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()
+    assert ok('ctl.summary')['usage']==after_city
+    print('Facts TLS: two cities, attributed delta, scoped refresh still requires a grant')
+    for text,price in [('Сколько стоит DDR4 16 ГБ?', '3200 ₽'),('А 32?', '4800 ₽')]:
+        draft.fill(text);draft.press('Enter');page.click('#guide-lookup')
+        expect(page.locator('.guide-answer').last).to_contain_text(price)
+    before_compare=ok('ctl.summary')['usage']
+    assert before_compare['tool']['used']==after_city['tool']['used']+4
+    draft.fill('Что из этого выгоднее?');draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('Выгоднее за гигабайт: 32 ГБ',timeout=4000)
+    assert ok('ctl.summary')['usage']==before_compare
+    assert '150,00 ₽/ГБ' in ok('session.open',id=chat['id'])['turns'][-1]['reply']
+    page.screenshot(path='target/r51-compare.png')
+    print('Price comparison TLS: two approved lookups, saved unit costs, no extra charge')
+    draft.fill('Следи за вторым вариантом и сообщи, когда подешевеет на 15%.');draft.press('Enter')
+    review=page.locator('.guide-answer').last
+    for value in ('32 ГБ','4800','4080','15%','/ram32'):expect(review).to_contain_text(value)
+    assert not ok('watch.list')
+    page.screenshot(path='target/r51-price-review.png')
+    page.click('#guide-price')
+    expect(review).to_contain_text('включено')
+    rule,=ok('watch.list')
+    assert rule['enabled'] and rule['minutes']==60 and '32 ГБ' in rule['topic']
+    assert ok('ctl.summary')['usage']==before_compare
+    ok('watch.delete',id=rule['id'],revision=rule['revision'])
+    print('Price watch TLS: second variant, scoped approval, hourly, no immediate charge')
+    draft.fill('Найди в интернете часы работы Эрмитажа');draft.press('Enter');page.click('#guide-lookup')
+    report=page.locator('.guide-answer').last
+    for word in ('расходятся','10:00–18:00','11:00–19:00','cloud.example/hours','museum.example/hours'):
+        expect(report).to_contain_text(word,timeout=10000)
+    bill=ok('ctl.summary')['usage']
+    assert bill['inference']==before_compare['inference'] and bill['tool']['used']==before_compare['tool']['used']+3
+    assert 'расходятся' in ok('session.open',id=chat['id'])['turns'][-1]['reply']
+    page.screenshot(path='target/r51-conflict.png')
+    print('Cross-check TLS: conflicting hours and both sources, three tools, no inference')
+    draft.fill('Подойдёт ли сельской школе программа Лира? Обоснуй по правилам участия.')
+    draft.press('Enter');page.click('#chat-public')
+    expect(page.get_by_text('Проверить требования к участникам',exact=True)).to_be_visible(timeout=12000)
+    page.get_by_role('button',name='Выполнить один раз',exact=True).click()
+    box=page.locator('#agent-result');expect(box).to_have_value(re.compile('.*сельские школы',re.S),timeout=12000)
+    expect(page.locator('#agent-public')).not_to_be_checked()
+    pending=ok('ctl.summary')['usage']
+    assert pending['tool']['used']==bill['tool']['used']+2 and pending['inference']['used']==bill['inference']['used']+23
+    box.fill('Допускаются сельские школы.');page.check('#agent-public')
+    page.screenshot(path='target/r51-investigate.png')
+    page.get_by_role('button',name='Передать и продолжить').click()
+    expect(page.locator('.thread .reply .bubble').last).to_contain_text('[1] https://cloud.example/lyra',timeout=20000)
+    answer=ok('session.open',id=chat['id'])['turns'][-1]
+    assert 'Да, школа подходит [1]' in answer['reply'] and 'непереданный-маркер' not in answer['reply']
+    assert ok('ctl.summary')['usage']['tool']==pending['tool']
+    print('Investigation TLS: plan, reviewed excerpt only, cited synthesis and no repeat read')
     draft.fill('Сохранить черновик')
     requests=[]
     def record(request):

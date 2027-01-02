@@ -79,6 +79,7 @@ const messages={
   usage_pending:'Расход по прошлому запросу ещё не подтверждён. Если работа уже завершена, откройте «Система» и сверьте незакрытые резервы. Не повторяйте запрос.',
   agent_exists:'Есть незавершённое задание. Откройте «Агент», чтобы продолжить или очистить его.',
   invalid_source:'Проверьте HTTPS-адреса. Для исследования нужны от 2 до 5 разных страниц без параметров и якорей.',
+  watch_paused:'Работа приостановлена. Возобновите её перед поиском.',
   search_failed:'Поиск не вернул пригодных результатов. Проверьте доступность движков и формат JSON в SearXNG.',
   storage_failed:'Не удалось прочитать или записать данные Core. Проверьте состояние хранилища в разделе «Система».',
   page_failed:'Не удалось прочитать страницу. Проверьте доступность и формат.',
@@ -212,7 +213,10 @@ async function go(key,link){
           try{
             await api('speech.install',{accept:'parakeet-silero-supertonic3'});
             toast('Модели установлены');if(view.isConnected)await go('voice');
-          }catch{toast('Проверьте доступ к источникам и свободное место. Существующие модели не заменяются.');install.disabled=false;install.textContent='Установить модели'}
+          }catch(e){
+            toast(messages[e.message]||'Проверьте доступ к источникам и свободное место. Существующие модели не заменяются.');
+            install.disabled=e.message==='local_only';install.textContent='Установить модели';
+          }
         },'primary');
         view.prepend(panel(h('Установка голосовых моделей'),muted('Понадобится 2 ГиБ свободного места. Загрузка с Hugging Face и GitHub. Озвученные ответы — синтетическая речь.'),row(
           link('Parakeet Ultra · CC BY 4.0','https://huggingface.co/handy-computer/parakeet-ultra-gguf'),
@@ -299,7 +303,7 @@ function models(view,next){
   const gentle=el('input',{id:'gentle',type:'checkbox',autocomplete:'off',checked:!!c.gentle});
   const ask=el('input',{id:'confirm-cloud',type:'checkbox',autocomplete:'off',checked:!c.direct_send});
   const prompt=el('label',{className:'check'},ask,'Спрашивать перед отправкой в облако');
-  const warning=muted('Enter и кнопка отправки сразу передадут текст как публичный. Для агента добавятся описания поиска заметок и списка задач. Фоновые запросы могут быть платными. Перед отправкой результатов JARVIS спросит отдельно.');
+  const warning=muted('Enter и кнопка отправки сразу передадут текст как публичный. Для агента добавятся описания поиска заметок, списка задач и настроенного веб-поиска. Фоновые запросы могут быть платными. Перед отправкой результатов JARVIS спросит отдельно.');
   allow.onchange=ask.onchange=update;
   for(const node of [...ids,key])node.oninput=()=>{ask.checked=true;update()};
   const note=muted('');
@@ -451,7 +455,19 @@ async function chat(view,requested){
   tier.ariaLabel='Модель';tier.value=autoTier?'auto':'t2';
   const saved=await sessions(ui,draft,tier,requested);
   if(!view.isConnected)return;
-  function display(turn,target=thread){
+  function track(area,ids,seq){
+    const {id}=saved.key();
+    area.replaceChildren(muted('Ищу в интернете. Можно отправить следующее сообщение.'));
+    monitor(ui,area,ids,async()=>{
+      const chat=await api('session.page',{id});
+      if(!area.isConnected||saved.key().id!==id)return;
+      if(chat.revision>saved.key().revision)saved.commit(chat);
+      const turn=chat.turns[seq-(chat.before||1)];
+      area.replaceChildren(div('bubble',turn?.reply||'Результат сохранён в истории чата.'));
+      if(area===thread.lastElementChild)area.scrollIntoView({block:'nearest'});
+    });
+  }
+  function display(turn,target=thread,seq){
     if(turn.source){target.append(notice(ui,turn));return}
     const mine=div('bubble mine',turn.text),reply=div('bubble'),meta=row(muted(turn.model));
     const info=el('details',{className:'turn-info'},el('summary',{ariaLabel:'Сведения об ответе',title:'Модель, расход токенов и озвучивание'},'JARVIS'),meta);
@@ -460,6 +476,7 @@ async function chat(view,requested){
     if(turn.related?.length)answer.append(el('details',{className:'memory-links'},
       el('summary',{},'Из прошлых обсуждений'),recalled(turn.related)));
     if(turn.jobs){
+      if(turn.model==='JARVIS / web_search'){track(answer,turn.jobs,seq);return}
       reply.textContent='Работаю над поручением…';
       return;
     }
@@ -523,7 +540,7 @@ async function chat(view,requested){
     if(!withContext&&agentMode()){
       const before=draft.value;
       pending=send.disabled=true;saved.busy(true);
-      try{if(await guide(ui,thread,draft,saved)||!view.isConnected||draft.value!==before)return}
+      try{if(await guide(ui,thread,draft,saved,track)||!view.isConnected||draft.value!==before)return}
       catch(e){return toast(explain(e))}
       finally{pending=send.disabled=false;saved.busy(false)}
     }
@@ -635,7 +652,7 @@ async function chat(view,requested){
     draft.after(context);
     context.refresh();
   }
-  if(saved.turns.at(-1)?.jobs)follow(saved.turns.at(-1).jobs);
+  if(saved.turns.at(-1)?.jobs&&saved.turns.at(-1).model!=='JARVIS / web_search')follow(saved.turns.at(-1).jobs);
   else if(cloud){
     const state=await api('agent.status');
     if(!view.isConnected)return;
@@ -647,7 +664,7 @@ async function chat(view,requested){
       }else thread.append(row(button('Продолжить поручение в другом чате',()=>go('chat',{id:state.chat}))));
     }
   }
-  if(saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
+  if(!requested?.seq&&saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
 }
 function metric(label,value,max,unit,path){
   const n=unit==='%'?value:value/2**30;
@@ -694,7 +711,7 @@ function security(view){
     field('Новый пароль · от 12 символов',next),row(action('Сменить пароль','password'))),
     telegram,
     panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Сохранённые чаты, фоновые задания и их результаты хранятся на сервере. История передаётся только локальной модели с вашего согласия. В режиме JARVIS она также видит доступные инструменты, имена специалистов и навыков.'),row(button('Настроить отправку',()=>go('models')))));
-  return renderTelegram(telegram,{api,el,div,row,button,field,input,muted});
+  return renderTelegram(telegram,{api,el,div,row,button,field,input,muted,go});
 }
 try{session=await (await fetch('/session')).json();if(session.active)await mount();else login()}
 catch{ $('root').replaceChildren(div('auth',panel(h('Нет связи с сервером'),button('Повторить',()=>location.reload())))) }

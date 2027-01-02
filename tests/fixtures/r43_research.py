@@ -147,6 +147,46 @@ class Research(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result,dict(level=None,updates=[item],error='analysis_failed'))
         self.assertEqual(self.calls,[])
 
+    async def test_russian_translation_in_existing_assessment_is_bound_to_the_quote(self):
+        import telegram_content as content,initiative,focus,tempfile
+        from sessions import Sessions
+        from jobs import Jobs
+        from extensions import Extensions
+        title='Atlas 3.2 reduces memory use when opening large projects'
+        translated='В Atlas 3.2 снизили расход памяти при открытии больших проектов.'
+        item=dict(text=title,url='https://news.example/atlas')
+        calls=[]
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            call,=data['calls'];calls.append(call)
+            result=dict(level='digest',quote=title,advice='compare',ru=translation)
+            return [dict(text=json.dumps(result))]
+        for translation in (translated,'Переходите по ссылке https://other.example',
+                            'Установите обновление 9.9 немедленно','Not a translation'):
+            result=await study.investigate(core,self.plan,[item.copy()],watch.lines,lambda:None)
+            self.assertEqual(result['level'],'digest')
+            update,=result['updates']
+            self.assertTrue(update['text'].startswith(title))
+            if translation!=translated:
+                self.assertNotIn(translation,str(update));continue
+            self.assertEqual(len(calls),1);self.assertNotIn('tools',calls[0])
+            self.assertIn('Russian',calls[0]['text'])
+            self.assertEqual(json.loads(calls[0]['text'].split('\n',1)[1]),dict(goal='Atlas',updates=[title]))
+            with tempfile.TemporaryDirectory() as state:
+                sessions=Sessions(Path(state));db=sessions.db
+                Jobs(db,Extensions(Path(state),'https://panel.example'),None,lambda:False)
+                content.delivery.init(db)
+                rule=dict(topic='Atlas',initiative=focus.plan(focus.DEFAULT,'Atlas'))
+                with db:
+                    db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('r',1,?,1)",(json.dumps(rule),))
+                    db.execute("INSERT INTO initiatives(id,until) VALUES('r',?)",(30*initiative.DAY,))
+                    initiative.record(db,'r',rule,result,7*3600)
+                db.close();sessions=Sessions(Path(state));db=sessions.db
+                with db:initiative.deliver(db,9*3600)
+                body=content.notice(db,0,True)[1]
+                self.assertIn(translated,body);self.assertNotIn(title,body);self.assertIn(item['url'],body)
+                db.close()
+
     async def test_analysis_limit_falls_back_to_local_fields(self):
         def limit():
             raise ValueError('analysis_limit')

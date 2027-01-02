@@ -1,32 +1,39 @@
 """Owner-initiated local actions. Never interpret a chat answer as a module or permission."""
+import asyncio
 import json
 import re
+import secrets
+import time
 from urllib.parse import quote_plus
 
 import basic_tools
+import chat_news
 import interests
 import focus
+import web_discovery as web
 import mcp_remote
 import research
+import search_context
+import price_watch
 from extensions import require
 
 
 NAME = r'[а-яёa-z][а-яёa-z0-9_-]{1,30}'
+SETTINGS = re.compile(r'/(?:настрой|settings)\s+(.+)|'
+                      r'((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)',re.I)
 MODULE = re.compile(r'/модуль ('+NAME+r'):\s*(.+)',re.I)
 INSTRUCTION = ('Compose a reusable local text pipeline. Return only JSON {"steps":["id","id"]}. '
                'Use 2 to 4 distinct listed transformations in order. Each takes only the previous text. '
                'If a single action suffices, return that one id. If impossible return an empty array. '
                'No code, arguments, URLs, credentials or side effects.')
 LOCAL = {
-    'calc':r'(?:посчитай|вычисли|сколько будет)\s*:?\s*([-+.,\d(][\d\s,.*+()/\-]*)\??',
+    'calc':r'(?:посчитай|вычисли|сколько\s+будет)\s*:?\s*([-+.,\d(][\d\s,.*+()/\-]*)\??',
     'units':r'(?:переведи|конвертируй)\s+([-+.,\d][\d.,]*\s*[°а-яёa-z]+\s+(?:в|to)\s+[°а-яёa-z]+)\??',
     'sort':r'отсортируй строки:\s*(.+)',
     'dedupe':r'убери дубли:\s*(.+)',
     'stats':r'статистика текста:\s*(.+)',
     'json':r'форматируй json:\s*(.+)',
 }
-WEATHER = re.compile(r'(?:(?:покажи|скажи|узнай|проверь|какая) (?:мне )?)?(?:сейчас )?погод[ау]'
-                     r'(?: сейчас| сегодня)?(?: (?:в |во )?(.+?))?(?: сейчас| сегодня)?[?!.]*',re.I)
 
 
 def transform(text):
@@ -48,24 +55,43 @@ def modules(db):
     return dict(db.execute('SELECT name,steps FROM owner_modules ORDER BY name'))
 
 
-def weather(text):
-    explicit=text.casefold().endswith(' через wttr.in')
-    m=WEATHER.fullmatch(text[:-len(' через wttr.in')] if explicit else text)
-    if not m:return None
-    city=m[1] or ''
-    if (not re.fullmatch(r'[а-яёa-z]{2,30}(?:[ -][а-яёa-z]{1,25}){0,3}',city,re.I)
-            or interests.PRIVATE.search(city) or interests.LOCAL.search(city)
-            or re.search(r'завтра|недел|послезавтра|выходн|сегодня|сейчас|здесь|улице|у меня',city,re.I)):
-        city=''
-    return city,explicit
+def route(text,sessions,selection,*,follow=None,confirming=False,channel=0):
+    """Classify only the owner's current text. Session rights stay with the transport."""
+    key=' '.join(text.casefold().rstrip('?!., ').split())
+    if follow is not None or confirming:
+        if key in ('нет','не надо','не нужно','отмена','отмени','отмени поиск','стоп','передумал','спасибо'):
+            return 'reply','Поиск отменён.'
+    if key in ('покажи очередь','мои задания','что в очереди'):return 'queue',None
+    if key in ('мои задачи','покажи задачи'):return 'tasks',None
+    if key in ('покажи лимиты','сколько осталось токенов','остаток токенов'):return 'limits',None
+    if match:=transform(text):return 'transform',match
+    if price_watch.REQUEST.fullmatch(' '.join(text.rstrip('!. ').split())):return 'price_watch',None
+    if request:=chat_news.intent(text):return 'news',request
+    if query:=web.question(text):return 'search',query
+    if follow is not None:
+        if query:=web.city_reply(text,*follow):return 'city',query
+        return 'reply','Не удалось определить город. Поиск не запускал. Напишите, например, «Погода в Казани».'
+    if confirming and key in ('да','ок','хорошо','подтверждаю'):
+        return 'retry',None
+    if not confirming:
+        return search_context.refine(sessions,selection,text,channel) or (None,None)
+    return None,None
 
 
-def local(text,db,tickets,session):
-    if match:=transform(text):
-        return dict(reply=run([match[0]],match[1]))
+async def limits(core):
+    usage=(await core('ctl.summary',{}))['usage']
+    lines=[]
+    for k,label in (('inference','Токены'),('tool','Инструменты')):
+        used,cap=usage[k]['used'],usage[k]['limit']
+        lines.append(f'{label}: учтено {used}'+(f', осталось {max(0,cap-used)} из {cap}' if cap is not None else ''))
+    return '\n'.join(lines)
+
+
+def local(text,db,tickets,session,*,chat,request=None,automatic=True):
+    if m:=SETTINGS.fullmatch(text):return dict(ask=m[1] or m[2])
     if m:=MODULE.fullmatch(text):
         found=existing(db,m[1].casefold(),m[2].strip())
-        return dict(reply=found) if found else None
+        return dict(reply=found) if found else dict(ask=text,module=True)
     if text.casefold()=='/модули':
         rows=[f'{name}: '+ ' → '.join(json.loads(steps)) for name,steps in modules(db).items()]
         return dict(reply='\n'.join(rows) or 'Сохранённых модулей нет.')
@@ -80,20 +106,17 @@ def local(text,db,tickets,session):
     if text.casefold().startswith(('/модул','/запусти','/удали модуль')):
         return dict(reply='Команды: /модули · /запусти имя: данные · /модуль имя: описание · /удали модуль имя')
 
-    if request:=weather(text):
-        city,_=request
-        if not city:return dict(reply='Для текущей погоды укажите город, например «Погода в Казани».')
-        return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
-                    lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
-    if m:=re.fullmatch(r'(?:найди|поищи) в интернете(?:[: ]+(.+))?',text,re.I|re.S):
-        query=(m[1] or '').strip()
-        if (not query.isprintable() or not 1<=len(query.encode())<=512 or interests.PRIVATE.search(query)
-                or interests.LOCAL.search(query)):
-            return dict(reply='Укажите короткий публичный запрос без личных данных.')
-        prefs=focus.get(db)
-        if not prefs['endpoint']:return dict(reply='Укажите поисковик в разделе «Наблюдение».')
-        return dict(reply=f"Отправить «{query}» на {prefs['endpoint']}? Один вызов инструмента, без истории и модели.",
-                    lookup=tickets.issue(session,'guide.lookup',('search',query,prefs)))
+    if request:
+        query,city,host=request
+        if city=='':
+            return dict(reply=web.preview(db,request)[0],clarify=tickets.issue(session,'guide.city',(chat,city_scope(request))))
+        if city and (host=='wttr.in' or (not host and not focus.get(db)['endpoint'])):
+            if web.FORECAST.search(query):return dict(reply='Для прогноза нужен поисковик с поддержкой веб-поиска.')
+            return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
+                        lookup=tickets.issue(session,'guide.lookup',(chat,text,('weather',city,None))))
+        reply,lookup=web.preview(db,request)
+        if automatic and lookup and web.automatic(db,query):return dict(search=lookup)
+        return dict(reply=reply,lookup=tickets.issue(session,'guide.lookup',(chat,text,lookup))) if lookup else dict(reply=reply)
 
 
 async def forecast(city):
@@ -107,21 +130,47 @@ async def forecast(city):
     return line+'\n'+url
 
 
-async def lookup(core,db,kind,query,prefs):
-    if kind=='search':
-        def current():require(focus.get(db)==prefs,'stale_review')
-        async def guarded(op,args):
-            current()
-            result=await core(op,args)
-            current()
-            return result
-        require(not (await guarded('ctl.inbox',{}))['paused'],'watch_paused')
-        hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':query,'class':'public'},discover=True)
-        current()
-        links=[h['title']+'\n'+h['url'] for h in focus.diverse(hits)[:5]]
-        return dict(reply='Результаты поиска · страницы не проверены.\n\n'+'\n\n'.join(links) if links
-                    else 'По этому запросу ничего не нашлось.')
+def city_scope(request):
+    day=web.FORECAST.search(request[0])
+    return request[2],day[0].lower() if day else 'сейчас'
+
+
+async def lookup(core,db,request,*,automatic=False):
+    kind,query,prefs=request
+    if kind=='search':return await web.answer(core,db,query,prefs,standing=automatic)
     return dict(reply=await current_weather(core,query))
+
+
+def queue_lookup(jobs,sessions,selection,text,request,core,*,on_turn=None,automatic=False):
+    require(selection.get('context') is False,'invalid_request')
+    save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection,
+                        queued=True,telegram=on_turn is not None)
+    key=secrets.token_urlsafe(18)
+    # The durable row is not a network grant. Restart, expiry or logout must fail closed.
+    deadline=time.monotonic()+70
+    async def execute():
+        def check():
+            require(time.monotonic()<deadline,'agent_expired')
+            if jobs.get(key)['phase']=='stopping':raise asyncio.CancelledError
+            if automatic:
+                require(web.automatic(jobs.db,request[1][0].partition(' site:')[0]),'stale_review')
+        async def checked(op,args):
+            check()
+            if op=='panel.charge':
+                with jobs.db:jobs.db.execute("UPDATE agent_jobs SET phase='tool' WHERE id=?",(key,))
+            result=await core(op,args)
+            check()
+            return result
+        check()
+        async with asyncio.timeout(deadline-time.monotonic()):
+            result=await lookup(checked,jobs.db,request,automatic=automatic)
+        check()
+        return result,request,int(on_turn is not None)
+    task=dict(goal='Поиск в интернете',lookup=True,selected=[])
+    meta=jobs.enqueue([(key,task,int(time.time()),[],None)],
+                      chat=lambda:save('',0,[key],owner_only=True,on_turn=on_turn))
+    jobs.lookups[key]=execute
+    return dict(session=meta,ids=[key])
 
 
 async def current_weather(core,city):

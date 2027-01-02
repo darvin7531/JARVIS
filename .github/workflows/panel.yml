@@ -111,4 +111,5 @@ jobs:
             target/r46-*.png
             target/r47-*.png
             target/r49-*.png
+            target/r51-*.png
           retention-days: 1

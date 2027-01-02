@@ -155,6 +155,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.jobs.rows(), 'direct tracking was sent to the model')
         self.send.assert_awaited_once()
         self.assertIn('искусственный интеллект',self.send.await_args.args[2].lower())
+        self.assertIn('Запрос записан',self.send.await_args.args[2])
         self.db.close()
         self.open()
         await self.bot.receive(req)
@@ -354,6 +355,111 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Наблюдение',self.send.await_args.args[2])
         self.assertFalse(self.jobs.watches.handle('watch.focus',{})['history'])
 
+    async def test_plain_cloud_turn_finishes_once_in_web_and_telegram(self):
+        import cloud_chat
+        calls=[]
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            call,=data['calls'];calls.append(call)
+            return [dict(text='Ответ '+str(len(calls)),tokens=17,estimated=True)]
+        for n,prompt in enumerate(('Привет','Explain why the sky is blue'),1):
+            with self.subTest(channel=n):
+                if n==1:
+                    data={'class':'public','text':prompt,'tier':'t2','selected':cloud_chat.PUBLIC_TOOLS,
+                          'destination':self.status['current'],'session':dict(id=None,revision=0,context=False),
+                          'background':True,'revision':self.jobs.autonomy.saved['revision']}
+                    await cloud_chat.enqueue(self.jobs,self.sessions,core,data)
+                else:
+                    event=update(41,prompt)
+                    await self.bot.receive(event)
+                work=self.db.execute('SELECT chat,jobs FROM chat_work ORDER BY rowid DESC LIMIT 1').fetchone()
+                ids=json.loads(work['jobs'])
+                self.db.close();self.open();self.jobs.core=core
+                self.jobs.claim(self.jobs.get(ids[0]));await self.jobs.worker
+                self.assertEqual(len(calls),n)
+                self.assertNotIn('history',calls[-1]);self.assertNotIn('observations',calls[-1])
+                self.assertIn(prompt,calls[-1]['text']);self.assertIn('tools',calls[-1])
+                self.assertEqual(self.jobs.get(ids[0])['status'],'done')
+                self.assertEqual(len(ids),1)
+                self.db.close();self.open()
+                if n==2:await self.bot.receive(event)
+                await self.bot.flush();await self.bot.flush()
+                turn,=self.sessions.handle('session.open',dict(id=work['chat']))['turns']
+                self.assertEqual((turn['reply'],turn['tokens'],turn['estimated']),('Ответ '+str(n),17,True))
+                self.assertNotIn('jobs',turn)
+                self.assertEqual(self.send.await_count,n-1)
+        self.send.assert_awaited_once_with(TOKEN,USER,'Ответ 2')
+
+    async def test_plain_answer_cannot_invent_a_tool_citation(self):
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            return [dict(text='Unverified claim [1]',tokens=11)]
+        await self.bot.receive(update(41,'Describe a lighthouse'))
+        job,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        self.jobs.core=core
+        self.jobs.claim(self.jobs.get(job));await self.jobs.worker
+        self.assertEqual(self.jobs.get(job)['error'],'missing_evidence')
+        await self.bot.flush();self.send.assert_awaited_once()
+        self.assertNotIn('Unverified',self.send.await_args.args[2])
+        self.assertEqual(self.jobs.get(job)['tokens'],11)
+
+    async def test_mixed_usage_survives_queue_and_restart_in_both_history_views(self):
+        import history_pages
+        policy=self.jobs.autonomy
+        policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,reads=[],specialists=True,
+                         replan=False,current=policy.describe(self.config)['current']),self.config,self.jobs)
+        check='{"accept":true,"feedback":""}'
+        for uid,estimated in enumerate((0,1,2,3,4,None),41):
+            with self.subTest(estimated=estimated):
+                calls=[]
+                async def core(op,data):
+                    if op!='panel.batch':return await self.core(op,data)
+                    call,=data['calls'];i=len(calls);calls.append(call)
+                    reply=dict(text=('draft',check,'review',check,'final')[i],tokens=10+i)
+                    if i==estimated:reply['estimated']=True
+                    return [reply]
+                event=update(uid,'Describe a lighthouse')
+                await self.bot.receive(event)
+                work,review,join=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+                for i,key in enumerate((work,work,review,review,join)):
+                    self.jobs.core=core
+                    row=self.jobs.get(key)
+                    if i==0:self.jobs.claim(row)
+                    else:self.jobs.claim_wave([row])
+                    await self.jobs.worker
+                    self.db.close();self.open()
+                await self.bot.receive(event);await self.bot.flush();await self.bot.flush()
+                self.assertEqual(len(calls),5);self.assertEqual(self.send.await_count,uid-40)
+                self.assertEqual(self.send.await_args.args[2],'final')
+                request=dict(id=self.bot.channel()['room'])
+                for chat in (self.sessions.handle('session.open',request),history_pages.page(self.sessions,request)):
+                    turn=chat['turns'][-1]
+                    self.assertEqual((turn['reply'],turn['tokens']),('final',60))
+                    self.assertIs(turn.get('estimated',False),estimated is not None)
+                for key,expected in ((work,estimated in (0,1)),(review,estimated in (2,3)),(join,estimated==4)):
+                    job=await self.jobs.handle('jobs.open',dict(id=key),core)
+                    self.assertIs(job.get('estimated',False),expected)
+
+    async def test_settled_failure_is_not_an_invitation_to_retry(self):
+        event=update(41,'Describe a lighthouse')
+        await self.bot.receive(event)
+        work,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        calls=[]
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            calls.append(op);return [dict(error='usage_estimated',tokens=81,estimated=True)]
+        self.jobs.core=core
+        self.jobs.claim(self.jobs.get(work));await self.jobs.worker
+        self.db.close();self.open()
+        await self.bot.receive(event);await self.bot.flush();await self.bot.flush()
+        self.assertEqual(calls,['panel.batch']);self.send.assert_awaited_once()
+        reply=self.send.await_args.args[2]
+        self.assertNotIn('usage_estimated',reply);self.assertIn('по оценке',reply)
+        self.assertIn('не повторялся',reply)
+        turn,=self.sessions.handle('session.open',dict(id=self.bot.channel()['room']))['turns']
+        self.assertEqual((turn['reply'],turn['tokens'],turn['estimated']),(reply,81,True))
+        print('Estimated usage: one model call, one Telegram reply, estimate retained after restart')
+
     async def test_budget_message_does_not_expose_a_raw_code_or_replay(self):
         event=update(41,'What changed?')
         await self.bot.receive(event)
@@ -367,6 +473,57 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('остаток токенов',answer)
         self.assertIn('лимит ответа',answer)
         self.assertNotIn('budget_exhausted',answer)
+
+    async def test_full_telegram_room_continues_once_after_last_work_settles(self):
+        import history_pages
+        await self.bot.receive(update(41,'original private sentinel'))
+        old=self.bot.channel()['room']
+        first=self.jobs.rows()[0]['id']
+        self.jobs.finish(self.jobs.get(first),'done',progress=dict(answer='original answer',tokens=7))
+        await self.bot.flush()
+        with self.db:
+            self.db.executemany('INSERT INTO turns VALUES(?,?,?,?,?,?)',
+                [(old,n,'lab',0,'x','y') for n in range(2,512)])
+            self.db.execute('UPDATE chats SET count=511,bytes=bytes+1020 WHERE id=?',(old,))
+        await self.bot.receive(update(42,'last question'))
+        last=self.jobs.rows()[0]['id']
+        self.assertEqual(self.sessions.get(old)['count'],512)
+        event=update(43,'new question')
+        self.assertIs(await self.bot.receive(event),False)
+        self.assertEqual(self.bot.channel()['offset'],43)
+        self.assertEqual(self.bot.channel()['room'],old)
+        self.jobs.finish(self.jobs.get(last),'done',progress=dict(answer='old end',tokens=5))
+        await self.bot.receive(event)
+        new=self.bot.channel()['room'];self.assertNotEqual(new,old)
+        self.assertEqual(self.bot.channel()['offset'],44)
+        self.db.close();self.open();await self.bot.receive(event)
+        job,=[j for j in self.jobs.rows() if j['status']=='queued']
+        calls=[]
+        async def core(op,args):
+            if op!='panel.batch':return await self.core(op,args)
+            calls.append(args);return [dict(text='new answer',tokens=3)]
+        self.jobs.core=core;self.jobs.claim(self.jobs.get(job['id']));await self.jobs.worker
+        self.assertEqual(len(calls),1);self.assertNotIn('private sentinel',str(calls));self.assertNotIn('old end',str(calls))
+        await self.bot.flush();await self.bot.flush();await self.bot.flush()
+        self.assertEqual([x.args[2] for x in self.send.await_args_list],['original answer','old end','new answer'])
+        a=history_pages.page(self.sessions,dict(id=old));b=self.sessions.handle('session.open',dict(id=new))
+        self.assertEqual((a['next'],b['previous'],a['count'],b['count']),(new,old,512,1))
+        self.assertEqual((a['turns'][-1]['reply'],b['turns'][0]['reply']),('old end','new answer'))
+        self.assertEqual([(i['chat'],i['seq']) for i in (await self.api('status'))['deliveries']],[(new,1),(old,512),(old,1)])
+        self.sessions.handle('session.delete',dict(id=old,revision=a['revision']))
+        self.assertNotIn('previous',self.sessions.get(new));self.assertEqual(self.bot.channel()['room'],new)
+        self.assertFalse(self.db.execute('PRAGMA foreign_key_check').fetchall())
+
+    async def test_telegram_total_limit_never_rotates_or_discards_history(self):
+        await self.bot.receive(update(41,'keep this question'))
+        job,=self.jobs.rows();self.jobs.finish(self.jobs.get(job['id']),'done',progress=dict(answer='keep',tokens=1))
+        await self.bot.flush();room=self.bot.channel()['room']
+        with patch('sessions.MAX_TOTAL',262144),patch('sessions.MAX_THREAD',262144):
+            await self.bot.receive(update(42,'no space'))
+        self.assertIn('хранилище',self.send.await_args.args[2].lower())
+        self.assertEqual(len(self.jobs.rows()),1);self.assertEqual(self.bot.channel()['room'],room)
+        self.assertEqual(self.sessions.handle('session.open',dict(id=room))['turns'][0]['reply'],'keep')
+        self.assertEqual(len(self.sessions.listing('')),1)
 
     async def test_only_linked_chat_and_no_replay_after_restart(self):
         await self.bot.receive(update(41,'not ours',who=12345679))
@@ -441,6 +598,44 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         token,chat,text = self.send.await_args.args
         self.assertEqual((token,chat),(TOKEN,USER))
         self.assertNotRegex(text,'private|sensitive|news.example')
+
+    async def test_reply_receipts_survive_failures_and_are_bound_to_the_saved_turn(self):
+        for uid,error,outcome in ((41,'telegram_rejected','rejected'),(42,'telegram_unavailable','unknown'),(43,None,'accepted')):
+            event=update(uid,'private request')
+            await self.bot.receive(event)
+            for job in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+                self.jobs.finish(self.jobs.get(job),'done',progress=dict(answer='private result',tokens=7))
+            async def transport(*args):
+                self.assertFalse(self.db.in_transaction)
+                self.assertEqual(self.bot.status()['deliveries'][0]['status'],'unknown')
+                if error:raise ValueError(error)
+                return 555
+            self.send.side_effect=transport
+            if error:
+                with self.assertRaisesRegex(ValueError,error):await self.bot.flush()
+            else:await self.bot.flush()
+            self.db.close();self.open()
+            await self.bot.receive(event);await self.bot.flush()
+            history=(await self.api('status'))['deliveries']
+            self.assertNotIn('private',str(history))
+            self.assertEqual(len(history),uid-40)
+            self.assertEqual(history[0]['status'],outcome)
+            self.assertEqual((history[0]['chat'],history[0]['seq']),(self.bot.channel()['room'],uid-40))
+            self.assertEqual(self.send.await_count,uid-40)
+        chat=self.sessions.get(history[0]['chat'])
+        self.sessions.handle('session.delete',dict(id=chat['id'],revision=chat['revision']))
+        self.assertEqual((await self.api('status'))['deliveries'],[])
+
+    async def test_unlink_during_send_discards_even_a_late_acceptance(self):
+        await self.bot.receive(update(41,'question'))
+        for key in json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0]):
+            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='reply',tokens=1))
+        async def unlink(*args):
+            await self.api('unlink');return 991
+        self.send.side_effect=unlink
+        await self.bot.flush()
+        self.assertEqual((await self.api('status'))['deliveries'],[])
+        self.send.assert_awaited_once()
 
     async def test_dropped_send_is_not_replayed(self):
         await self.bot.receive(update(41,'question'))

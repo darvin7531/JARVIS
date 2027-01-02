@@ -92,6 +92,9 @@ def setup(db):
             db.execute('ALTER TABLE interest_signals ADD COLUMN eligible INTEGER NOT NULL DEFAULT 0')
         if 'owner_length' not in {r[1] for r in db.execute('PRAGMA table_info(interest_turns)')}:
             db.execute('ALTER TABLE interest_turns ADD COLUMN owner_length INTEGER')
+        if 'pending' not in {r[1] for r in db.execute('PRAGMA table_info(interest_turns)')}:
+            db.execute('ALTER TABLE interest_turns ADD COLUMN pending INTEGER NOT NULL DEFAULT 0')
+        db.execute('CREATE INDEX IF NOT EXISTS interest_pending ON interest_turns(id) WHERE pending=1')
         # Recover pre-upgrade renames while their original evidence still exists.
         db.execute("""INSERT OR IGNORE INTO interest_previous SELECT id,interest_tag(origin)
                       FROM interest_signals WHERE origin<>'' AND origin<>fold(topic)""")
@@ -296,19 +299,31 @@ def trim(db,imported):
     db.execute('UPDATE interest_profile SET revision=revision+1')
 
 
-def observe(db,chat,seq,prompt):
-    # The chat is already durable. A missing or unwritable profile must not lose the reply.
+def pending(db):
+    return db.execute('SELECT 1 FROM interest_turns WHERE pending=1').fetchone() is not None
+
+
+def drain(db):
+    # Only references are durable. A retry uses the original date and the owner's part of the turn.
+    rows=db.execute("""SELECT m.id,m.chat,m.seq,m.created,t.text,m.owner_length FROM interest_turns m
+        JOIN turns t USING(chat,seq) WHERE m.pending=1 AND EXISTS(SELECT 1 FROM interest_profile WHERE enabled)
+        ORDER BY m.id LIMIT 32""").fetchall()
+    if not rows:return False
+    before=db.total_changes
+    for _,chat,seq,created,text,length in rows:
+        record(db,chat,seq,text[:length],created,created,False)
+    if db.total_changes!=before:
+        trim(db,False)
+    expire(db,int(time.time()))
+    db.executemany('UPDATE interest_turns SET pending=0 WHERE id=?',[(row[0],) for row in rows])
+    return len(rows)==32
+
+
+def observe(db):
     try:
-        if not db.execute('SELECT 1 FROM interest_profile WHERE enabled').fetchone():
-            return
-        now = int(time.time())
-        with db:
-            expire(db,now)
-            before = db.total_changes
-            record(db,chat,seq,prompt,now,now,False)
-            if db.total_changes!=before:
-                trim(db,False)
+        with db:drain(db)
     except (sqlite3.Error,OSError):
+        # The turn and its pending flag are committed; the scheduler will retry locally.
         return
 
 
@@ -323,6 +338,7 @@ def history(db,enabled):
 
 
 def advance(db):
+    if pending(db) and drain(db):return True
     scan = db.execute('SELECT cursor,learn_through FROM interest_scan').fetchone()
     if not scan:
         return False
@@ -422,6 +438,7 @@ def handle(db,op,data):
             enabled = data['enabled']
             require(type(enabled) is bool,'invalid_request')
             if not enabled:
+                db.execute('UPDATE interest_turns SET pending=0 WHERE pending=1')
                 db.execute('DELETE FROM interest_signals')
                 db.execute('DELETE FROM interest_scan')
                 db.execute('DELETE FROM interest_forgotten')

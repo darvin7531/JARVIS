@@ -1,11 +1,13 @@
 // A notice is never implicit chat history.
 export function notice({el,div,row,muted},turn){
-  const local=turn.source==='local:interests'||turn.source==='local:initiative';
+  const digest=turn.source.startsWith('local:digest-');
+  const local=digest||turn.source==='local:interests'||turn.source==='local:initiative';
   const url=local?null:new URL(turn.source);
   const stamp=new Date(turn.created*1000).toLocaleString('ru-RU',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-  const link=local?muted('Из сохранённых чатов'):el('a',{href:url.href,target:'_blank',rel:'noreferrer',title:url.href},url.hostname+' ↗');
+  const link=local?muted(digest?'Проверка наблюдений':'Из сохранённых чатов'):el('a',{href:url.href,target:'_blank',rel:'noreferrer',title:url.href},url.hostname+' ↗');
   return el('article',{className:'watch-notice'},row(el('strong',{},turn.text),muted(stamp)),
-    div('bubble',turn.reply),row(local?null:muted('Источник'),link));
+    div('bubble',turn.reply),turn.original?el('details',{},el('summary',{},'Оригинал'),el('pre',{},turn.original)):null,
+    row(local?null:muted('Источник'),link));
 }
 
 export function observe(view,saved,ui,display,busy){

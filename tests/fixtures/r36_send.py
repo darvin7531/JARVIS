@@ -37,7 +37,7 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     page.press('#draft','Enter')
     reply=page.locator('.thread .reply .bubble').last
     expect(reply).to_have_text(r35_route.ANSWER,timeout=30000)
-    usage(22,11)
+    usage(14,11)
     page.set_viewport_size(dict(width=1360,height=920))
     settings(page)
     page.check('#text-only')
@@ -47,7 +47,7 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     expect(reply).to_have_text(greeting,timeout=20000)
     # The last text delta can arrive before the gateway settles usage.
     expect(page.locator('#send')).to_be_enabled()
-    usage(23,11)
+    usage(15,11)
     policy=ok('autonomy.get')
     ok('autonomy.save',mode='standard',revision=policy['revision'],current=policy['current'],
        limit=2,specialists=False,reads=[],replan=False)
@@ -60,7 +60,7 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     expect(page.locator('#agent-public')).not_to_be_checked()
     expect(page.locator('#cloud-confirm')).to_have_count(0)
     assert page.evaluate('window.prompts')==0
-    usage(24,12)
+    usage(16,12)
     ok('agent.cancel',id=ok('agent.status')['id'])
     page.reload()
     page.wait_for_selector('#draft')
@@ -74,7 +74,7 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
     page.press('#draft','Enter')
     expect(page.locator('#cloud-schemas')).to_contain_text('start')
     page.keyboard.press('Escape')
-    usage(24,12)
+    usage(16,12)
     page.reload()
     page.wait_for_selector('#draft')
     # The owner turns prompts back on from a second tab.
@@ -83,7 +83,7 @@ def exercise(page,ok,post,draft,usage,restart,origin,hello,greeting,goal):
                 destination=dict(kind=fields['kind'],base_url=fields['base_url'],model=fields['models']['t2'])).json()['error']=='stale_review'
     draft(hello)
     page.keyboard.press('Escape')
-    usage(24,12)
+    usage(16,12)
     settings(page,'models')
     expect(ask).to_be_checked()
     ask.uncheck()

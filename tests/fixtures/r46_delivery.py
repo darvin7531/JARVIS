@@ -35,7 +35,8 @@ class Delivery(unittest.TestCase):
 
     def claim(self):
         with self.db:
-            return delivery.claim(self.db)
+            item=delivery.claim(self.db)
+            return item[1] if item else None
 
     def test_wait_prompt_and_exact_final_turn(self):
         for status in ('review','share','checkpoint'):
@@ -103,6 +104,15 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.claim(),'two')
         self.assertIs(delivery.new_tasks(self.db,0)[1],True)
 
+    def test_attempts_keep_only_last_ten_references(self):
+        chat=None
+        for i in range(12):
+            chat,seq=self.turn('private text',chat)
+            with self.db:delivery.track(self.db,chat,seq)
+            self.assertEqual(self.claim(),'private text')
+        self.assertEqual([r['seq'] for r in delivery.history(self.db)],list(range(12,2,-1)))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM telegram_attempts').fetchone()[0],10)
+
     def test_rollback_revoke_and_delete(self):
         turn = self.turn('answer')
         delivery.track(self.db,*turn)
@@ -112,8 +122,9 @@ class Delivery(unittest.TestCase):
             delivery.track(self.db,*turn)
         delivery.clear(self.db)
         self.db.rollback()
-        self.assertEqual(delivery.claim(self.db),'answer')
+        self.assertEqual(delivery.claim(self.db)[1],'answer')
         self.db.rollback()
+        self.assertFalse(delivery.history(self.db))
         self.assertEqual(self.claim(),'answer')
         for delete in (False,True):
             chat,seq = self.turn('must not send')

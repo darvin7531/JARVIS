@@ -215,11 +215,23 @@ async def api(request):
             allowed = {'telegram_token','telegram_webhook','telegram_unavailable','telegram_rejected',
                        'invalid_request','stale_review','local_only'}
             return fail(str(error) if str(error) in allowed else 'telegram_unavailable',409)
-    if op == 'speech.install':
-        # No client-supplied URLs, executable names or installation paths.
-        if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
+    if op in ('speech.status','speech.install'):
+        installing = op == 'speech.install'
+        if installing and data != {'accept': 'parakeet-silero-supertonic3'}:
             return fail('installation_unavailable', 409)
-        if not all((root / name).is_file() for name in ['panel-public', 'bin/jarvis-listen', 'bin/jarvis-speak']):
+        ready = not downloads.locked() and not os.path.lexists(root / 'models') and all(
+            (root / 'bin' / name).is_file() for name in ('jarvis-listen','jarvis-speak'))
+        try:
+            allowed = ready and (await background_core('panel.online', {})) is True
+        except (OSError, ValueError, KeyError):
+            return fail('core_unavailable', 503)
+        if not owner.authorized(request):
+            return fail('login_required', 401)
+        if not installing:
+            return web.json_response({'ok': {'installing': downloads.locked(), 'available': allowed}})
+        if not ready or downloads.locked():
+            return fail('installation_unavailable', 409)
+        if not allowed:
             return fail('local_only')
         async with downloads:
             try:
@@ -227,11 +239,6 @@ async def api(request):
             except (OSError, KeyError, ValueError, subprocess.SubprocessError):
                 return fail('installation_failed', 409)
             return web.json_response({'ok': True})
-    if op == 'speech.status':
-        return web.json_response({'ok': {'installing': downloads.locked(),
-            'available': not os.path.lexists(root / 'models') and not os.path.lexists(root / 'local-only')
-                and (root / 'panel-public').is_file() and (root / 'bin/jarvis-listen').is_file()
-                and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
     if op in ('watch.pause','watch.delete','watch.decline','watch.context'):
@@ -304,7 +311,7 @@ async def api(request):
             'jobs.plan','jobs.reflect','jobs.search','jobs.suggest','team.start','team.plan','team.send','team.join',
             'team.execute','ext.execute','save_provider','ctl.budget','ctl.backup','guide.ask','guide.module','guide.lookup','guide.apply'):
         return fail('busy',429)
-    if jobs.active() and op not in ('jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
+    if jobs.active() and op not in ('guide.local','guide.lookup','jobs.cloud','jobs.add','jobs.assign','jobs.profile.save','jobs.profile.delete',
                                     'jobs.ack','jobs.cancel','jobs.resume','jobs.stop_plan','jobs.delete','jobs.reject',
                                     'provider','agent.status','team.status','ctl.summary','ext.list','ext.catalog',
                                     'autonomy.get','autonomy.save'):
@@ -319,7 +326,7 @@ async def api(request):
         return fail('invalid_request',400)
     async with gate:
         async def core(operation, arguments):
-            if not owner.authorized(request):
+            if owner.token!=session_id or not owner.authorized(request):
                 raise ValueError('login_required')
             response = await invoke(request,operation,arguments)
             if not owner.authorized(request):
@@ -332,6 +339,8 @@ async def api(request):
         session_id = owner.token
         try:
             if op.startswith('guide.'):
+                if op=='guide.local' and not data.get('session'):
+                    return fail('invalid_request',400)
                 result = await guide.handle(op,data,jobs,telegram,extensions,core,session_id)
                 if not owner.authorized(request) or owner.token!=session_id:
                     return fail('login_required',401)
@@ -344,12 +353,15 @@ async def api(request):
                 if op=='chat':
                     require(not {'assistant','selected','autonomous'}.intersection(data),'invalid_grant')
                 else:
-                    require(data.get('selected')==cloud_chat.PUBLIC_TOOLS,'invalid_grant')
+                    require(data.get('selected') in (cloud_chat.PUBLIC_TOOLS,cloud_chat.public_tools(jobs.db)),'invalid_grant')
             if op in ('autonomy.get','autonomy.save'):
                 config = await core('provider',{})
                 if op=='autonomy.get':
                     require(not data,'invalid_request')
-                    return web.json_response({'ok':jobs.autonomy.describe(config)})
+                    policy=jobs.autonomy.describe(config)
+                    if cloud_chat.public_tools(jobs.db)!=cloud_chat.PUBLIC_TOOLS:
+                        policy['web_search']=True
+                    return web.json_response({'ok':policy})
                 result = jobs.autonomy.save(data,config,jobs)
                 if result['mode']=='review' and agent.state:
                     agent.state.pop('read_public',None)
@@ -422,7 +434,7 @@ async def api(request):
                        'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
-                       'public_required','provider_changed','budget_exhausted','usage_pending','invalid_provider',
+                       'public_required','provider_changed','budget_exhausted','usage_pending','usage_estimated','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
                        'offline_required','tool_budget','local_only','stale_review','invalid_extension',
                        'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',
@@ -442,6 +454,10 @@ async def host(request, handler):
 
 async def headers(request, response):
     response.headers.update(HEADERS)
+
+
+async def health(request):
+    return web.Response(status=200 if jobs.health()['healthy'] else 503)
 
 
 async def session(request):
@@ -466,6 +482,7 @@ def run():
     app.on_cleanup.append(conversations.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
+    app.router.add_get('/health', health)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'guide.js', 'prepared.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',

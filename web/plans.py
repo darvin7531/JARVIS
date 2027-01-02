@@ -132,7 +132,8 @@ class Plans:
         ticket = secrets.token_urlsafe(24)
         self.preview = dict(ticket=ticket,session=session,expires=time.monotonic()+600,goal=goal,
                             coordinator=coordinator,nodes=nodes,profiles=workers,targets=targets,access=rights)
-        return dict(ticket=ticket,nodes=nodes,access=rights,tokens=reply['tokens'],destinations=[t['destination'] for t in targets])
+        return dict(ticket=ticket,nodes=nodes,access=rights,tokens=reply['tokens'],
+                    estimated=bool(reply.get('estimated')),destinations=[t['destination'] for t in targets])
 
     async def launch(self, data, core, session):
         require(set(data)-{'auto','checkpoint'}=={'ticket','background','class'} and data['class']=='public'
@@ -149,12 +150,12 @@ class Plans:
         self.preview = None
         return entries
 
-    def entries(self, draft, config, *, checkpoint=None, source=None, advice=''):
+    def entries(self, draft, config, *, checkpoint=None, source=None, advice='', combine=True):
         coordinator = draft['coordinator']
         saved = {p['id']:p for p in self.specialists.profiles()}
         entries = []
         chain = secrets.token_urlsafe(18)
-        total = len(draft['nodes'])+1+int(source is not None)
+        total = len(draft['nodes'])+int(combine)+int(source is not None)
         now = int(time.time())
 
         def add(identity, role, instructions, task, parents, settings, stage, scope):
@@ -187,8 +188,9 @@ class Plans:
             add(profile['id'],profile['role'],profile['instructions'],node['task'],
                 [entries[i-1][0] for i in node['after']] if not source else [r[0] for r in entries],
                 settings,'work',scope)
-        add('coordinator','Координатор','Объединить проверенные ответы и отметить расхождения.',
-            'Итоговый ответ',[entry[0] for entry in entries],coordinator,'join',dict(selected=[],grants=[],steps=0))
+        if combine:
+            add('coordinator','Координатор','Объединить проверенные ответы и отметить расхождения.',
+                'Итоговый ответ',[entry[0] for entry in entries],coordinator,'join',dict(selected=[],grants=[],steps=0))
         return entries
 
 

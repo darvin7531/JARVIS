@@ -22,7 +22,7 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     for diff in (dict(tier='t2'),dict(public=1),dict(revision=policy['revision']-1),dict(current=None)):
         assert not post('watch.add',**r34_watch.RULE,initiative=goal|dict(analysis=grant|diff)).ok
     assert not ok('watch.list')
-    usage(24,12)
+    usage(16,12)
 
 
 def follow_up(page,ok,post,state,restart,login,origin,usage):

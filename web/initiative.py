@@ -4,6 +4,7 @@ import re
 import time
 
 import interests
+import digest_text
 import research
 from extensions import require
 from sessions import notice
@@ -12,7 +13,6 @@ DAY = 86400
 
 
 def setup(db):
-    interests.setup(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS initiatives(
             id TEXT PRIMARY KEY REFERENCES watches(id) ON DELETE CASCADE,
@@ -33,6 +33,10 @@ def setup(db):
             if 'last_alert' in {r[1] for r in db.execute('PRAGMA table_info(focus_saved)')}:
                 db.execute('''UPDATE attention SET last_alert=max(last_alert,
                               coalesce((SELECT max(last_alert) FROM focus_saved),0))''')
+    recover_claims(db)
+
+
+def recover_claims(db):
     # The paid call may have succeeded. Recover only the source evidence, never its execution.
     with db:
         interrupted = db.execute('SELECT id,investigation,notes FROM initiatives WHERE claimed=1').fetchall()
@@ -144,7 +148,7 @@ def relevant(db,updates):
                for item in interests.handle(db,'watch.interests',{})['items'])
 
 
-def record(db,key,rule,result,now):
+def record(db,key,rule,result,now,*,daily=False):
     row=db.execute('SELECT * FROM initiatives WHERE id=?',(key,)).fetchone()
     plan=rule['initiative']
     updates=result['updates']
@@ -154,6 +158,9 @@ def record(db,key,rule,result,now):
         return
     if row['feedback']=='less':
         level='note'
+    elif daily and level in (None,'digest'):
+        # A preferred topic is not itself an emergency. Keep explicit urgent decisions.
+        level='digest'
     elif row['feedback']=='more' or (level in (None,'digest') and (plan['priority']=='high' or relevant(db,updates))):
         level='urgent'
     elif level in (None,'digest'):
@@ -221,11 +228,14 @@ def deliver(db,now):
                 remaining.append(item)
                 continue
             delivered.add(finding)
-            pages.setdefault(url,[]).append(item['text'])
+            pages.setdefault(url,[]).append(item)
         for prefix,pages in (('',alerts),('Сводка · ',digest)):
-            updates=[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()]
+            updates=[digest_text.page(url,items) for url,items in pages.items()]
             for i in range(0,len(updates),5):
                 notice(db,prefix+rule['topic'],updates[i:i+5],now,watch_id=row['id'])
+        if alerts and 'price' in rule:
+            db.execute('UPDATE watches SET due=NULL,revision=revision+1 WHERE id=?',(row['id'],))
+            db.execute('UPDATE initiatives SET until=? WHERE id=?',(now,row['id']))
         if alerts:
             owner_last=now
             db.execute('UPDATE attention SET last_alert=?',(now,))

@@ -55,6 +55,12 @@ def turn(provider, tier, limit, prompt):
             'text': text(prompt, 32768)}
 
 
+def add_usage(total, reply):
+    total['tokens'] += reply.get('tokens', 0)
+    if reply.get('estimated'):
+        total['estimated'] = True
+
+
 def code(error):
     safe = {'usage_estimated', 'provider_changed', 'provider_failed', 'invalid_provider', 'invalid_prompt',
             'local_only', 'public_required', 'budget_exhausted', 'usage_pending', 'restore_pending',
@@ -129,9 +135,8 @@ class Team:
             agent['status'] = 'running'
         replies = await core('panel.batch', {'calls': calls})
         for agent, reply, catalog in zip(members, replies, catalogs, strict=True):
-            tokens = reply.get('tokens', 0)
-            self.group['tokens'] += tokens
-            agent['tokens'] += tokens
+            add_usage(self.group, reply)
+            add_usage(agent, reply)
             if self.stopping:
                 continue
             if 'error' in reply:
@@ -160,7 +165,7 @@ class Team:
                 return
             if summary:
                 reply, = await core('panel.batch', {'calls': [summary]})
-                group['tokens'] += reply.get('tokens', 0)
+                add_usage(group, reply)
                 if 'error' in reply:
                     raise ValueError(reply['error'])
                 if not self.stopping:
@@ -216,7 +221,7 @@ class Team:
             reply, = await core('panel.batch', {'calls':[call]})
             if 'error' in reply:
                 raise ValueError(reply['error'])
-            return dict(agents=parse_plan(reply['text']), tokens=reply['tokens'])
+            return dict(agents=parse_plan(reply['text']), tokens=reply['tokens'], estimated=bool(reply.get('estimated')))
         if op == 'team.start':
             require(not group, 'team_exists')
             require(data.get('provider') == provider, 'provider_changed')

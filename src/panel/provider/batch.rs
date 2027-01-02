@@ -85,7 +85,13 @@ pub(super) fn run(root: &Path, secrets: &Path, data: &Value, batch: bool) -> Res
             }
             _ => return Err(FAILED),
         };
-        let reply = reply.map_err(|_| "usage_estimated")?;
+        let Ok(reply) = reply else {
+            if batch {
+                result["error"] = "usage_estimated".into();
+                return Ok(result);
+            }
+            return Err("usage_estimated");
+        };
         if let Some(proposal) = reply.content? {
             result["proposal"] = proposal;
         }

@@ -2,6 +2,12 @@ const messages={
   memory_denied:'Не удалось прочитать заметки. Проверьте раздел «Память» и выбранный хост.',
   step_limit:'Достигнут лимит шагов. Для ответа не хватило данных.',
   repeated_call:'Модель повторила тот же запрос. Повторный вызов остановлен.',
+  search_failed:'Поисковик не ответил. Проверьте подключение и адрес поиска.',
+  search_empty:'Поисковик не нашёл подходящих страниц.',
+  pages_unavailable:'Не удалось прочитать выбранные страницы.',
+  unverified:'Страницы не подтвердили ответ на вопрос.',
+  conflict:'Источники расходятся. Обе версии и ссылки сохранены в ответе.',
+  partial:'Данных хватает только для частичного ответа. Подробности — в результате поиска.',
   missing_evidence:'В ответе нет нужных ссылок на результаты. Проверьте шаги ниже.',
   invalid_grant:'Проверьте разрешения: до 8 точных наборов аргументов в виде JSON-объектов, без шаблонов.',
   agent_expired:'Срок подтверждения истёк. Обновите статус.',
@@ -255,9 +261,13 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
     const event=events.at(-1);
     const card=panel(h(`[${events.length}] ${event.label}`));
     if(coordinator){card.id='plan-decision';card.tabIndex=-1}
+    if(event.check)card.append(muted('Что проверяет агент'),el('strong',{},event.check));
+    if(event.source)card.append(muted('Источник · адрес не передаётся модели автоматически'),pre(event.source),
+      muted('Оставьте один непрерывный фрагмент страницы. После передачи модель оценит данные и ответит или предложит новый поиск.'));
     if(status==='review'){
       const page=event.name==='browser';
-      card.append(muted(page?'Адрес страницы':'Аргументы для инструмента'),pre(page?JSON.parse(event.arguments).url:event.arguments));
+      if(event.check)card.append(muted('Запрос поисковику'),pre(JSON.parse(event.arguments).query));
+      else card.append(muted(page?'Адрес страницы':'Аргументы для инструмента'),pre(page?JSON.parse(event.arguments).url:event.arguments));
       if(event.plan)card.append(el('strong',{},'План запуска'),pre(event.plan));
       if(event.needs_tab){
         card.append(muted(event.read_failed?
@@ -265,6 +275,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
           'Сервер не откроет личный кабинет. Выберите текст в своей вкладке. На это уйдёт один вызов инструмента.'));
       }else{
         card.append(muted(page?'Сервер прочитает страницу без cookies и паролей. Любой способ чтения стоит один вызов. Вы решите, какой текст передать модели.':
+          event.name==='web_search'?'Поиск и до трёх чтений. Вы сами решите, какую часть результата передать модели.':
           'Попытка расходует один вызов из бюджета Core. Перед отправкой результата модели вы сможете его изменить.'),
           row(action('approve',page?'Прочитать без входа':'Выполнить один раз',request,'primary'),action('reject',page?'Отменить задание':'Отклонить',request)));
       }
@@ -292,6 +303,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
       draft.oninput=()=>consent.checked=false;
       function share(){
         if(!draft.value.trim()){draft.focus();return toast('Оставьте фрагмент для модели или остановите задание.')}
+        if(event.source&&!event.result.includes(draft.value))return toast('Выберите текст без изменений из исходной страницы.');
         if(!consent.checked){consent.focus();return toast('Подтвердите отправку публичного фрагмента.')}
         consent.checked=false;
         return {...request(),text:draft.value,class:'public'};
@@ -323,7 +335,7 @@ export function agentPanels({el,div,stack,panel,h,row,field,muted,toast,explain}
   const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('agent-text',state.goal),
     div('row spread',steps?muted(`Шаги: ${events.length} из ${steps}`):null,muted(`Токены: ${tokens.toLocaleString('ru-RU')}${state.estimated?' · оценка':''}`)),
     steps?div('track',el('progress',{value:events.length,max:steps,ariaLabel:'Шаги с инструментами'})):null,
-    muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
+    state.lookup?muted('Поиск без модели. Результат — в исходном чате.'):muted(`${state.tier.toUpperCase()} · ${destination.model} · ${destination.base_url}${state.max_output?' · до '+state.max_output+' токенов на ответ':''}`));
   if(state.unsaved)header.append(div('warn','Ответ не сохранён. Скопируйте его до следующего запуска.'));
   if(state.error)header.append(div('failure',error(state.error)));
   if(state.notice)header.append(div('warn',error(state.notice)));

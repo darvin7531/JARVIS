@@ -63,6 +63,27 @@ class Routing(fixture.Gateway):
         self.assertIn('Сводка',body)
         self.assertFalse(self.jobs.rows())
 
+    async def test_alert_attempts_are_not_read_receipts_or_retries(self):
+        await self.allow()
+        self.add('private headline')
+        self.send.side_effect=ValueError('telegram_rejected')
+        with self.assertRaisesRegex(ValueError,'telegram_rejected'):await self.bot.flush()
+        self.db.close();self.open()
+        await self.bot.flush();self.send.assert_awaited_once()
+        self.send.side_effect=None
+        self.jobs.enqueue([('finished',dict(goal='private goal'),0,[],None)])
+        self.jobs.finish(self.jobs.get('finished'),'done',progress=dict(answer='private result',tokens=1))
+        await self.bot.flush();await self.bot.flush()
+        items=(await self.api('status'))['deliveries']
+        self.assertNotIn('private',str(items))
+        self.assertEqual([(i['kind'],i['status']) for i in items],[('task','accepted'),('notice','rejected')])
+        self.assertEqual(items[0]['job'],'finished')
+        chat=self.sessions.get(items[1]['chat'])
+        self.assertEqual(self.sessions.listing('')[0]['unread'],1)
+        self.assertEqual(self.jobs.get('finished')['unread'],1)
+        self.assertEqual(self.send.await_count,2)
+        self.assertEqual(items[1]['seq'],chat['count'])
+
     async def test_only_confirmed_panel_display_consumes_one_delivery(self):
         await self.allow()
         self.assertIsNone(self.pulse())
@@ -195,15 +216,21 @@ class Routing(fixture.Gateway):
                     session=dict(id=None,revision=0,context=False))
         data['class']='public'
         work = await cloud_chat.enqueue(self.jobs,self.sessions,self.core,data)
-        for key in work['ids'][:-1]:
-            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='intermediate',tokens=1))
-            await self.bot.flush()
-            self.send.assert_not_awaited()
-        self.jobs.finish(self.jobs.get(work['ids'][-1]),'done',progress=dict(answer='Final answer',tokens=1))
+        key,=work['ids']
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        self.jobs.finish(self.jobs.get(key),'done',progress=dict(stage='work',answer='Final answer',events=[],tokens=1))
         await self.bot.flush()
         self.send.assert_awaited_once()
         self.assertIn('Final answer',self.send.await_args.args[2])
-        self.assertNotIn('intermediate',self.send.await_args.args[2])
+        for hidden in (dict(owner_only=True),dict(events=[dict(result='private')])):
+            work = await cloud_chat.enqueue(self.jobs,self.sessions,self.core,data.copy())
+            key,=work['ids']
+            progress=dict(stage='work',answer='private',tokens=1,events=[])
+            self.jobs.finish(self.jobs.get(key),'done',progress={**progress,**hidden})
+            await self.bot.flush()
+            self.assertNotIn('private',self.send.await_args.args[2])
+        self.assertEqual(self.send.await_count,3)
 
 
 if __name__=='__main__':

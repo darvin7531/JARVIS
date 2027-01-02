@@ -22,6 +22,10 @@ def exercise(page, ok, origin):
     settings(page)
     page.click('#watch-open')
     dialog = page.locator('#preferences')
+    expect(dialog.locator('#watch-health')).to_contain_text('Планировщик работает')
+    health=ok('watch.health')
+    assert health['healthy'] and health['last_pass']>0
+    page.screenshot(path='target/r42-health.png')
     panel = dialog.locator('#watch-focus')
     panel.locator('summary').click()
     history = panel.locator('#watch-history')

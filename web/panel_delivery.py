@@ -47,14 +47,19 @@ class PanelDelivery:
         for flag,details,column,latest,read in STREAMS:
             if not s[flag] or latest(db)<=row[column]:
                 continue
-            if flag=='notices':
-                marker,text = read(db,row[column],web or s[details],included=included)
-            else:
-                marker,text = read(db,row[column],web or s[details])
+            selected=[]
+            marker,text = read(db,row[column],web or s[details],included=selected)
             if not web or not text:
                 self.advance(column,marker)
-            if text:
-                return column,marker,text
+            if not text:continue
+            if web:return column,marker,text
+            if flag=='tasks':
+                return delivery.attempt(db,'task',job=selected[0]),text
+            if included is not None:included.extend(selected)
+            # A neutral alert has no feedback IDs. Link to the first unread finding in its range.
+            ref=db.execute('''SELECT n.chat,n.seq FROM telegram_notices n JOIN watch_notices w USING(chat,seq)
+                WHERE n.id>? AND n.id<=? AND w.unread=1 ORDER BY n.id LIMIT 1''',(row[column],marker)).fetchone()
+            return delivery.attempt(db,'notice',*ref),text
         return None
 
     def handle(self,op,data):

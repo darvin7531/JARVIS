@@ -81,6 +81,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
   notice.hidden=true;
   const list=el('fieldset',{className:'watch-list stack',hidden:true});
   const status=el('div',{role:'alert',className:'failure'});
+  const health=el('div',{id:'watch-health',className:'muted'});
   const focusTitle=el('summary',{},'Автоматическое наблюдение');
   const focusForm=el('fieldset',{className:'stack watch-options',disabled:true});
   const focus=el('details',{id:'watch-focus'},focusTitle,focusForm);
@@ -92,10 +93,10 @@ export function renderWatch(view,{el,div,button,api,explain}){
   const profileTitle=el('summary',{},'Интересы из чатов');
   const interests=el('details',{id:'watch-interests'},profileTitle,profile);
   view.append(div('muted','Первую проверку JARVIS проведёт без уведомления. Об изменениях напишет в чат «Наблюдение».'),
-    focus,interests,profileStatus,notice,editor,status,list,
+    health,focus,interests,profileStatus,notice,editor,status,list,
     div('muted rule','При изменении настроек автономности ручные наблюдения встанут на паузу. Для автоматического поиска понадобится новое разрешение.'));
 
-  let policy,review=true,busy=false,automatic=false,timer,version=0,previous,command,proposal;
+  let hourlyPrefs,policy,review=true,busy=false,automatic=false,timer,version=0,previous,command,proposal;
   function editFocus(saved,state){
     const independent=state.mode==='independent'&&!state.stale;
     const status=!saved.history?'выключено':!saved.endpoint?'только локально':
@@ -112,6 +113,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
       model?el('bdi',{dir:'ltr'},recipient(model)):null,cloudCost),'watch-grant');
     const issue=el('div',{role:'status',className:'warn'});
     const allowSearch=check(consent,el('span',{},'Разрешаю отправлять в SearXNG только короткие названия автоматически выбранных тем, без сообщений и ссылок.',target,
+      hourlyPrefs?'До 3 тем, каждый час даже после выхода. Один вызов инструмента на тему.':
       'До 3 тем, раз в 6–24 часа по каждой, даже после выхода. Одна проверка — один вызов инструмента.'),'watch-grant');
     const network=div('stack watch-options',
       div('watch-destination',field('Публичный HTTPS-адрес SearXNG с путём /search',endpoint),field('Сводка · '+zone(tz),hour)),issue,
@@ -164,8 +166,10 @@ export function renderWatch(view,{el,div,button,api,explain}){
       const result=await api('watch.'+op,data);
       const saved=op==='focus.save';
       const prefs=saved?result:await api('watch.focus');
-      const {enabled,items,revision}=saved?await api('watch.interests'):result;
+      const {enabled,items,revision,hourly}=saved?await api('watch.interests'):result;
       if(state!==policy)return;
+      hourlyPrefs=hourly?prefs:null;
+      if(hourly)update();
       if(previousPrefs?.revision!==prefs.revision)editFocus(prefs,state);
       automatic=!!prefs.endpoint;
       interests.ontoggle=()=>{
@@ -239,6 +243,9 @@ export function renderWatch(view,{el,div,button,api,explain}){
     analysisOption.hidden=analysis.disabled=!independent||!['openai','anthropic'].includes(policy.current?.kind);
     if((policy&&analysis.disabled)||!initiative.checked)analysis.checked=false;
     const data=values(),search=source.value==='search',plan=data.initiative;
+    const hourly=!!plan&&hourlyPrefs?.offset===plan.offset&&hourlyPrefs.digest===plan.digest;
+    minutes.disabled=hourly;
+    if(hourly){minutes.value='60';data.minutes=60;}
     address.textContent=search?'HTTPS-адрес SearXNG с путём /search':'Публичная HTTPS-страница без параметров и #';
     url.placeholder=search?'https://search.example/search':'https://example.org/releases';
     searchField.hidden=!search;
@@ -259,12 +266,12 @@ export function renderWatch(view,{el,div,button,api,explain}){
     save.disabled=true;
     proposal=data;
     const action=search?'отправлять публичный запрос':'проверять публичную страницу';
-    const frequency=plan?'не чаще чем '+cadence[data.minutes]:intervals[data.minutes].toLowerCase();
+    const frequency=hourly?'каждый час':plan?'не чаще чем '+cadence[data.minutes]:intervals[data.minutes].toLowerCase();
     preview.replaceChildren(`Разрешаю ${action} ${frequency} даже после выхода.`,
       el('bdi',{dir:'ltr'},data.url));
     if(search)preview.append(el('bdi',{},'Запрос: '+data.query));
     preview.append('Одна проверка — один вызов инструмента.');
-    if(plan&&data.minutes<1440)preview.append(' Без изменений интервал вырастет до суток.');
+    if(plan&&!hourly&&data.minutes<1440)preview.append(' Без изменений интервал вырастет до суток.');
     if(!plan?.analysis)preview.append(' Облачная модель не вызывается и не получает данные.');
     second.hidden=!plan?.verify;
     if(plan?.verify)verifyPreview.replaceChildren('Разрешаю при изменениях читать вторую страницу. Ещё один вызов инструмента.',
@@ -295,7 +302,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
     const toggle=enabled?action('Приостановить','pause'):action('Возобновить','resume');
     toggle.disabled=!enabled&&(review||blocked);
     const checkNow=action('Проверить сейчас','check');
-    checkNow.disabled=running||blocked;
+    checkNow.disabled=running||blocked||!!(row.price&&row.pending);
     const feedback=(label,value)=>{
       const b=button(label,()=>change('feedback',row,value));
       b.setAttribute('aria-pressed',String(row.feedback===value));
@@ -307,10 +314,12 @@ export function renderWatch(view,{el,div,button,api,explain}){
       div('row spread',el('strong',{dir:'auto'},row.topic),
         div(enabled&&!expired?'pill':'pill off',expired?'Завершено':!enabled?'На паузе':running?'Проверяю…':frequency)),
       row.automatic?div('accent','Тема выбрана автоматически'):div('muted','Добавлено вручную'),
+      row.price?div('watch-plan',plan.goal,div('muted',`До ${jobTime(until)} · Одно уведомление · Без модели`)):
       plan?div('watch-plan',row.automatic?null:el('bdi',{},plan.goal),
         div('muted',`До ${jobTime(until)} · ${priorities[plan.priority]} приоритет · Сводка в ${hours[plan.digest]} (${zone(plan.offset)})`),
         plan.analysis?el('bdi',{dir:'ltr'},recipient(plan.analysis)):div('muted','Без облачной оценки')):null,
       div('watch-target',el('bdi',{dir:'ltr'},row.url),row.query?el('bdi',{},'Запрос: '+row.query):null,
+        row.price?.cards.length>1?div('muted',row.price.cards.slice(1).map(([url])=>url).join(' · ')):null,
         row.sources?.length?div('muted','Сайты в последней подборке: ',el('bdi',{dir:'ltr'},row.sources.join(' · '))):null,
         plan?.verify?el('bdi',{},'Сверка: '+plan.verify):null,
         row.terms.length?div('muted','Любая из фраз: '+row.terms.join(' · ')):null),
@@ -322,7 +331,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
         el('ul',{},...row.notes.map(text=>el('li',{dir:'auto'},text)))):null,
       row.error?div('failure',error(row.error)):null,
       blocked&&!expired&&row.error!=='provider_changed'?div('warn',changed?errors.provider_changed:goalMode):null,
-      plan&&enabled&&!expired?div('row watch-feedback',feedback('Больше такого','more'),feedback('Меньше такого','less'),
+      plan&&!row.price&&enabled&&!expired?div('row watch-feedback',feedback('Больше такого','more'),feedback('Меньше такого','less'),
         button('Завершить цель',()=>change('feedback',row,'done'))):null,
       div('row watch-actions',expired?null:toggle,enabled&&!expired?checkNow:null,action('Удалить','delete','danger')));
   }
@@ -341,13 +350,18 @@ export function renderWatch(view,{el,div,button,api,explain}){
         if(n!==version)return;
       }
       const rows=await api('watch.list');
+      const check=await api('watch.health');
       if(n!==version)return;
+      health.className=check.healthy?'muted':'warn';
+      health.textContent=(check.healthy?'Планировщик работает.':check.retrying?
+        'Сбой планировщика. Повторяю проверку.':'Планировщик не отвечает. Сводка может задержаться.')+
+        (check.last_pass?' Последняя проверка очереди: '+new Date(check.last_pass*1000).toLocaleString('ru-RU'):'');
       const state=JSON.stringify([rows,rows.map(row=>row.until<=Date.now()/1000)]);
       if(previous!==state){
         previous=state;list.replaceChildren(...rows.map(item));list.hidden=!rows.length;
         if(!rows.length&&!automatic&&!focus.open)editor.open=true;
       }
-      if(automatic||rows.some(row=>row.enabled||row.until>Date.now()/1000))timer=setTimeout(()=>{
+      if(!check.healthy||automatic||rows.some(row=>row.enabled||row.until>Date.now()/1000))timer=setTimeout(()=>{
         if(view.closest('dialog[open]'))load();
       },4000);
     }catch(e){

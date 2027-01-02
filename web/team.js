@@ -11,7 +11,7 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
     disabled:'Инструмент отключён. Проверьте раздел «Расширения».',
     too_large:'Сократите текст или число инструментов.'};
   const error=e=>messages[e.message]||explain(e);
-  const tokens=(n=0)=>`Токены: ${n.toLocaleString('ru-RU')}`;
+  const tokens=({tokens:n=0,estimated})=>`Токены: ${n.toLocaleString('ru-RU')}${estimated?' · оценка':''}`;
   const labels={running:'В работе',queued:'В очереди',review:'Нужно решение',done:'Готово',ready:'Готово',cancelled:'Отменено',failed:'Ошибка'};
   let timer,collection;
   const drafts=[];
@@ -140,7 +140,7 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
       try{
         const result=await api('team.plan',{goal:target.value,...options,destination:{kind,base_url,model:config.models[options.tier]},class:'public'});
         edited=true;members.length=0;roster.replaceChildren();result.agents.forEach(append);
-        notice.textContent=`План готов. Проверьте роли и задания перед запуском. ${tokens(result.tokens)}`;
+        notice.textContent=`План готов. Проверьте роли и задания перед запуском. ${tokens(result)}`;
       }finally{plan.textContent='Составить план'}
     },'team-plan');
     const run=action('Запустить команду',async()=>{
@@ -257,7 +257,7 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
     const pendingUsage=state.error==='usage_pending'||agents.some(a=>a.error==='usage_pending');
     const canSend=!running&&!review&&status!=='cancelled'&&active&&!pendingUsage;
     const controls=row();
-    const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('team-text',state.goal),div('track',progress),muted(tokens(state.tokens)));
+    const header=panel(div('row spread',el('h2',{role:'status'},title),controls),div('team-text',state.goal),div('track',progress),muted(tokens(state)));
     if(state.stopping)header.append(muted('Новые запросы остановлены. Ждём учёта токенов за уже отправленные запросы.'));
     header.append(muted(`${provider.kind} · ${provider.base_url}`));
     if(!active)header.append(div('warn','Для продолжения восстановите исходные настройки моделей.'));
@@ -268,7 +268,7 @@ export async function renderTeam(view,{api,el,row,div,stack,panel,button,field,i
     if(state.answer)root.append(panel(h('Общий ответ'),el('div',{id:'team-answer',className:'team-text'},state.answer)));
     for(const [index,agent] of agents.entries()){
       const card=div('panel stack team-agent',div('row spread',el('h3',{},agent.role),div('pill',labels[agent.status])),
-        muted(`${agent.tier.toUpperCase()} · ${provider.models[agent.tier]} · ${tokens(agent.tokens)}`),div('team-text muted',agent.task));
+        muted(`${agent.tier.toUpperCase()} · ${provider.models[agent.tier]} · ${tokens(agent)}`),div('team-text muted',agent.task));
       card.dataset.status=agent.status;
       if(agent.text){
         if(['queued','running','failed','cancelled'].includes(agent.status))card.append(muted('Предыдущий ответ'));

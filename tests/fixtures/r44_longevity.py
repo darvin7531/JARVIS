@@ -129,6 +129,180 @@ class Longevity(unittest.IsolatedAsyncioTestCase):
         if unread:
             self.sessions.handle('session.seen',dict(id=chat['id'],revision=chat['revision']))
 
+    async def morning(self):
+        import telegram_delivery
+        self.enterContext(patch.dict('os.environ',JARVIS_DAILY_DIGEST='1'))
+        await self.restart()
+        telegram_delivery.init(self.sessions.db)
+        policy=self.jobs.autonomy
+        saved=policy.save(dict(revision=0,mode='independent',limit=2,reads=[],specialists=False,
+                               replan=False,current=policy.describe(PROVIDER)['current']),PROVIDER,self.jobs)
+        prefs=self.watches.handle('watch.focus',{})
+        await self.jobs.handle('watch.focus.save',dict(prefs,policy=saved['revision'],history=True,
+                               public=True,endpoint=SEARCH,digest=9,offset=180),self.core)
+        plan=dict(goal='Atlas',days=10,verify='',priority='normal',digest=9,offset=180,analysis=None)
+        rule=dict(topic='Atlas',url=SEARCH,query='Atlas',minutes=1440,terms=[],background=True,initiative=plan)
+        await self.jobs.handle('watch.add',rule|{'class':'public'},self.core)
+        self.feed=[dict(title='Atlas baseline',url='https://wire.example/base')]
+        await self.drain('Atlas')
+        return self.now+18*3600  # Next 09:00 at UTC+3.
+
+    async def test_daily_digest_aligns_a_quiet_watch_and_survives_restart(self):
+        import telegram_content as content
+        deadline=await self.morning()
+        self.now=deadline-1801
+        await self.drain()
+        self.now+=1
+        await self.drain('Atlas')
+        await self.restart()
+        self.now=deadline-1
+        await self.drain()
+        self.assertEqual(content.notice(self.sessions.db,0,True),(0,None))
+        self.now=deadline
+        await self.drain()
+        self.assertEqual(content.notice(self.sessions.db,0,False),(1,content.NOTICE))
+        marker,text=content.notice(self.sessions.db,0,True)
+        self.assertIn('Новых находок нет',text)
+        await self.restart()
+        self.now+=60
+        await self.drain()
+        self.assertEqual(content.notice(self.sessions.db,marker,True),(marker,None))
+        self.now=deadline+DAY-1800
+        self.feed.append(dict(title='Atlas update',url='https://wire.example/new'))
+        await self.drain('Atlas')
+        self.assertEqual(content.notice(self.sessions.db,marker,True),(marker,None))
+        self.now+=1800
+        await self.drain()
+        last,summary=content.notice(self.sessions.db,marker,True)
+        self.assertIn('Atlas update',summary)
+        self.assertNotIn('Новых находок нет',summary)
+        self.assertEqual(content.notice(self.sessions.db,last,True),(last,None))
+
+    async def test_daily_digest_distinguishes_failure_and_respects_pause(self):
+        import telegram_content as content
+        deadline=await self.morning()
+        self.now=deadline-1800
+        with patch('research.post',side_effect=ValueError('down')) as post:
+            self.watches.tick(self.now,True)
+            if self.watches.worker:await self.watches.worker
+            post.assert_awaited_once()
+        self.assertEqual(self.calls,['panel.charge']);self.calls.clear()
+        await self.restart()
+        self.now=deadline
+        self.watches.tick(self.now,True)
+        if self.watches.worker:await self.watches.worker
+        marker,text=content.notice(self.sessions.db,0,True)
+        self.assertIn('не удалось проверить',text)
+        self.assertNotIn('Новых находок нет',text)
+        row,=self.watches.handle('watch.list',{})
+        self.watches.handle('watch.pause',dict(id=row['id'],revision=row['revision']))
+        self.now+=DAY
+        self.watches.tick(self.now,True)
+        if self.watches.worker:await self.watches.worker
+        self.assertEqual(self.calls,[])
+        self.assertEqual(content.notice(self.sessions.db,marker,True),(marker,None))
+
+    async def test_daily_digest_automatic_watch_keeps_daytime_checks_and_urgent_alerts(self):
+        import telegram_content as content
+        deadline=await self.morning()
+        row,=self.watches.handle('watch.list',{})
+        self.watches.handle('watch.pause',dict(id=row['id'],revision=row['revision']))
+        self.say('Меня интересует Godot')
+        await self.drain('Godot')
+        active,=[r for r in self.watches.handle('watch.list',{}) if r.get('automatic')]
+        self.watches.handle('watch.feedback',dict(id=active['id'],revision=active['revision'],value='more'))
+        self.now=deadline-1800
+        self.feed=[dict(title='Godot patch',url='https://wire.example/patch')]
+        await self.drain('Godot')
+        self.assertEqual(content.notice(self.sessions.db,0,True),(0,None))
+        self.now=deadline
+        await self.drain()
+        marker,text=content.notice(self.sessions.db,0,True)
+        self.assertIn('Godot patch',text)
+        self.now+=6*3600
+        self.feed.append(dict(title='Godot critical security vulnerability',url='https://wire.example/security'))
+        await self.drain('Godot')
+        self.assertIn('security',content.notice(self.sessions.db,marker,True)[1])
+        for _ in range(2):
+            self.now+=6*3600
+            await self.drain('Godot')
+        current,=[r for r in self.watches.handle('watch.list',{}) if r.get('automatic')]
+        self.assertLessEqual(current['next'],self.now+6*3600)
+
+    async def test_hourly_active_and_new_topics_share_the_morning_slot(self):
+        import telegram_content as content
+        deadline=await self.morning()
+        self.enterContext(patch.dict('os.environ',JARVIS_HOURLY_WATCHES='1'))
+        await self.restart()
+        self.now=deadline-3*3600
+        await self.drain()
+        manual,=self.watches.handle('watch.list',{})
+        self.assertEqual((manual['minutes'],manual['next']),(60,deadline-9000))
+        self.now=deadline-9000
+        await self.drain('Atlas')
+        self.now+=3600
+        await self.drain('Atlas')
+        await self.restart()
+        self.now=deadline-1801
+        await self.drain()
+        self.now+=1
+        await self.drain('Atlas')
+        await self.drain()
+        self.now=deadline
+        await self.drain()
+        marker,text=content.notice(self.sessions.db,0,True)
+        self.assertIn('Новых находок нет',text)
+        manual,=self.watches.handle('watch.list',{})
+        self.watches.handle('watch.pause',dict(id=manual['id'],revision=manual['revision']))
+        self.say('Меня интересует Godot')
+        await self.drain('Godot')
+        automatic,=[r for r in self.watches.handle('watch.list',{}) if r.get('automatic')]
+        self.assertEqual((automatic['minutes'],automatic['next']),(60,deadline+1800))
+        self.now+=1800
+        await self.drain('Godot')
+        self.now+=3600
+        await self.drain('Godot')
+        await self.restart()
+        self.now+=3600
+        await self.drain('Godot')
+        self.assertEqual(content.notice(self.sessions.db,marker,True),(marker,None))
+
+    async def test_hourly_manual_page_splits_critical_and_digest_without_cloud(self):
+        import telegram_content as content
+        self.enterContext(patch.dict('os.environ',JARVIS_HOURLY_WATCHES='1'))
+        deadline=await self.morning()
+        manual,=self.watches.handle('watch.list',{})
+        self.watches.handle('watch.pause',dict(id=manual['id'],revision=manual['revision']))
+        url='https://wire.example/releases'
+        rule=dict(topic='Beta',url=url,query='',minutes=1440,terms=[],background=True,
+                  initiative=dict(goal='Beta',days=10,verify='',priority='normal',digest=9,offset=180,analysis=None))
+        await self.jobs.handle('watch.add',rule|{'class':'public'},self.core)
+        async def page(body):
+            with patch('watch.document',return_value=(url,'text/plain',body)) as read:
+                for _ in range(12):
+                    previous=self.watches.worker
+                    delay=self.watches.tick(self.now,True)
+                    if previous is not self.watches.worker:await self.watches.worker
+                    elif delay>=1:break
+                read.assert_awaited_once()
+            self.assertEqual(self.calls,['panel.charge']);self.calls.clear()
+        await page('Beta baseline')
+        self.now+=1800
+        body='Beta update available\nBeta critical security bug'
+        await page(body)
+        marker,alert=content.notice(self.sessions.db,0,True)
+        self.assertIn('critical security',alert)
+        self.assertNotIn('update available',alert)
+        await self.restart()
+        self.now=deadline-1800
+        await page(body)
+        self.now=deadline
+        await self.drain()
+        last,summary=content.notice(self.sessions.db,marker,True)
+        self.assertIn('update available',summary)
+        self.assertNotIn('critical security',summary)
+        self.assertEqual(content.notice(self.sessions.db,last,True),(last,None))
+
     async def test_pause_between_online_and_charge_skips_overdue_slot(self):
         rule = dict(topic='Atlas',url=SEARCH,query='Atlas',minutes=60,terms=[],background=True)
         await self.jobs.handle('watch.add',rule|{'class':'public'},self.core)

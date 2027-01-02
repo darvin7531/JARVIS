@@ -4,24 +4,25 @@ import copy
 import json
 import re
 import secrets
+import sqlite3
 import time
 
 import job_results
 import research
 from watch import Watches
-from agent import Agent, encoded
+from agent import Agent, encoded, identity_for
 from autonomy import Autonomy
 from checkpoints import pause, recover, resume
 from extensions import require
-from team import code
+from team import add_usage, code
 from sessions import deliver
-from plans import Plans, advance, join_checked, prepare_turn
+from plans import CITATION, Plans, advance, join_checked, prepare_turn
 from job_archive import TERMINAL, archive, reserve
 from plan_tools import tool_stage, verify_terminal
 from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
-READ_ONLY = ('watch.focus','watch.interests','watch.list','watch.badge',
+READ_ONLY = ('watch.health','watch.focus','watch.interests','watch.list','watch.badge',
              'jobs.badge', 'jobs.list', 'jobs.archive', 'jobs.open', 'jobs.result', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
@@ -40,6 +41,7 @@ class Jobs:
         self.db = db
         self.core = core
         self.idle = idle
+        extensions.search_db = db
         # A detached review never borrows or evicts the interactive owner's tickets.
         self.extensions = copy.copy(extensions)
         self.extensions.pending = {}
@@ -49,6 +51,8 @@ class Jobs:
         self.prepared = self.preparing = None
         self.prepare_after = 0
         self.owner_waiting = False
+        self.delivery_turn = False
+        self.last_pass = self.heartbeat = self.failures = 0
         self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS owner_modules(name TEXT PRIMARY KEY, steps TEXT NOT NULL UNIQUE);
@@ -68,6 +72,9 @@ class Jobs:
         self.autonomy = Autonomy(db,self.extensions.project)
         self.watches = Watches(db,self.wake,core,self.autonomy)
         self.wave = set()
+        self.lookups = {}
+        for row in db.execute("SELECT * FROM agent_jobs WHERE status='queued' AND json_extract(task,'$.lookup')=1").fetchall():
+            self.finish(row,'failed','stale_review')
         # An interrupted tool turn stays terminal, even between two model calls.
         for row in db.execute("SELECT * FROM agent_jobs WHERE archive=0 AND status='running'").fetchall():
             if row['phase']=='stopping':
@@ -161,7 +168,7 @@ class Jobs:
         rows = {row['id']:row for row in self.rows()}
         return [rows[entry[0]] for entry in entries]
 
-    def finish(self, row, status, error=None, progress=None, at=None):
+    def finish(self, row, status, error=None, progress=None, at=None, *, lookup=None):
         if status=='failed' and row['phase']=='model':
             saved = progress or json.loads(row['progress'])
             if error!='stale_review' and recover(row,saved,error):
@@ -169,12 +176,20 @@ class Jobs:
         with self.db:
             changed = self.db.execute("""UPDATE agent_jobs SET status=?,error=?,at=?,revision=revision+1,
                 updated=?,unread=?,progress=?,tokens=?,phase=NULL WHERE id=? AND revision=?""",
-                (status,error,at if at is not None else row['at'],int(time.time()),status!='queued',
+                (status,error,at if at is not None else row['at'],int(time.time()),status!='queued' and lookup is None,
                  encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
+            if status in ('done','failed') and progress and progress.get('owner_only'):
+                # Settle the linked chat atomically, before a reviewer or coordinator can claim the result.
+                self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,updated=?
+                    WHERE status='queued' AND id IN (
+                        SELECT value FROM chat_work w,json_each(w.jobs)
+                        WHERE json_extract(w.jobs,'$[0]')=? AND key>0)""",
+                    (int(time.time()),row['id']))
             if status in TERMINAL:
-                deliver(self.db,row['id'])
+                deliver(self.db,row['id'],lookup)
+                self.lookups.pop(row['id'],None)
         self.wake.set()
 
     def claim(self, row, decision=None, progress=None):
@@ -193,6 +208,7 @@ class Jobs:
         self.worker.add_done_callback(self.release)  # Also runs if cancelled before its first await.
 
     def release(self, worker):
+        self.delivery_turn = True
         self.wave.clear()
         self.worker = self.current = self.runner = None
         self.wake.set()
@@ -203,7 +219,24 @@ class Jobs:
         finally:
             self.preparing = None
 
+    def health(self):
+        now=time.monotonic()
+        alive=self.scheduler is not None and not self.scheduler.done()
+        # Idle passes sleep at most 60s. A worker can take longer than one pass.
+        stalled=self.watches.busy() and now-self.watches.started>900
+        healthy=bool(alive and self.last_pass and not self.failures and not stalled and now-self.heartbeat<120)
+        return dict(healthy=healthy,last_pass=self.last_pass,retrying=bool(self.failures and alive))
+
     async def schedule(self):
+        while True:
+            try:
+                await self.schedule_loop()
+            except sqlite3.Error:
+                # Retry the scheduling decision, never the claimed job or paid request.
+                self.failures+=1
+                await asyncio.sleep(min(60,2**min(self.failures-1,6)))
+
+    async def schedule_loop(self):
         while True:
             self.wake.clear()
             now = int(time.time())
@@ -234,7 +267,10 @@ class Jobs:
                                 self.finish(row,'checkpoint',progress=progress)
                                 continue
                         ready.setdefault(row['specialist'],row)
-                if ready and self.idle():
+                if ready and self.idle() and self.delivery_turn:
+                    self.watches.tick(now,True,delivery_only=True)
+                    self.delivery_turn=False
+                if ready and self.idle() and not self.watches.busy():
                     self.lanes = [key for key in self.lanes if key in ready]
                     for key in ready:
                         if key not in self.lanes and key != self.last_lane:
@@ -265,6 +301,9 @@ class Jobs:
                     self.preparing = self.watches.worker
                 else:
                     delay = min(delay,max(1,self.prepare_after-now))
+            self.heartbeat=time.monotonic()
+            self.last_pass=int(time.time())
+            self.failures=0
             try:
                 await asyncio.wait_for(self.wake.wait(), delay)
             except TimeoutError:
@@ -337,7 +376,7 @@ class Jobs:
             replies = [{'error':code(exc)} for row in pending]
         for row, reply in zip(pending,replies,strict=True):
             progress = json.loads(row['progress'])
-            progress['tokens'] += reply.get('tokens',0)
+            add_usage(progress, reply)
             if self.get(row['id'])['phase']=='stopping':
                 self.finish(row,'cancelled',progress=progress)
                 continue
@@ -360,6 +399,7 @@ class Jobs:
                 self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,
                     unread=1,updated=? WHERE id=? AND status IN ('queued','review','share','checkpoint')""",(int(time.time()),key))
             deliver(self.db,key)
+            self.lookups.pop(key,None)
 
     async def stop_plan(self, ids):
         with self.db:
@@ -393,6 +433,17 @@ class Jobs:
             return await self.core(op, data)
 
         try:
+            if task.get('lookup'):
+                execute=self.lookups.pop(row['id'],None)
+                if not execute:return self.finish(row,'failed','stale_review')
+                try:
+                    result=await execute()
+                except (ValueError,OSError) as exc:
+                    error=str(exc) if str(exc) in ('tool_budget','local_only','watch_paused','stale_review','agent_expired') else 'search_failed'
+                    return self.finish(row,'failed',error)
+                outcome=result[0].get('outcome','evidence')
+                error=None if outcome=='evidence' else outcome
+                return self.finish(row,'failed' if error else 'done',error,lookup=result)
             details = self.specialists.details(row,self.get)
             planned = tool_stage(row)
             if planned:
@@ -413,13 +464,16 @@ class Jobs:
             else:
                 await agent.prepare(core,row['id'],task,**details)
             agent.state.update(progress, id=row['id'], status='running')
+            if agent.cloud_work:
+                agent.state['search_grant'] = details['brief'].get('search_grant')
+                agent.owner_goal = row['goal']
             agent.deadline = time.monotonic() + min(900, row['expires']-time.time())
             agent.check_time()
             catalog = self.extensions.catalog(agent.selected) if agent.selected else {}
             for event in agent.state['events']:
                 item = catalog[event['name']][1]
                 args = json.loads(event['arguments'])
-                agent.seen.add(encoded([item,args]))
+                agent.seen.add(identity_for(item,args))
                 if 'shared' in event:
                     agent.observations.append(dict(name=event['name'],arguments=args,result=event['shared']))
             if decision == 'approve':
@@ -437,20 +491,34 @@ class Jobs:
             if planned:
                 verify_terminal(state)
             progress.update({k:state[k] for k in ('events','answer','tokens')})
+            if state.get('estimated'):
+                progress['estimated'] = True
             status = state['status']
-            if planned and status=='done':
-                status = advance(progress,dict(text=progress.pop('answer')))
+            if agent.cloud_work and state.get('owner_only') and (status=='done' or state.get('search_miss')):
+                progress['owner_only'] = True
+                if details['brief'].get('search_channel'):progress['search_channel']=1
+            elif planned and status=='done':
+                # Only a self-contained answer from a single cloud worker is already final.
+                if agent.cloud_work and details['specialist']['total']==1 and not progress['events']:
+                    if CITATION.search(progress['answer']):
+                        progress.pop('answer')
+                        return self.finish(row,'failed','missing_evidence',progress)
+                else:
+                    status = advance(progress,dict(text=progress.pop('answer')))
             self.finish(row,status,state.get('error'),progress)
         except asyncio.CancelledError:
             self.finish(row,'cancelled')
             raise
         except (ValueError, KeyError, TypeError, OSError) as exc:
             reason = str(exc) if str(exc) in ('agent_expired','project_offline') else code(exc)
-            self.finish(row,'failed',reason if reason!='team_failed' else 'agent_failed')
+            self.finish(row,'failed',reason if reason!='team_failed' else 'agent_failed',progress if 'tokens' in progress else None)
         finally:
             self.extensions.pending.clear()
 
     async def handle(self, op, data, owner_core, session=None):
+        if op=='watch.health':
+            require(not data,'invalid_request')
+            return self.health()
         if op=='watch.badge':
             require(not data or (set(data)=={'chat'} and type(data['chat']) is str and len(data['chat'])<=64),
                     'invalid_request')

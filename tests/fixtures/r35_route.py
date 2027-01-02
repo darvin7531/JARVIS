@@ -48,7 +48,7 @@ def exercise(page,ok,post,draft,usage,peer,restart,origin):
     cancel('Проверь последние новости',MAIN)
     cancel('Составь краткую сводку: проект запущен.',FAST)
     cancel('Translate into Russian: An update is available.',FAST)
-    usage(13,11)
+    usage(11,11)
     settings(page)
     page.select_option('#tier','t2')
     page.click('#settings-close')
@@ -70,21 +70,22 @@ def exercise(page,ok,post,draft,usage,peer,restart,origin):
     expect(recipient).to_have_text(FAST+' · https://cloud.example/v1')
     expect(page.locator('#chat-public')).to_be_in_viewport(ratio=1)
     expect(recipient).to_be_in_viewport(ratio=1)
+    expect(dialog).to_contain_text('1 запрос к API')
     page.screenshot(path='target/r35-route.png')
     page.click('#chat-public')
     expect(page.locator('.thread .reply .bubble').last).to_have_text(ANSWER,timeout=30000)
-    usage(16,11)
-    assert [req['model'] for req in peer.seen[13:]]==[FAST]*3
-    assert all('Atlas' not in str(req) and 'cloud.example/releases' not in str(req) for req in peer.seen[13:])
+    usage(12,11)
+    assert [req['model'] for req in peer.seen[11:]]==[FAST]
+    assert all('Atlas' not in str(req) and 'cloud.example/releases' not in str(req) for req in peer.seen[11:])
     page.set_viewport_size(dict(width=1360,height=920))
     draft(HARD)
     expect(recipient).to_have_text(MAIN+' · https://cloud.example/v1')
     page.click('#chat-public')
     expect(page.locator('.thread .reply .bubble').last).to_have_text(r33_cloud.TITLE,timeout=30000)
-    usage(19,11)
-    assert [req['model'] for req in peer.seen[16:]]==[MAIN]*3
+    usage(13,11)
+    assert [req['model'] for req in peer.seen[12:]]==[MAIN]
     history=ok('session.open',id=ok('session.list')[0]['id'])['turns']
-    assert [(x['model'],x['tokens']) for x in history[-2:]]==[(FAST,69),(MAIN,69)]
+    assert [(x['model'],x['tokens']) for x in history[-2:]]==[(FAST,23),(MAIN,23)]
     settings(page)
     page.click('#autonomy')
     expect(option).to_be_checked()
@@ -95,5 +96,5 @@ def exercise(page,ok,post,draft,usage,peer,restart,origin):
     page.click('#settings-close')
     cancel(SHORT,MAIN)
     assert not ok('autonomy.get')['background_t1']
-    usage(19,11)
+    usage(13,11)
     print('R35: auto T1, manual T2, complex T2, saved model, restart, opt-out and no routing charge OK')

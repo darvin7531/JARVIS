@@ -53,6 +53,38 @@ class Focus(unittest.TestCase):
             focus.reconcile(self.db,self.prefs,self.now)
         return {r['topic']:r for r in self.watches.handle('watch.list',{}) if r.get('automatic') and r['enabled']}
 
+    def test_failed_live_index_resumes_without_import_or_quoted_veto(self):
+        self.db.execute("""CREATE TEMP TRIGGER fail_profile BEFORE INSERT ON interest_signals
+                           BEGIN SELECT raise(ABORT,'profile write refused'); END""")
+        owner='Меня интересует Godot'
+        save=self.sessions.begin({'class':'public','text':owner+'\nНе следи за Godot.',
+                                  'destination':{'model':'lab'}},dict(id=None,revision=0,context=False),owner_length=len(owner))
+        chat=save('Меня интересует C++',1)['id']
+        self.assertFalse(self.db.execute('SELECT 1 FROM interest_scan').fetchone())
+        self.assertFalse(self.db.execute('SELECT 1 FROM interest_signals').fetchone())
+        self.db.close();self.open()
+        for _ in range(2):self.watches.tick(self.now,False)
+        self.assertEqual([tuple(r) for r in self.db.execute('SELECT topic,imported FROM interest_signals')],[('Godot',0)])
+        self.assertEqual(set(self.active()),{'Godot'})
+        self.assertEqual(self.sessions.handle('session.open',dict(id=chat))['turns'][0]['reply'],'Меня интересует C++')
+        self.db.close();self.open();self.watches.tick(self.now,False)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM interest_signals').fetchone()[0],1)
+
+    def test_pending_interest_is_revocable_without_history_permission(self):
+        self.save(history=False,public=False,endpoint='')
+        def fail():
+            self.db.execute("""CREATE TEMP TRIGGER fail_profile BEFORE INSERT ON interest_signals
+                               BEGIN SELECT raise(ABORT,'profile write refused'); END""")
+        fail();self.say('Godot');self.remove(self.say('C++'))
+        self.db.close();self.open();self.watches.tick(self.now,False)
+        self.assertEqual([r[0] for r in self.db.execute('SELECT topic FROM interest_signals')],['Godot'])
+        fail();self.say('Unreal Engine')
+        for enabled in (False,True):
+            revision=self.watches.handle('watch.interests',{})['revision']
+            self.watches.handle('watch.learn',dict(enabled=enabled,revision=revision))
+        self.db.close();self.open();self.watches.tick(self.now,False)
+        self.assertFalse(self.db.execute('SELECT 1 FROM interest_signals').fetchone())
+
     def test_explicit_monitoring_beats_repeated_incidental_mentions(self):
         for _ in range(4):
             for topic in ('Godot','Unreal Engine','Space Station 14'):

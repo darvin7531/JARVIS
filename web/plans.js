@@ -175,12 +175,12 @@ export async function renderPlans(view,ui,link){
     }catch(e){if(view.isConnected)preview.replaceChildren(div('failure',agentError(e.message,explain)))}
     finally{root.disabled=false}
   }
-  function show({ticket,tokens,nodes,destinations,access},selected,request){
+  function show({ticket,tokens,estimated,nodes,destinations,access},selected,request){
     const target=({model,base_url},tier,max)=>muted(`${tier.toUpperCase()} · ${model} · ${base_url} · до ${max} токенов на ответ`);
     const heading=el('h2',{tabIndex:-1},'Проверьте план');
     const discard=button('Отменить план',()=>{reset();goal.focus()},'ghost');
     preview.replaceChildren(div('row spread',heading,discard),div('agent-text',request.goal),
-      muted(`На планирование потрачено токенов: ${tokens}. Параллельно выполняются до 4 текстовых шагов. Шаги с инструментами идут по очереди.`));
+      muted(`На планирование потрачено токенов: ${tokens}${estimated?' · оценка':''}. Параллельно выполняются до 4 текстовых шагов. Шаги с инструментами идут по очереди.`));
     for(const [i,node] of nodes.entries()){
       const p=selected.find(p=>p.role===node.role);
       const after=node.after.length?(node.after.length===1?'После шага ':'После шагов ')+node.after.join(', '):'Независимый шаг';

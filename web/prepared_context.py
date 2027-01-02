@@ -33,6 +33,7 @@ def local(db,chat,count):
             return prefix,previous
     end = count-TAIL
     pairs = [dict(r) for r in db.execute("""SELECT text,reply FROM turns t WHERE chat=? AND seq>? AND seq<=?
+        AND t.model!='JARVIS / web_search'
         AND NOT EXISTS(SELECT 1 FROM watch_notices n WHERE n.chat=t.chat AND n.seq=t.seq)
         AND NOT EXISTS(SELECT 1 FROM chat_work w WHERE w.chat=t.chat AND w.seq=t.seq) ORDER BY seq""",
         (chat,prefix,end))]
@@ -69,8 +70,8 @@ class Prepared:
                 through INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', tokens INTEGER NOT NULL DEFAULT 0,
                 prefix INTEGER NOT NULL DEFAULT 0, brief TEXT NOT NULL DEFAULT '', input_tokens INTEGER);
             CREATE TABLE IF NOT EXISTS prepared_jobs(
-                chat TEXT PRIMARY KEY REFERENCES chat_work(chat) ON DELETE CASCADE,
-                seq INTEGER NOT NULL, revision INTEGER NOT NULL);
+                chat TEXT NOT NULL, seq INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(chat,seq),
+                FOREIGN KEY(chat,seq) REFERENCES chat_work(chat,seq) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS prepared_pairs(
                 chat TEXT, seq INTEGER, bytes INTEGER NOT NULL, PRIMARY KEY(chat,seq),
                 FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE);

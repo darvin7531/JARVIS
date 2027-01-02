@@ -1,6 +1,7 @@
 """Read-only previews. The caller owns consent, binding and the two delivery cursors."""
 import json
 
+from daily_digest import STATUS
 import telegram_delivery as delivery
 from mcp_remote import _unique
 from research import address
@@ -22,7 +23,7 @@ def notice(db,marker,details,*,included=None):
         latest,found = delivery.new_notices(db,marker)
         return latest,NOTICE if found else None
     latest = delivery.notice_marker(db)
-    rows = db.execute('''SELECT n.id,w.created,w.source,t.text,t.reply
+    rows = db.execute('''SELECT n.id,w.created,w.source,t.text,coalesce(w.display,t.reply)
         FROM telegram_notices n JOIN watch_notices w USING(chat,seq) JOIN turns t USING(chat,seq)
         WHERE n.id>? AND n.id<=? AND w.unread=1 AND t.model='JARVIS' AND t.tokens=0
         ORDER BY n.id''',(marker,latest))
@@ -32,6 +33,9 @@ def notice(db,marker,details,*,included=None):
         group = (created,title.startswith(DIGEST))
         if text and batch!=group:
             return marker,text
+        if source in STATUS:
+            # Only the constant status is public, never the stored turn or local metadata.
+            return (marker,text) if text else (key,'Сводка · '+STATUS[source])
         try:
             # Local reminders and untrusted links never authorize either turn field.
             url = address(source)
@@ -66,11 +70,16 @@ def _plain(progress):
 
 
 def _answer(db,task,progress,meta,parents):
-    if (task.get('class')!='public' or task.get('selected')!=[] or task.get('grants',[])!=[]
-            or task.get('steps',0)!=0 or 'research' in task or not _plain(progress)):
+    if (task.get('class')!='public' or task.get('grants',[])!=[] or 'research' in task
+            or not _plain(progress) or progress.get('owner_only')):
         return TASK
     parents = json.loads(parents)
-    if meta is not None:
+    direct = (meta is not None and meta.get('cloud') is True and meta.get('plan') is True
+              and meta.get('id')=='assistant' and meta['total']==1 and 'autonomy' in meta
+              and progress.get('stage')=='work' and progress.get('events')==[] and parents==[])
+    if not direct and (task.get('selected')!=[] or task.get('steps',0)!=0):
+        return TASK
+    if meta is not None and not direct:
         if (meta.get('cloud') is not True or meta.get('plan') is not True or meta.get('id')!='coordinator'
                 or 'autonomy' not in meta or progress.get('stage','join')!='join'
                 or type(parents) is not list or not 1<=len(parents)<=2 or len(parents)+1!=meta['total']):
@@ -84,7 +93,7 @@ def _answer(db,task,progress,meta,parents):
                 (parent,)).fetchone()
             if not row or _object(row[1]).get('chain')!=meta.get('chain') or not _plain(_object(row[0])):
                 return TASK
-    elif parents!=[] or 'stage' in progress or 'role' in task:
+    elif meta is None and (parents!=[] or 'stage' in progress or 'role' in task):
         return TASK
     answer = progress.get('answer')
     if not isinstance(answer,str) or not answer.strip() or '\x00' in answer:
@@ -92,14 +101,14 @@ def _answer(db,task,progress,meta,parents):
     return _clip('Задача выполнена.\n'+answer.strip(),LIMIT)
 
 
-def task(db,marker,details):
+def task(db,marker,details,*,included=None):
     latest = delivery.task_marker(db)
-    rows = db.execute('''SELECT t.id,a.task,a.progress,a.parents,s.metadata
+    rows = db.execute('''SELECT t.id,a.task,a.progress,a.parents,s.metadata,t.job
         FROM telegram_tasks t JOIN agent_jobs a ON a.id=t.job LEFT JOIN assignments s ON s.job=a.id
         WHERE t.id>? AND t.id<=? AND a.status='done' AND a.unread=1 AND a.error IS NULL
         AND NOT EXISTS (SELECT 1 FROM telegram_jobs g WHERE g.job=a.id)
         ORDER BY t.id''',(marker,latest))
-    for key,job,progress,parents,metadata in rows:
+    for key,job,progress,parents,metadata,job_id in rows:
         meta = None
         if metadata is not None:
             try:
@@ -113,6 +122,7 @@ def task(db,marker,details):
                         continue
             except (TypeError,ValueError,RecursionError):
                 continue
+        if included is not None:included.append(job_id)
         if details is not True:
             return latest,TASK
         try:

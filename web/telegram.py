@@ -3,9 +3,14 @@ import asyncio
 import json
 import secrets
 import time
+from typing import NamedTuple
 
 import cloud_chat
 import chat_news
+import web_discovery as web
+import focus
+import search_context
+import price_watch
 import owner_commands as commands
 from extensions import require
 from owner import atomic
@@ -17,11 +22,24 @@ import telegram_delivery as delivery
 from telegram_pair import Pairing, private_text
 
 
+class SearchPrompt(NamedTuple):
+    expires: float
+    offset: int
+    city_scope: tuple | None
+    text: str
+    selection: dict
+    lookup: tuple | None
+    message_id: int
+    body: str
+    price: tuple | None = None
+
+
 class Telegram:
     def __init__(self,state,sessions,jobs,core):
         self.sessions, self.jobs, self.core = sessions, jobs, core
         self.db = sessions.db
         self.file = state/'telegram-token.json'
+        self.search_review = None
         self.pair = Pairing()
         self.tasks = []
         self.started = False
@@ -65,6 +83,7 @@ class Telegram:
                          and config['allow_public'] and config['has_key'] and not config['blocked'])
         link = s['linked']
         return dict(bot=s['bot'],revision=s['revision'],candidate=self.pair.candidate(),
+                    deliveries=delivery.history(self.db) if link else [],
                     linked=dict(user=link['user'],name=link['name']) if link else None,
                     enabled=bool(s['destination']),notices=s['notices'],current=current,
                     tasks=s['tasks'],ready=ready,error=self.error,replies=s['replies'],
@@ -77,6 +96,8 @@ class Telegram:
         ids = []
         with self.db:
             if reset:
+                self.db.execute('DELETE FROM search_context WHERE channel=1')
+                price_watch.pause_telegram(self.db)
                 ids = [row[0] for row in self.db.execute("""SELECT value FROM chat_work w JOIN telegram_outbox o
                     ON o.chat=w.chat AND o.seq=w.seq, json_each(w.jobs)""")]
                 self.jobs.cancel_pending(ids)
@@ -87,6 +108,7 @@ class Telegram:
                             'ON CONFLICT(id) DO UPDATE SET settings=excluded.settings',
                             (json.dumps(new),delivery.notice_marker(self.db)))
             if new['linked']!=old['linked']:
+                self.db.execute('DELETE FROM telegram_attempts')
                 self.db.execute('UPDATE telegram_channel SET room=NULL')
             if new['notices']!=old['notices'] or (new['notice_text'] and not old['notice_text']):
                 self.db.execute('UPDATE telegram_channel SET marker=?',(delivery.notice_marker(self.db),))
@@ -95,6 +117,7 @@ class Telegram:
             if reset or any(new[k]!=old[k] for k in ('replies','notices','tasks','notice_text','task_text','feedback')):
                 thread.clear(self.db)
         self.panel.offer = None
+        self.search_review = None
         self.settings = new
         self.error = None
         if self.jobs.current in ids and self.jobs.runner and self.jobs.runner.state:
@@ -183,12 +206,20 @@ class Telegram:
         link = s['linked']
         source = private_text(message) if isinstance(message,dict) else None
         quote = None
+        prompt_reply = False
+        review = self.search_review
+        if review and (review.expires < time.monotonic() or review.offset != channel['offset']):
+            review = None
         if (link and (s['replies'] or s['feedback']) and isinstance(message,dict) and 'reply_to_message' in message
                 and isinstance(message.get('from'),dict) and message['from'].get('id')==link['user']
                 and isinstance(message.get('chat'),dict) and message['chat'].get('id')==link['chat']):
-            answer = thread.reply(self.db,message,s['bot']['id'])
-            if answer:
-                source,quote = answer[:3],answer[3]
+            target = thread.target_message(message,s['bot']['id']) if s['replies'] and review else None
+            if target and target[1:]==(review.message_id,review.body.encode()):
+                source,prompt_reply = target[0],True
+            else:
+                answer = thread.reply(self.db,message,s['bot']['id'])
+                if answer:
+                    source,quote = answer[:3],answer[3]
         if not link and source and self.token:
             self.pair.claim(message)
         choice = feedback.action(source[2]) if quote else None
@@ -225,16 +256,27 @@ class Telegram:
             await api.send(self.token,link['chat'],text)
             return
         room = channel['room']
-        data = dict(text=source[2],tier='t2',selected=cloud_chat.PUBLIC_TOOLS,background=True,
+        data = dict(text=source[2],tier='t2',selected=cloud_chat.public_tools(self.db),background=True,
                     destination=s['destination'],revision=self.jobs.autonomy.saved['revision'],
                     session=dict(id=room,revision=self.sessions.get(room)['revision'] if room else 0,context=False))
         data['class'] = 'public'
 
-        def commit(chat,seq):
-            require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
-            if room is None:
-                self.db.execute("UPDATE chats SET title='Telegram' WHERE id=?",(chat,))
+        def bind(chat):
+            require(s is self.settings and self.channel()['room']==room,'stale_review')
+            if chat!=room:
+                title='Telegram'
+                if room:
+                    self.sessions.get(room,data['session']['revision'])
+                    row=self.db.execute('SELECT part FROM chat_parts WHERE chat=?',(room,)).fetchone()
+                    number=(row[0] if row else 1)+1
+                    self.db.execute('INSERT INTO chat_parts VALUES(?,?,?)',(chat,room,number))
+                    title=f'Telegram · часть {number}'
+                self.db.execute('UPDATE chats SET title=? WHERE id=?',(title,chat))
                 self.db.execute('UPDATE telegram_channel SET room=?',(chat,))
+
+        def commit(chat,seq):
+            require(self.channel()['offset']<=uid,'stale_review')
+            bind(chat)
             self.db.execute("""INSERT INTO telegram_jobs(job,bot,update_id)
                 SELECT value,?,? FROM chat_work w,json_each(w.jobs) WHERE w.chat=? AND w.seq=?""",
                 (s['bot']['id'],uid,chat,seq))
@@ -242,62 +284,149 @@ class Telegram:
             advance()
 
         async def checked(op,args):
+            require(s is self.settings,'stale_review')
             result = await self.core(op,args)
             require(s is self.settings,'stale_review')
             return result
 
         try:
             require(await checked('panel.online',{}),'local_only')
-            request = None if quote else chat_news.intent(source[2])
-            simple = None if quote else commands.transform(source[2].strip())
-            weather = None if quote else commands.weather(source[2].strip())
-            if request or simple or weather:
-                config = await checked('provider',{})
-                require(self.status(config)['ready'],'stale_review')
+            text=source[2].strip()
+            if review and (review is not self.search_review or review.expires < time.monotonic()):
+                review=None
+            self.search_review=None
+            confirm=not quote and text.casefold()=='подтверждаю поиск'
+            selection=data['session']
+            if review and review.selection!=selection:review=None
+            kind,value=(None,None) if quote or confirm else commands.route(text,self.sessions,selection,channel=1,
+                follow=review.city_scope if review else None,confirming=bool(review and review.lookup))
+            price_confirm=text.casefold()==price_watch.CONFIRM.casefold()
+            if not quote and (kind=='price_watch' or price_confirm or (review and review.price and
+                    text.casefold() in ('да','ок','подтверждаю','нет','отмена','не надо'))):
+                approved=None
+                if price_confirm and review and review.price:
+                    config=await checked('provider',{})
+                    require(self.status(config)['ready'] and review.expires>=time.monotonic(),'stale_review')
+                    result=price_watch.apply(self.jobs,self.sessions,review.price,config,commit)
+                    if 'session' in result:return
+                    answer=result['reply']
+                elif kind=='price_watch':
+                    approved=price_watch.review(self.jobs,self.sessions,selection,text,1)
+                    answer=price_watch.MISSING
+                    if approved:
+                        answer=price_watch.preview(approved[2])
+                        if not s['notices']:answer+='\nУведомления Telegram выключены. Результат будет в панели.'
+                        answer+=f'\nДля запуска напишите «{price_watch.CONFIRM}».'
+                else:answer='Наблюдение не включено. Повторите поручение, чтобы получить новое подтверждение.'
                 require(self.channel()['offset']<=uid,'stale_review')
-                if simple or weather or request[0] in ('news','sources','filtered','saved','refresh'):
+                with self.db:advance()
+                mid=await api.send(self.token,link['chat'],answer)
+                if approved and s is self.settings and self.channel()['offset']==uid+1:
+                    self.search_review=SearchPrompt(time.monotonic()+300,uid+1,None,text,selection,None,mid,answer,approved)
+                return
+            if prompt_reply and (not review or (not kind and not confirm)):
+                kind,value='reply','Поиск не запущен. Повторите запрос отдельным сообщением.'
+                confirm=False
+            if kind=='comparison':
+                search_context.save_comparison(self.sessions,selection,text,value,commit)
+                return
+            if kind or confirm:
+                pending=None
+                prompt=review.text if review and (confirm or kind=='retry') else text
+                # Local replies still require an enabled, paired channel and Core networking.
+                if kind not in ('transform','reply','limits','tasks','queue'):
+                    config = await checked('provider',{})
+                    require(self.status(config)['ready'],'stale_review')
+                require(self.channel()['offset']<=uid,'stale_review')
+                if kind not in ('search','retry') and not confirm:search_context.clear(self.db,selection,1)
+                if kind!='news' or value[0] in ('news','sources','filtered','saved','refresh'):
                     # No chat transcript, tool output or quote goes to a model for a headline lookup.
                     def claim():
                         require(s is self.settings and self.channel()['offset']<=uid,'stale_review')
                         with self.db:
                             advance()
-                    if simple:
-                        answer = commands.run([simple[0]],simple[1])
+                    if kind=='reply':
+                        answer=value
+                    elif kind=='retry':
+                        answer=review.body
+                        pending=(review.expires,None,review.lookup)
+                    elif kind=='limits':
+                        answer=await commands.limits(checked)
+                    elif kind in ('queue','tasks'):
+                        answer='Задачи и очередь доступны в личной панели JARVIS.'
+                    elif kind=='transform':
+                        answer = commands.run([value[0]],value[1])
                         if len(answer)>4000:answer='Результат слишком большой для Telegram. Повторите в панели.'
-                    elif weather:
-                        city,explicit=weather
-                        if city and explicit:
-                            claim()
-                            try:
-                                answer=await commands.current_weather(checked,city)
-                            except ValueError:
-                                answer='Погода недоступна. Проверьте подключение и лимит инструментов.'
+                    elif kind in ('search','city') or confirm:
+                        lookup=review.lookup if confirm and review and review.expires>=time.monotonic() else None
+                        if confirm:
+                            answer='Запрос устарел. Повторите поиск.'
                         else:
-                            answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
+                            query=value
+                            _,city,host=query
+                            if city and host=='wttr.in' and (kind=='city' or web.FORECAST.search(query[0])):
+                                answer='Для wttr.in укажите город и текущую погоду одним сообщением.'
+                            elif city and host=='wttr.in':
+                                lookup=('weather',city,None)
+                            elif city and not host and not focus.get(self.db)['endpoint']:
+                                answer='Для разовой проверки отправьте «Погода в Казани через wttr.in» со своим городом. Сайт получит название города.'
+                            else:
+                                answer,lookup=web.preview(self.db,query)
+                                if city=='' or (lookup and (kind=='city' or not web.automatic(self.db,query[0]))):
+                                    pending=(time.monotonic()+300,commands.city_scope(query) if city=='' else None,lookup)
+                                    if lookup:answer+=' Для разового доступа ответьте «Подтверждаю поиск».'
+                                    lookup=None
+                        if lookup:
+                            commands.queue_lookup(self.jobs,self.sessions,selection,prompt,lookup,checked,
+                                                  on_turn=commit,automatic=not confirm and lookup[0]=='search')
+                            return
                     else:
-                        answer = await chat_news.respond(request,self.jobs,checked,config,claim=claim)
+                        answer = await chat_news.respond(value,self.jobs,checked,config,claim=claim)
                     if s is self.settings and await checked('panel.online',{}):
                         if self.channel()['offset']<=uid:
                             claim()
-                        await api.send(self.token,link['chat'],answer)
+                        mid=await api.send(self.token,link['chat'],answer)
+                        if pending and s is self.settings and self.channel()['offset']==uid+1:
+                            expires,scope,lookup=pending
+                            self.search_review=SearchPrompt(expires,uid+1,scope,prompt,selection,lookup,mid,answer)
                     return
-                answer = await chat_news.respond(request,self.jobs,checked,config)
+                answer = await chat_news.respond(value,self.jobs,checked,config)
                 local = dict(data,destination=dict(model='JARVIS'))
-                save = self.sessions.begin(local,data['session'])
+                save = self.sessions.begin(local,data['session'],telegram=True)
                 save(answer,0,on_turn=commit,plain=False)
                 return
             await cloud_chat.enqueue(self.jobs,self.sessions,checked,data,on_turn=commit,quote=quote)
         except ValueError as exc:
             if s is not self.settings or self.channel()['offset']>uid:
                 return
+            if str(exc)=='segment_pending':
+                # Leave this update and the rest of the batch unacknowledged until the last turn settles.
+                self.search_review=review
+                return False
             if str(exc) in ('local_only','core_unavailable'):
                 raise
             with self.db:
                 advance()
-            text = ('Дождитесь завершения предыдущего задания в JARVIS.' if str(exc)=='busy' else
+            text = ('Общее хранилище чатов заполнено. Освободите место в панели и повторите вопрос.'
+                    if str(exc)=='sessions_full' else
+                    'Дождитесь завершения предыдущего задания в JARVIS.' if str(exc)=='busy' else
                     'Запрос не принят. Проверьте настройки и очередь в JARVIS.')
             if await self.core('panel.online',{}) and s is self.settings:
                 await api.send(self.token,link['chat'],text)
+
+    async def send_saved(self,key,text):
+        outcome='unknown'
+        try:
+            mid=await api.send(self.token,self.settings['linked']['chat'],text)
+            outcome='accepted'
+            return mid
+        except ValueError as exc:
+            if str(exc) in ('telegram_rejected','telegram_token'):outcome='rejected'
+            raise
+        finally:
+            if outcome!='unknown':
+                with self.db:
+                    self.db.execute('UPDATE telegram_attempts SET status=? WHERE id=?',(outcome,key))
 
     async def flush(self):
         s = self.settings
@@ -311,15 +440,17 @@ class Telegram:
             return
         notices = []
         with self.db:
-            text = delivery.claim(self.db) if pending else None
-            if not text and not self.panel.active():
+            item = delivery.claim(self.db) if pending else None
+            if not item and not self.panel.active():
                 item = self.panel.next(included=notices if s['feedback'] else None)
-                if item:
-                    text = item[2]
-        if text:
+        if item:
+            key,text=item
             revision = feedback.revision(self.db,notices) if notices else None
-            message_id = await api.send(self.token,s['linked']['chat'],text)
-            if s is self.settings and (s['replies'] or notices):
+            # Do not let a quoted page become model input through a Telegram reply.
+            private=self.db.execute("""SELECT 1 FROM telegram_attempts JOIN turns USING(chat,seq)
+                WHERE id=? AND model='JARVIS / web_search' """,(key,)).fetchone()
+            message_id = await self.send_saved(key,text)
+            if not private and s is self.settings and (s['replies'] or notices):
                 with self.db:
                     thread.remember(self.db,message_id,text,notices=notices,revision=revision)
 
@@ -331,7 +462,9 @@ class Telegram:
                     require(await self.core('panel.online',{}),'local_only')
                     updates = await api.updates(self.token,self.channel()['offset'])
                     for update in updates:
-                        await self.receive(update)
+                        if await self.receive(update) is False:
+                            await asyncio.sleep(2)
+                            break
                 else:
                     await self.flush()
                 delay = 1
