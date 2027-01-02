@@ -81,6 +81,7 @@ class Telegram:
                          and config['allow_public'] and config['has_key'] and not config['blocked'])
         link = s['linked']
         return dict(bot=s['bot'],revision=s['revision'],candidate=self.pair.candidate(),
+                    deliveries=delivery.history(self.db) if link else [],
                     linked=dict(user=link['user'],name=link['name']) if link else None,
                     enabled=bool(s['destination']),notices=s['notices'],current=current,
                     tasks=s['tasks'],ready=ready,error=self.error,replies=s['replies'],
@@ -104,6 +105,7 @@ class Telegram:
                             'ON CONFLICT(id) DO UPDATE SET settings=excluded.settings',
                             (json.dumps(new),delivery.notice_marker(self.db)))
             if new['linked']!=old['linked']:
+                self.db.execute('DELETE FROM telegram_attempts')
                 self.db.execute('UPDATE telegram_channel SET room=NULL')
             if new['notices']!=old['notices'] or (new['notice_text'] and not old['notice_text']):
                 self.db.execute('UPDATE telegram_channel SET marker=?',(delivery.notice_marker(self.db),))
@@ -291,7 +293,7 @@ class Telegram:
                 kind,value='reply','Поиск не запущен. Повторите запрос отдельным сообщением.'
                 confirm=False
             if kind or confirm:
-                pending=None
+                pending=saved=None
                 prompt=review.text if review and (confirm or kind=='retry') else text
                 config = await checked('provider',{})
                 require(self.status(config)['ready'],'stale_review')
@@ -337,7 +339,8 @@ class Telegram:
                                     lookup=None
                         if lookup:
                             try:
-                                answer=(await commands.lookup(checked,self.sessions,selection,prompt,lookup,bind=bind))['reply']
+                                result=await commands.lookup(checked,self.sessions,selection,prompt,lookup,bind=bind)
+                                answer,saved=result['reply'],result.get('session')
                             except ValueError:
                                 answer='Поиск остановлен. Проверьте разрешения и лимит инструментов.'
                     else:
@@ -345,7 +348,12 @@ class Telegram:
                     if s is self.settings and await checked('panel.online',{}):
                         if self.channel()['offset']<=uid:
                             claim()
-                        mid=await api.send(self.token,link['chat'],answer)
+                        if saved:
+                            with self.db:
+                                key=delivery.attempt(self.db,'reply',saved['id'],saved['count'])
+                            mid=await self.send_saved(key,answer)
+                        else:
+                            mid=await api.send(self.token,link['chat'],answer)
                         if pending and s is self.settings and self.channel()['offset']==uid+1:
                             expires,scope,lookup=pending
                             self.search_review=SearchPrompt(expires,uid+1,scope,prompt,selection,lookup,mid,answer)
@@ -368,6 +376,20 @@ class Telegram:
             if await self.core('panel.online',{}) and s is self.settings:
                 await api.send(self.token,link['chat'],text)
 
+    async def send_saved(self,key,text):
+        outcome='unknown'
+        try:
+            mid=await api.send(self.token,self.settings['linked']['chat'],text)
+            outcome='accepted'
+            return mid
+        except ValueError as exc:
+            if str(exc) in ('telegram_rejected','telegram_token'):outcome='rejected'
+            raise
+        finally:
+            if outcome!='unknown':
+                with self.db:
+                    self.db.execute('UPDATE telegram_attempts SET status=? WHERE id=?',(outcome,key))
+
     async def flush(self):
         s = self.settings
         if not s['linked']:
@@ -380,14 +402,13 @@ class Telegram:
             return
         notices = []
         with self.db:
-            text = delivery.claim(self.db) if pending else None
-            if not text and not self.panel.active():
+            item = delivery.claim(self.db) if pending else None
+            if not item and not self.panel.active():
                 item = self.panel.next(included=notices if s['feedback'] else None)
-                if item:
-                    text = item[2]
-        if text:
+        if item:
+            key,text=item
             revision = feedback.revision(self.db,notices) if notices else None
-            message_id = await api.send(self.token,s['linked']['chat'],text)
+            message_id = await self.send_saved(key,text)
             if s is self.settings and (s['replies'] or notices):
                 with self.db:
                     thread.remember(self.db,message_id,text,notices=notices,revision=revision)

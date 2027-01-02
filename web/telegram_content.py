@@ -96,14 +96,14 @@ def _answer(db,task,progress,meta,parents):
     return _clip('Задача выполнена.\n'+answer.strip(),LIMIT)
 
 
-def task(db,marker,details):
+def task(db,marker,details,*,included=None):
     latest = delivery.task_marker(db)
-    rows = db.execute('''SELECT t.id,a.task,a.progress,a.parents,s.metadata
+    rows = db.execute('''SELECT t.id,a.task,a.progress,a.parents,s.metadata,t.job
         FROM telegram_tasks t JOIN agent_jobs a ON a.id=t.job LEFT JOIN assignments s ON s.job=a.id
         WHERE t.id>? AND t.id<=? AND a.status='done' AND a.unread=1 AND a.error IS NULL
         AND NOT EXISTS (SELECT 1 FROM telegram_jobs g WHERE g.job=a.id)
         ORDER BY t.id''',(marker,latest))
-    for key,job,progress,parents,metadata in rows:
+    for key,job,progress,parents,metadata,job_id in rows:
         meta = None
         if metadata is not None:
             try:
@@ -117,6 +117,7 @@ def task(db,marker,details):
                         continue
             except (TypeError,ValueError,RecursionError):
                 continue
+        if included is not None:included.append(job_id)
         if details is not True:
             return latest,TASK
         try:

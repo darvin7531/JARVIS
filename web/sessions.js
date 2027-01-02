@@ -14,7 +14,20 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
 
   function render(thread,display){
     thread.replaceChildren();
-    for(const turn of current.turns)display(turn);
+    function show(page,target){
+      let seq=(page.before||1)-1;
+      for(const turn of page.turns){
+        display(turn,target);
+        if(++seq!==requested?.seq)continue;
+        const answer=target.lastElementChild;
+        answer.tabIndex=-1;
+        requestAnimationFrame(()=>{
+          if(!answer.isConnected)return;
+          answer.focus();answer.scrollIntoView({block:'center'});
+        });
+      }
+    }
+    show(current,thread);
     let before=current.before;
     if(!before)return;
     const older=action('older','Показать более ранние сообщения',async()=>{
@@ -26,7 +39,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
         if(!older.isConnected||snapshot!==current)return;
         if(page.id!==current.id||page.revision!==current.revision)throw Error('session_stale');
         const fragment=document.createDocumentFragment();
-        for(const turn of page.turns)display(turn,fragment);
+        show(page,fragment);
         const anchor=older.nextElementSibling,top=anchor.getBoundingClientRect().top;
         older.after(fragment);
         before=page.before;
@@ -36,6 +49,7 @@ export async function sessions({api,el,row,div,button,field,input,h,muted,toast,
       finally{older.disabled=false}
     },'ghost');
     thread.prepend(older);
+    if(requested?.seq<before)toast('Нажмите «Показать более ранние сообщения», чтобы найти ответ.');
   }
 
   function dialog(title,...children){

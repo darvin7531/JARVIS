@@ -162,6 +162,7 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     panel.get_by_role('button',name='Открыть ответ',exact=True).scroll_into_view_if_needed()
     page.screenshot(path='target/r46-receipt.png')
     panel.get_by_role('button',name='Открыть ответ',exact=True).click()
+    r46_ui.expect(page.locator('.thread .reply').last).to_be_focused()
     r46_ui.expect(page.locator('.thread .reply .bubble').last).to_have_text(ANSWER)
     page.goto('about:blank')
     assert sent==[reply] and len(peer.seen)==calls+3

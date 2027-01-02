@@ -12,6 +12,11 @@ def init(db):
         BEGIN INSERT INTO telegram_notices(chat,seq) VALUES(NEW.chat,NEW.seq); END''')
     db.execute('''CREATE TABLE IF NOT EXISTS telegram_tasks(
         id INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT NOT NULL UNIQUE REFERENCES agent_jobs(id) ON DELETE CASCADE)''')
+    db.execute("""CREATE TABLE IF NOT EXISTS telegram_attempts(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, created INTEGER NOT NULL DEFAULT (unixepoch()),
+        kind TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'unknown', chat TEXT, seq INTEGER,
+        job TEXT REFERENCES agent_jobs(id) ON DELETE CASCADE,
+        FOREIGN KEY(chat,seq) REFERENCES turns(chat,seq) ON DELETE CASCADE)""")
     # Jobs.finish settles the turn and removes chat_work immediately after this update.
     db.execute('''CREATE TRIGGER IF NOT EXISTS telegram_task_done AFTER UPDATE OF status ON agent_jobs
         WHEN NEW.status='done' AND OLD.status!='done' AND NEW.unread=1 AND NOT EXISTS(
@@ -28,7 +33,20 @@ def clear(db):
     db.execute('DELETE FROM telegram_outbox')
 
 
-def claim(db) -> str | None:
+def attempt(db,kind,chat=None,seq=None,job=None):
+    # Commit with the claim: a crash before or during send is not permission to retry.
+    key=db.execute('INSERT INTO telegram_attempts(kind,chat,seq,job) VALUES(?,?,?,?)',
+                   (kind,chat,seq,job)).lastrowid
+    db.execute('DELETE FROM telegram_attempts WHERE id<=?',(key-10,))
+    return key
+
+
+def history(db):
+    return [dict(row) for row in db.execute(
+        'SELECT created,kind,status,chat,seq,job FROM telegram_attempts ORDER BY id DESC LIMIT 10')]
+
+
+def claim(db):
     # A connection context alone does not start a transaction before SELECT.
     if not db.in_transaction:
         db.execute('BEGIN IMMEDIATE')
@@ -39,11 +57,13 @@ def claim(db) -> str | None:
     for chat,seq,jobs,reply in rows:
         if jobs is None:
             db.execute('DELETE FROM telegram_outbox WHERE chat=? AND seq=?',(chat,seq))
-            return reply if len(reply)<=3800 else 'Откройте панель JARVIS, чтобы прочитать полный ответ.'
+            if len(reply)>3800:
+                return attempt(db,'pointer',chat,seq),'Откройте панель JARVIS, чтобы прочитать полный ответ.'
+            return attempt(db,'reply',chat,seq),reply
         if db.execute("""SELECT 1 FROM json_each(?) j JOIN agent_jobs a ON a.id=j.value
                          WHERE a.status IN ('review','share','checkpoint')""",(jobs,)).fetchone():
             db.execute("UPDATE telegram_outbox SET status='notified' WHERE chat=? AND seq=?",(chat,seq))
-            return 'Откройте очередь JARVIS в панели для продолжения.'
+            return attempt(db,'review',chat,seq),'Откройте очередь JARVIS в панели для продолжения.'
     return None
 
 

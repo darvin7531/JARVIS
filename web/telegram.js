@@ -8,7 +8,7 @@ const errors={
 };
 const message=code=>Object.hasOwn(errors,code)?errors[code]:'Не удалось выполнить запрос. Обновите состояние Telegram.';
 
-export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
+export function renderTelegram(panel,{api,el,div,row,button,field,input,muted,go}){
   const status=el('span',{role:'status'});
   const refresh=button('Обновить',()=>run('status'),'ghost');
   const body=div('stack');
@@ -31,7 +31,7 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
   }
   const check=(box,label)=>el('label',{className:'check'},box,label);
   const checkbox=(id,checked=false)=>el('input',{id,type:'checkbox',autocomplete:'off',checked});
-  function render({bot,candidate,linked,enabled,notices,tasks=false,current,ready,link,revision:next,
+  function render({bot,candidate,linked,enabled,notices,tasks=false,current,ready,link,revision:next,deliveries=[],
                    notice_text=false,task_text=false,replies=false,feedback=false}){
     if(next===revision&&!link)link=body.querySelector('a')?.href;
     body.replaceChildren();
@@ -94,6 +94,20 @@ export function renderTelegram(panel,{api,el,div,row,button,field,input,muted}){
     update();
     body.append(row(el('bdi',{},linked.name),el('strong',{},'ID '+linked.user)),
       muted('Telegram видит ваши сообщения и ответы JARVIS. Пишите только публичный текст.'));
+    if(deliveries.length){
+      const labels={accepted:'Принято Telegram',rejected:'Отправка отклонена',unknown:'Нет подтверждения'};
+      const kinds={reply:'Ответ',pointer:'Подсказка о полном ответе',review:'Запрос согласования',task:'Задание',notice:'Уведомление'};
+      const log=div('stack',el('strong',{},'Последние отправки'),muted('Принято не значит прочитано. При сбое повторной отправки нет.'));
+      for(const item of deliveries){
+        const stamp=new Date(item.created*1000).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'});
+        const jobs=item.kind==='review'||item.kind==='task';
+        const title=jobs?'Открыть очередь':item.kind==='notice'?'Открыть уведомление':'Открыть ответ';
+        const open=()=>jobs?go('jobs',item.job):go('chat',{id:item.chat,seq:item.seq});
+        log.append(row(muted(`${stamp} · ${kinds[item.kind]}`),
+          div(item.status==='accepted'?'muted':'warn',labels[item.status]),button(title,open,'ghost')));
+      }
+      body.append(log);
+    }
     if(enabled&&!ready)body.append(div('warn','Чат приостановлен. Если вы сменили модель, сохраните настройки с выключенным чатом, проверьте режим в «Автономности» и заново подтвердите отправку сообщений новой модели.'));
     else if(chat.disabled)body.append(div('warn','Для чата подключите облачную модель и разрешите публичные сообщения в «Моделях». В «Автономности» сохраните режим «Самостоятельный».'));
     const consent=el('span',{},'Включить чат и разрешить отправку моих сообщений облачной модели T2');

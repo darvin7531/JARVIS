@@ -651,7 +651,7 @@ async function chat(view,requested){
       }else thread.append(row(button('Продолжить поручение в другом чате',()=>go('chat',{id:state.chat}))));
     }
   }
-  if(saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
+  if(!requested?.seq&&saved.turns.length&&view.isConnected)draft.scrollIntoView({block:'nearest'});
 }
 function metric(label,value,max,unit,path){
   const n=unit==='%'?value:value/2**30;
@@ -698,7 +698,7 @@ function security(view){
     field('Новый пароль · от 12 символов',next),row(action('Сменить пароль','password'))),
     telegram,
     panel(h('Передача данных'),kv('Провайдер',config?.base_url||'Не настроен'),muted('Сохранённые чаты, фоновые задания и их результаты хранятся на сервере. История передаётся только локальной модели с вашего согласия. В режиме JARVIS она также видит доступные инструменты, имена специалистов и навыков.'),row(button('Настроить отправку',()=>go('models')))));
-  return renderTelegram(telegram,{api,el,div,row,button,field,input,muted});
+  return renderTelegram(telegram,{api,el,div,row,button,field,input,muted,go});
 }
 try{session=await (await fetch('/session')).json();if(session.active)await mount();else login()}
 catch{ $('root').replaceChildren(div('auth',panel(h('Нет связи с сервером'),button('Повторить',()=>location.reload())))) }
