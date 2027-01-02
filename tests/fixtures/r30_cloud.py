@@ -256,8 +256,8 @@ def exercise(page, state):
     assert not post('provider_models',**dict(query,base_url='https://cloud.example/other')).ok
     assert Peer.catalog==2 and not Peer.seen
     print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
-    # R47 reads a baseline and two revisions of the isolated watch source.
-    ok('ctl.budget', kind='tool', expected=0, limit=65, offline=True)
+    # Keep R47's baseline and two revisions after the two additional search + page pairs.
+    ok('ctl.budget', kind='tool', expected=0, limit=65+2*2, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,

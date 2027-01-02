@@ -1053,6 +1053,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.local('Посчитай (2+3)*4'))['reply'],'20')
         self.assertEqual((await self.local('Переведи 2 км в м'))['reply'],'2000 м')
         self.assertIsNone(await self.local('Доброе утро'))
+        self.assertIsNone(await self.local('А второй?'))
         spec=dict(text='Упорядочи уникальные строки',destination=self.status['current'],public=True)
         with self.assertRaises(ValueError):await self.call('ask',**spec,module=True)
         spec['text']='/модуль список: Упорядочи уникальные строки'

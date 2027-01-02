@@ -86,20 +86,21 @@ def refine(sessions,selection,text,channel=0):
     clean=' '.join(text.rstrip('?!. ').split())
     size,day,place=CHANGE.fullmatch(clean),DAY.fullmatch(clean),PLACE.fullmatch(clean)
     compare=price_comparison.REQUEST.fullmatch(clean)
-    if not (size or day or place or compare):return None
-    if not selection.get('id'):return ('reply','Уточните, какие два варианта сравнить.') if compare else None
+    if not (size or day or place or compare) or not selection.get('id'):return None
     if type(selection.get('revision')) is not int:raise ValueError('invalid_request')
     chat=sessions.get(selection['id'],selection['revision'])
-    row=sessions.db.execute('SELECT * FROM search_context WHERE chat=? AND seq=? AND channel=? AND expires>?',
-                            (chat['id'],chat['count'],channel,time.time())).fetchone()
-    if not row:return ('reply','Уточните, какие два варианта сравнить.') if compare else None
+    row=sessions.db.execute('SELECT * FROM search_context WHERE chat=? AND seq=? AND channel=?',
+                            (chat['id'],chat['count'],channel)).fetchone()
+    if not row:return None
+    if row['expires']<=time.time():
+        return ('reply','Данные устарели. Уточните варианты для нового поиска.') if compare else None
     import web_discovery as web
     prefs=web.focus.get(sessions.db)
     if (row['endpoint'],row['policy'])!=(prefs['endpoint'],prefs['revision']):
         return 'reply','Настройки поиска изменились. Задайте вопрос полностью.'
     query,host=row['query'],row['host']
     if compare:
-        if not web.price_evidence.requested(query):return 'reply','Уточните, какие два варианта сравнить.'
+        if not web.price_evidence.requested(query):return None
         samples=[item for item in json.loads(row['samples'] or '[]') if item[4]>time.time()]
         return 'comparison',price_comparison.compare(samples,compare)
     if (size and web.price_evidence.requested(query) and len(CAPACITY.findall(query))==1
