@@ -216,6 +216,69 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(web.public('private 3.14 release date'))
         self.assertFalse(web.public('token 3.14 release date'))
 
+    async def test_local_turn_interrupts_clarification_in_both_channels(self):
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        usage=dict(inference=dict(used=12,limit=120),tool=dict(used=7,limit=20))
+        async def checked(op,args):
+            if op=='ctl.summary':return dict(usage=usage)
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        async def panel(text,**extra):
+            return await guide.handle('guide.local',dict(text=text,session={},**extra),self.jobs,self.bot,
+                                      self.jobs.extensions,checked,'owner')
+        with patch('research.post',return_value='{"results":[]}') as post,patch('telegram.cloud_chat.enqueue') as cloud:
+            for i,(text,hint) in enumerate([('Не надо!','отмен'),('Покажи лимиты','осталось 13 из 20'),
+                                             ('Посчитай 9-2','7'),('Как дела?','город'),('а там?','город')]):
+                with self.subTest(text=text):
+                    question='Какая погода?'
+                    ticket=(await panel(question))['clarify']
+                    result=await panel(text,clarify=ticket)
+                    self.assertIn(hint,result['reply'].lower());self.assertNotIn('lookup',result)
+                    await self.bot.receive(r46_gateway.update(41+2*i,question))
+                    event=r46_gateway.update(42+2*i,text)
+                    await self.bot.receive(event);await self.bot.receive(event)
+                    self.assertEqual(self.send.await_args.args[2],result['reply'])
+                    self.assertEqual(self.send.await_count,2*i+2)
+            post.assert_not_awaited();cloud.assert_not_awaited();self.assertEqual(self.charges,0)
+            self.assertIsNone(self.bot.search_review)
+            self.assertIsNone(await panel('Объясни, как работает Redis'))
+            await self.bot.receive(r46_gateway.update(51,'Погода в Казани'))
+            post.assert_awaited_once();self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Казани')
+
+    async def test_reply_targets_only_the_live_telegram_search_prompt(self):
+        self.search_endpoint()
+        await self.api('save',enabled=True,notices=False,replies=True,current=self.status['current'])
+        async def checked(op,args):
+            if op=='ctl.inbox':return dict(paused=False)
+            if op=='panel.charge':self.charges+=1;return True
+            return await self.core(op,args)
+        self.bot.core=checked
+        self.send.side_effect=iter(range(101,110))
+        def reply(uid,text,mid,body):
+            event=r46_gateway.update(uid,text)
+            event['message']['reply_to_message']=dict(message_id=mid,text=body,chat=event['message']['chat'],
+                **{'from':dict(id=r46_gateway.BOT['id'],is_bot=True)})
+            return event
+        with patch('research.post',return_value='{"results":[]}') as post,patch('telegram.cloud_chat.enqueue') as cloud:
+            await self.bot.receive(r46_gateway.update(41,'Узнай погоду'))
+            await self.bot.receive(reply(42,'МОСКВУ',101,self.send.await_args.args[2]))
+            self.assertEqual(self.send.await_count,2)
+            preview=self.send.await_args.args[2];self.assertIn('Москва',preview)
+            confirm=reply(43,'Подтверждаю поиск',102,preview)
+            await self.bot.receive(confirm);await self.bot.receive(confirm)
+            post.assert_awaited_once();self.assertEqual(post.await_args.args[1]['q'],'погода сейчас Москва')
+            await self.bot.receive(r46_gateway.update(44,'Погода в Казани'))
+            await self.bot.receive(reply(45,'Подтверждаю поиск',102,preview))
+            await self.bot.receive(r46_gateway.update(46,'Погода в Казани'))
+            await self.bot.receive(reply(47,'Подтверждаю поиск',105,'Подмена'))
+            await self.bot.receive(r46_gateway.update(48,'Погода в Казани'))
+            await self.bot.receive(r46_gateway.update(49,'да'))
+            self.assertIn('Подтверждаю поиск',self.send.await_args.args[2])
+            post.assert_awaited_once();cloud.assert_not_awaited();self.assertEqual(self.charges,1)
+
     async def test_weather_city_followup_and_named_site_are_scoped(self):
         self.search_endpoint()
         ask=await self.local('так глянь на яндексе погоду')
