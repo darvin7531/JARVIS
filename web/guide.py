@@ -59,7 +59,6 @@ def reschedule(jobs,hour):
 
 
 async def handle(op,data,jobs,telegram,tickets,core,session):
-    config=await core('provider',{})
     if op=='guide.local':
         require(set(data)-{'clarify'}=={'text','session'} and type(data['text']) is str and type(data['session']) is dict,'invalid_request')
         text=data['text'].strip()
@@ -88,7 +87,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             return dict(reply='\n'.join(f"{t['state']} · {t['title'] or t['id']}" for t in tasks) or 'Задач пока нет.')
         if kind!='news':return None
         request=value
-        result=dict(reply=await chat_news.respond(request,jobs,core,config))
+        result=dict(reply=await chat_news.respond(request,jobs,core,await core('provider',{})))
         if request[0]=='help':
             result['reply']+='\n«Посчитай 2+3», «Переведи 2 км в м», «Мои задачи», «Покажи очередь», «Покажи лимиты», «Погода в Казани».\nЛокальные модули: /модули · /модуль имя: описание · /запусти имя: данные.'
         if request[0]=='track':
@@ -103,6 +102,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
         with jobs.db:
             require(jobs.db.execute('DELETE FROM owner_modules WHERE name=? AND steps=?',value).rowcount==1,'stale_review')
         return dict(reply='Модуль удалён.')
+    config=await core('provider',{})
     if op=='guide.apply':
         require(type(data.get('ticket')) is str and set(data)=={'ticket'},'invalid_request')
         require(not jobs.watches.busy(),'busy')

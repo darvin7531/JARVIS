@@ -5,10 +5,6 @@ export async function guide(ui,thread,draft,saved){
   const last=thread.lastElementChild;
   const clarify=last?.cityTicket;
   if(clarify)delete last.cityTicket;
-  const moduleRequest=text.match(/^(\/модуль [а-яёa-z][а-яёa-z0-9_-]{1,30}:\s*.+)$/i);
-  const ask=moduleRequest||text.match(/^\/(?:настрой|settings)\s+(.+)$/i)||
-    text.match(/^((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)$/i);
-  if(!(saved.key().id&&/^(?:а\s|(?:на )?(?:послезавтра|завтра|сейчас)[?!. ]*$)/i.test(text))&&!clarify&&!ask&&!/^(?:\/(?:модул|запусти|удали модуль)|посчитай|вычисли|сколько будет|переведи|конвертируй|отсортируй строки|убери дубли|статистика текста|форматируй json|покажи очередь|мои задания|что в очереди|мои задачи|покажи задачи|покажи лимиты|сколько осталось токенов|остаток токенов|(?:(?:ну|так) )?(?:найди|поищи|посмотри|глянь|узнай|проверь|покажи) |(?:какой )?курс |сколько стоит |часы работы |расписание рейсов )|погод[ау]|(?:^|\s)(?:цен[аы]|стоимость|стоит|стоят) |новост|источник|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
   const area=div('reply guide-answer');area.setAttribute('role','status');
   const show=(...nodes)=>{
     area.replaceChildren(...nodes);
@@ -21,12 +17,11 @@ export async function guide(ui,thread,draft,saved){
   const cancel=button('Отмена',()=>show(muted('Отменено. Изменений нет.')),'ghost');
   const fresh=()=>area.isConnected&&thread.querySelector('.guide-answer:last-child')===area;
   const open=page=>page==='watch'?sidebar.watch():page==='autonomy'?document.getElementById('autonomy').click():go(page);
-  let local;
-  if(!ask||moduleRequest){
-    local=await api('guide.local',{text,clarify,session:{...saved.key(),context:false}});
-    if(!local&&!moduleRequest)return false;
-    if(local?.session)saved.commit(local.session);
-  }
+  const result=await api('guide.local',{text,clarify,session:{...saved.key(),context:false}});
+  if(!result)return false;
+  const {ask,module:moduleRequest}=result;
+  const local=ask?null:result;
+  if(local?.session)saved.commit(local.session);
   if(!thread.isConnected)return true;
   for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
   if(draft.value.trim()===text)draft.value='';
@@ -52,7 +47,7 @@ export async function guide(ui,thread,draft,saved){
     if(!fresh())return show(muted('Запрос устарел. Повторите команду.'));
     show(muted('Готовлю предложение…'));
     try{
-      const result=await api(moduleRequest?'guide.module':'guide.ask',{text:ask[1],destination,public:true});
+      const result=await api(moduleRequest?'guide.module':'guide.ask',{text:ask,destination,public:true});
       if(!fresh())return show(muted('Предложение устарело. Изменений нет.'));
       if(!result.ticket&&!result.page)return show(div('bubble',result.reply),result.tokens?muted(`${result.tokens} токенов${result.estimated?' · оценка':''}`):null);
       const action=result.page?button('Открыть раздел',()=>open(result.page)):button(moduleRequest?'Сохранить модуль':'Применить',async()=>{
@@ -67,6 +62,6 @@ export async function guide(ui,thread,draft,saved){
   },'primary');
   run.id='guide-ask';
   show(muted(`Один запрос T2 · ${destination.model} · ${destination.base_url}. Возможна оплата. Отправятся только команда ниже и справочник функций. Не вводите секреты.`),
-    div('bubble',moduleRequest?text.slice(text.indexOf(':')+1).trim():ask[1]),row(run,cancel));
+    div('bubble',moduleRequest?text.slice(text.indexOf(':')+1).trim():ask),row(run,cancel));
   return true;
 }

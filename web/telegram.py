@@ -295,8 +295,10 @@ class Telegram:
             if kind or confirm:
                 pending=saved=None
                 prompt=review.text if review and (confirm or kind=='retry') else text
-                config = await checked('provider',{})
-                require(self.status(config)['ready'],'stale_review')
+                # Local replies still require an enabled, paired channel and Core networking.
+                if kind not in ('transform','reply','limits','tasks','queue'):
+                    config = await checked('provider',{})
+                    require(self.status(config)['ready'],'stale_review')
                 require(self.channel()['offset']<=uid,'stale_review')
                 search_context.clear(self.db,selection)
                 if kind!='news' or value[0] in ('news','sources','filtered','saved','refresh'):

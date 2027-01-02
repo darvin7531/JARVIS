@@ -70,6 +70,7 @@ def exercise(page,ok,post,draft,usage,peer,restart,origin):
     expect(recipient).to_have_text(FAST+' · https://cloud.example/v1')
     expect(page.locator('#chat-public')).to_be_in_viewport(ratio=1)
     expect(recipient).to_be_in_viewport(ratio=1)
+    expect(dialog).to_contain_text('1 запрос к API')
     page.screenshot(path='target/r35-route.png')
     page.click('#chat-public')
     expect(page.locator('.thread .reply .bubble').last).to_have_text(ANSWER,timeout=30000)

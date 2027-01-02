@@ -174,7 +174,7 @@ class Jobs:
                  encoded(progress).decode() if progress else row['progress'],
                  progress['tokens'] if progress else row['tokens'],row['id'],row['revision']))
             require(changed.rowcount==1,'stale_review')
-            if status=='done' and progress and progress.get('owner_only'):
+            if status in ('done','failed') and progress and progress.get('owner_only'):
                 # Settle the linked chat atomically, before a reviewer or coordinator can claim the result.
                 self.db.execute("""UPDATE agent_jobs SET status='cancelled',revision=revision+1,updated=?
                     WHERE status='queued' AND id IN (
@@ -451,7 +451,7 @@ class Jobs:
             if state.get('estimated'):
                 progress['estimated'] = True
             status = state['status']
-            if agent.cloud_work and status=='done' and state.get('owner_only'):
+            if agent.cloud_work and state.get('owner_only') and (status=='done' or state.get('search_miss')):
                 progress['owner_only'] = True
                 if details['brief'].get('search_channel'):progress['search_channel']=1
             elif planned and status=='done':

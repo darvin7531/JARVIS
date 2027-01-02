@@ -18,7 +18,7 @@ export async function renderAutonomy(view,{el,div,button,api,explain}){
     }
     choice('review','Всегда спрашивать','В чате вы подтверждаете каждый вызов и план, даже в облаке.');
     choice('standard','Обычный','Прямой поиск в публичной памяти — сразу. Планы — с вашего согласия.');
-    choice('independent','Самостоятельный',current?'JARVIS работает в фоне, проверяет ответ и возвращает его в чат.':
+    choice('independent','Самостоятельный',current?'JARVIS работает в фоне и возвращает ответ в чат.':
       'Сначала подключите модель и разрешите публичные сообщения в разделе «Модели».');
 
     const options=div('stack autonomy-options');

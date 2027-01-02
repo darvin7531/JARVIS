@@ -16,13 +16,15 @@ from extensions import require
 
 
 NAME = r'[а-яёa-z][а-яёa-z0-9_-]{1,30}'
+SETTINGS = re.compile(r'/(?:настрой|settings)\s+(.+)|'
+                      r'((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)',re.I)
 MODULE = re.compile(r'/модуль ('+NAME+r'):\s*(.+)',re.I)
 INSTRUCTION = ('Compose a reusable local text pipeline. Return only JSON {"steps":["id","id"]}. '
                'Use 2 to 4 distinct listed transformations in order. Each takes only the previous text. '
                'If a single action suffices, return that one id. If impossible return an empty array. '
                'No code, arguments, URLs, credentials or side effects.')
 LOCAL = {
-    'calc':r'(?:посчитай|вычисли|сколько будет)\s*:?\s*([-+.,\d(][\d\s,.*+()/\-]*)\??',
+    'calc':r'(?:посчитай|вычисли|сколько\s+будет)\s*:?\s*([-+.,\d(][\d\s,.*+()/\-]*)\??',
     'units':r'(?:переведи|конвертируй)\s+([-+.,\d][\d.,]*\s*[°а-яёa-z]+\s+(?:в|to)\s+[°а-яёa-z]+)\??',
     'sort':r'отсортируй строки:\s*(.+)',
     'dedupe':r'убери дубли:\s*(.+)',
@@ -82,9 +84,10 @@ async def limits(core):
 
 
 def local(text,db,tickets,session,*,chat,request=None,automatic=True):
+    if m:=SETTINGS.fullmatch(text):return dict(ask=m[1] or m[2])
     if m:=MODULE.fullmatch(text):
         found=existing(db,m[1].casefold(),m[2].strip())
-        return dict(reply=found) if found else None
+        return dict(reply=found) if found else dict(ask=text,module=True)
     if text.casefold()=='/модули':
         rows=[f'{name}: '+ ' → '.join(json.loads(steps)) for name,steps in modules(db).items()]
         return dict(reply='\n'.join(rows) or 'Сохранённых модулей нет.')
@@ -133,9 +136,10 @@ async def lookup(core,sessions,selection,text,lookup,*,bind=None):
     if selection:
         require(selection.get('context') is False,'invalid_request')
         save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection)
-    if kind=='search':reply=await web.answer(core,sessions.db,query,prefs)
-    else:reply=await current_weather(core,query)
-    if not selection:return dict(reply=reply)
+    if kind=='search':result=await web.answer(core,sessions.db,query,prefs)
+    else:result=dict(reply=await current_weather(core,query))
+    if not selection:return result
+    reply=result['reply']
     def remember(chat,seq):
         if bind:bind(chat)
         if kind=='search':
@@ -143,8 +147,8 @@ async def lookup(core,sessions,selection,text,lookup,*,bind=None):
     try:
         meta=save(reply,0,owner_only=True,plain=False,on_turn=remember)
     except (ValueError,sqlite3.Error):
-        return dict(reply=reply+'\nНе удалось сохранить ответ в чате. Поиск не повторялся.')
-    return dict(reply=reply,session=meta)
+        return dict(result,reply=reply+'\nНе удалось сохранить ответ в чате. Поиск не повторялся.')
+    return dict(result,session=meta)
 
 
 async def current_weather(core,city):

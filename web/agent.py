@@ -73,7 +73,7 @@ class Agent:
         self.invalidate()
         self.state.update(status=status, stopping=False)
         save, self.save_turn = self.save_turn, None
-        if save and status=='done':
+        if save and (status=='done' or self.state.get('search_miss')):
             try:
                 self.state['saved'] = save(self.state['answer'],self.state['tokens'])
             except (sqlite3.Error, ValueError, OSError):
@@ -187,6 +187,15 @@ class Agent:
         self.check_time()
         if excerpt is not None:
             event.update(owner_excerpt=True, label='Браузер / Выдержка владельца')
+        if event['name']=='web_search':
+            event['outcome'],result=result['outcome'],result['reply']
+            if event['outcome']!='evidence':
+                # A failed lookup isn't a citation or a reason to run another inference.
+                event.update(error=event['outcome'],result=result)
+                if self.cloud_work or self.save_turn:
+                    state.update(owner_only=True,search_miss=True,answer='' if self.cloud_work else result)
+                self.finish('failed',event['outcome'])
+                return
         event['result'] = result
         if event['name']=='web_search' and event['auto']:
             # A queued answer is also a handoff. Only the chat may unwrap the private receipt.

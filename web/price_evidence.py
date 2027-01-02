@@ -87,4 +87,4 @@ def summary(topic,offers):
         mean = sum(price for price,_ in sample.values())/count
         result = f'Средняя цена по выборке ({count}): ≈ {mean:.0f} ₽. Это не средняя цена по рынку.'
     if date:=DATE.search(topic):result = f'Цены на {date[1]}. '+result
-    return '\n'.join([result,*(f'{price} ₽ — {url}' for price,url in sample.values())])
+    return count,'\n'.join([result,*(f'{price} ₽ — {url}' for price,url in sample.values())])

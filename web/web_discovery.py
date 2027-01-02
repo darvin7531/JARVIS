@@ -7,6 +7,7 @@ import focus
 import interests
 import price_evidence
 import research
+import table_evidence
 from extensions import require
 
 
@@ -309,9 +310,9 @@ async def answer(core,db,request,prefs):
         hits=await research.search(guarded,{'endpoint':prefs['endpoint'],'query':query,'class':'public'},discover=True,general=True)
     except ValueError as exc:
         if str(exc)!='search_failed':raise
-        return 'Поисковик не ответил. Проверьте доступность обычного веб-поиска.'
+        return dict(outcome='search_failed',reply='Поисковик не ответил. Проверьте доступность обычного веб-поиска.')
     await active()
-    if not hits:return 'По этому запросу ничего не нашлось в веб-поиске.'
+    if not hits:return dict(outcome='search_empty',reply='По этому запросу ничего не нашлось в веб-поиске.')
     topic=query.partition(' site:')[0]
     terms=words(topic)
     needed=evidence(topic)
@@ -344,11 +345,21 @@ async def answer(core,db,request,prefs):
                 if any(focus.publisher(link)==focus.publisher(url) for _,link in offers):continue
                 if price:=price_evidence.offer(topic,raw,mime):offers.append((price,url))
                 continue
+            if (mime=='text/html' and not city and not needed and not DATE.search(topic)
+                    and not VERSION.search(topic) and '<table' in raw.casefold()):
+                value=table_evidence.measurement(raw,terms,words,focus.NOISE)
+                if value:return dict(outcome='evidence',reply=f'По таблице: {value}\nИсточник: {url}')
             quote=passage(raw,mime,terms,city,needed,topic=topic,day=future[0].lower() if future else None)
         except (ValueError,OSError):continue
-        if quote:return f'«{quote}»\nИсточник: {url}'
+        if quote:return dict(outcome='evidence',reply=f'«{quote}»\nИсточник: {url}')
     await active()
-    if candidates and not read:return 'Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.'
+    if candidates and not read:
+        return dict(outcome='pages_unavailable',reply='Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.')
     if prices:
-        return price_evidence.summary(topic,offers) or distribution or 'Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.'
-    return 'Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.'
+        sample=price_evidence.summary(topic,offers)
+        if sample:
+            count,reply=sample
+            return dict(outcome='evidence' if count>=2 else 'partial',reply=reply)
+        if distribution:return dict(outcome='partial',reply=distribution)
+        return dict(outcome='unverified',reply='Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.')
+    return dict(outcome='unverified',reply='Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.')

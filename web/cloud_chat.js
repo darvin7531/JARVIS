@@ -97,8 +97,9 @@ export async function confirmCloud(ui,view,text,choice,automatic,manual,{withCon
     submit.textContent=background?'Отправить и запустить в фоне':'Отправить как публичное';
     if(background){
       if(tooLong())return notice.append(div('failure',tooLong()));
-      notice.append(el('strong',{},`Работа в фоне · от ${policy.specialists?5:3} запросов к API`),
-        muted(`Модель получит задание и промежуточные ответы для проверки${policy.specialists?' и рецензии':''}, без профилей. До ${policy.limit} чтений. Запросы могут оплачиваться и после выхода.`));
+      const cost=policy.specialists?'с рецензентом — от 5 запросов к API':'обычный ответ без инструментов — 1 запрос к API';
+      notice.append(el('strong',{},`Работа в фоне · ${cost}`),
+        muted(`Модель получит задание, а при проверке — промежуточные ответы, без профилей. До ${policy.limit} чтений. Инструменты и доработки могут потребовать дополнительных платных запросов даже после выхода.`));
     }else if(policy?.mode==='independent'){
       notice.append(muted(policy.stale?'Проверьте настройки автономности. Сейчас доступен только обычный чат.':
         'Дополнительные инструменты доступны только в текущем сеансе.'));
@@ -156,7 +157,7 @@ export function followCloud(ui,thread,state,saved,turn,draw,unlock){
   const area=ui.stack();thread.append(area);
   function finish(result){
     area.remove();
-    if(result?.status==='done'){
+    if(result?.status==='done'||result?.search_miss){
       turn.reply=result.answer;turn.tokens=result.tokens;turn.estimated=result.estimated;
       if(result.saved)saved.commit(result.saved);
       else turn.failed='Ответ не сохранён: чат изменился или нет места. Скопируйте ответ.';

@@ -312,10 +312,10 @@ def deliver(db, job):
         return
     reports = [json.loads(r['progress']) for r in rows]
     first = reports[0]
-    if rows[0]['status']=='done' and first.get('owner_only'):
+    if rows[0]['status'] in ('done','failed') and first.get('owner_only'):
         event = first['events'][-1] if first['events'] else None
         search_context.agent(db,work['chat'],work['seq'],event,first.get('search_channel',0))
-        reply = event['result'] if event and event['name']=='web_search' and event['auto'] else first['answer']
+        reply = event['result'] if event and event['name']=='web_search' and (event['auto'] or event.get('outcome')) else first['answer']
         db.execute("UPDATE turns SET model='JARVIS / web_search' WHERE chat=? AND seq=?",
                    (work['chat'],work['seq']))
     elif rows[-1]['status']=='done':

@@ -665,14 +665,17 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.jobs.core=core
         goal='Во сколько обойдётся DDR4 16 ГБ на 1 января 2027 года?'
         self.query='цена DDR4'
-        async def ask(text):
+        async def ask(text,expected='done'):
             runner=agent.Agent(self.jobs.extensions)
             state=await cloud_chat.start(runner,self.sessions,core,'owner',dict(request,text=text,autonomous=True))
             await runner.worker
-            self.assertEqual(state['status'],'done');return state
+            self.assertEqual(state['status'],expected);return state
         self.assertEqual((await ask('Объясни принцип работы DDR4'))['answer'],'Это тип памяти.')
         self.post.assert_not_awaited()
-        state=await ask(goal)
+        state=await ask(goal,'failed')
+        self.assertEqual(state['error'],'unverified')
+        self.assertIn('цен',state['answer'])
+        self.assertIn('saved',state)
         self.assertEqual(self.post.await_args.args[1]['q'],'цена DDR4 16 ГБ 1 января 2027')
         self.assertEqual(json.loads(state['events'][0]['arguments'])['query'],self.post.await_args.args[1]['q'])
         self.query='цена DDR4 32 ГБ'
