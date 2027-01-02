@@ -260,7 +260,10 @@ fn gentle_accounts_only_its_failed_call_and_allows_the_next_wave() {
     assert_eq!(lab.call("panel.batch", &wave)["error"], "budget_exhausted");
     assert_eq!(lab.pending(), pending);
     drop(peer);
-    assert_eq!(finish(child)["ok"][0]["error"], "usage_estimated");
+    let failure = finish(child);
+    assert_eq!(failure["ok"][0]["error"], "usage_estimated");
+    assert_eq!(failure["ok"][0]["estimated"], true);
+    assert_eq!(failure["ok"][0]["tokens"], reserve);
     assert!(lab.pending().is_empty());
     assert_eq!(lab.used(), reserve);
     assert!(lab.peer.accept().is_err());

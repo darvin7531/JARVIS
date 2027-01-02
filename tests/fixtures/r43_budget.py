@@ -99,6 +99,17 @@ def exercise(page, state, peer):
     assert health['usage']['inference']['used']==24+health['estimated']['tokens']
     assert failure=={'error':'usage_estimated'},failure
     print('Gentle gateway: interrupted guide request is estimated exactly once, no retry')
+    assert 'ok' in post('team.start',goal='estimated',agents=[dict(role='Writer', task='test',tier='t3',max_output=64)],
+                        parallel=1,provider=gentle,**public)
+    for _ in range(100):
+        group=post('team.status')['ok']
+        if group['status'] in ('ready','failed'):break
+        time.sleep(.1)
+    agent,=group['agents']
+    assert agent['text']=='OK' and agent['tokens']==group['tokens'] and group['tokens']>0
+    assert agent.get('estimated') and group.get('estimated'),group['status']
+    assert 'ok' in post('team.clear',id=group['id'])
+    print('Gentle team: estimated member and group agree')
     provider['models']['t2'] = 'overflow'
     assert 'ok' in post('save_provider', **provider, limit=100000, max_output=64, allow_public=True)
     profiles = []
@@ -147,7 +158,7 @@ def exercise(page, state, peer):
     expect(page.locator('#content')).to_contain_text('--charge CHARGE --evidence REFERENCE --workers-stopped')
     page.screenshot(path='target/r43-budget.png')
     assert post('ctl.system')['ok']['usage'] == before['usage']
-    assert sorted(Model.seen) == ['broken', 'cut', 'lost', 'ok', 'ok', 'ok', 'overflow']
+    assert sorted(Model.seen) == ['broken', 'cut', 'lost', 'lost', 'ok', 'ok', 'ok', 'overflow']
 
 
 assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
