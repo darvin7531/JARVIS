@@ -450,6 +450,7 @@ class Jobs:
             status = state['status']
             if agent.cloud_work and status=='done' and state.get('owner_only'):
                 progress['owner_only'] = True
+                if details['brief'].get('search_channel'):progress['search_channel']=1
             elif planned and status=='done':
                 status = advance(progress,dict(text=progress.pop('answer')))
             self.finish(row,status,state.get('error'),progress)

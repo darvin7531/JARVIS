@@ -5,6 +5,7 @@ import time
 import basic_tools
 import owner_commands as commands
 import chat_news
+import search_context
 import interests
 import focus
 import initiative
@@ -67,7 +68,9 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
             require(type(data['clarify']) is str,'invalid_request')
             chat,follow=tickets.take(session,'guide.city',{'ticket':data['clarify']})
             require(chat==data['session'],'stale_review')
-        kind,value=commands.route(text,follow=follow) if not text.startswith('/') else (None,None)
+        selection=data['session']
+        kind,value=commands.route(text,telegram.sessions,selection,follow=follow) if not text.startswith('/') else (None,None)
+        if kind or text.startswith('/'):search_context.clear(jobs.db,selection)
         if kind=='reply':return dict(reply=value)
         if kind=='transform':return dict(reply=commands.run([value[0]],value[1]))
         if kind=='limits':return dict(reply=await commands.limits(core))
@@ -75,7 +78,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
                              request=value if kind in ('search','city') else None,automatic=kind!='city')
         if local and 'search' in local:
             if jobs.watches.busy():return dict(reply='Идёт фоновая проверка. Повторите поиск чуть позже.')
-            return await commands.lookup(core,jobs.db,*local['search'])
+            return await commands.lookup(core,telegram.sessions,selection,text,local['search'])
         if local:return local
         if kind=='queue':
             entries=jobs.rows()
@@ -96,7 +99,7 @@ async def handle(op,data,jobs,telegram,tickets,core,session):
     if op in ('guide.lookup','guide.remove'):
         require(type(data.get('ticket')) is str,'invalid_request')
         value=tickets.take(session,op,data)
-        if op=='guide.lookup':return await commands.lookup(core,jobs.db,*value)
+        if op=='guide.lookup':return await commands.lookup(core,telegram.sessions,*value)
         with jobs.db:
             require(jobs.db.execute('DELETE FROM owner_modules WHERE name=? AND steps=?',value).rowcount==1,'stale_review')
         return dict(reply='Модуль удалён.')

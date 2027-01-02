@@ -1,6 +1,7 @@
 """Owner-initiated local actions. Never interpret a chat answer as a module or permission."""
 import json
 import re
+import sqlite3
 from urllib.parse import quote_plus
 
 import basic_tools
@@ -10,6 +11,7 @@ import focus
 import web_discovery as web
 import mcp_remote
 import research
+import search_context
 from extensions import require
 
 
@@ -48,7 +50,7 @@ def modules(db):
     return dict(db.execute('SELECT name,steps FROM owner_modules ORDER BY name'))
 
 
-def route(text,*,follow=None,confirming=False):
+def route(text,sessions,selection,*,follow=None,confirming=False,channel=0):
     """Classify only the owner's current text. Session rights stay with the transport."""
     key=' '.join(text.casefold().rstrip('?!., ').split())
     if follow is not None or confirming:
@@ -61,10 +63,12 @@ def route(text,*,follow=None,confirming=False):
     if request:=chat_news.intent(text):return 'news',request
     if query:=web.question(text):return 'search',query
     if follow is not None:
-        if query:=web.city_reply(text,follow):return 'city',query
+        if query:=web.city_reply(text,*follow):return 'city',query
         return 'reply','Не удалось определить город. Поиск не запускал. Напишите, например, «Погода в Казани».'
     if confirming and key in ('да','ок','хорошо','подтверждаю'):
         return 'retry',None
+    if not confirming:
+        return search_context.refine(sessions,selection,text,channel) or (None,None)
     return None,None
 
 
@@ -98,13 +102,14 @@ def local(text,db,tickets,session,*,chat,request=None,automatic=True):
     if request:
         query,city,host=request
         if city=='':
-            return dict(reply=web.preview(db,request)[0],clarify=tickets.issue(session,'guide.city',(chat,host)))
+            return dict(reply=web.preview(db,request)[0],clarify=tickets.issue(session,'guide.city',(chat,city_scope(request))))
         if city and (host=='wttr.in' or (not host and not focus.get(db)['endpoint'])):
+            if web.FORECAST.search(query):return dict(reply='Для прогноза нужен поисковик с поддержкой веб-поиска.')
             return dict(reply=f'Открыть wttr.in для «{city}»? Сайт получит название города. Один вызов инструмента.',
-                        lookup=tickets.issue(session,'guide.lookup',('weather',city,None)))
+                        lookup=tickets.issue(session,'guide.lookup',(chat,text,('weather',city,None))))
         reply,lookup=web.preview(db,request)
         if automatic and lookup and web.automatic(db,query):return dict(search=lookup)
-        return dict(reply=reply,lookup=tickets.issue(session,'guide.lookup',lookup)) if lookup else dict(reply=reply)
+        return dict(reply=reply,lookup=tickets.issue(session,'guide.lookup',(chat,text,lookup))) if lookup else dict(reply=reply)
 
 
 async def forecast(city):
@@ -118,9 +123,28 @@ async def forecast(city):
     return line+'\n'+url
 
 
-async def lookup(core,db,kind,query,prefs):
-    if kind=='search':return dict(reply=await web.answer(core,db,query,prefs))
-    return dict(reply=await current_weather(core,query))
+def city_scope(request):
+    day=web.FORECAST.search(request[0])
+    return request[2],day[0].lower() if day else 'сейчас'
+
+
+async def lookup(core,sessions,selection,text,lookup,*,bind=None):
+    kind,query,prefs=lookup
+    if selection:
+        require(selection.get('context') is False,'invalid_request')
+        save=sessions.begin({'text':text,'class':'public','destination':{'model':'JARVIS'}},selection)
+    if kind=='search':reply=await web.answer(core,sessions.db,query,prefs)
+    else:reply=await current_weather(core,query)
+    if not selection:return dict(reply=reply)
+    def remember(chat,seq):
+        if bind:bind(chat)
+        if kind=='search':
+            search_context.record(sessions.db,chat,seq,query[0],query[2],prefs,int(bind is not None))
+    try:
+        meta=save(reply,0,owner_only=True,plain=False,on_turn=remember)
+    except (ValueError,sqlite3.Error):
+        return dict(reply=reply+'\nНе удалось сохранить ответ в чате. Поиск не повторялся.')
+    return dict(reply=reply,session=meta)
 
 
 async def current_weather(core,city):

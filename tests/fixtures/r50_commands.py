@@ -124,6 +124,22 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.post.await_args.args[1]['q'],'цена DDR4 32 ГБ')
         self.assertEqual(self.batches,1)
 
+    async def test_queued_search_refinements_are_scoped_to_telegram_and_expire(self):
+        request=self.agent_search();self.query='цена DDR4 16 ГБ'
+        self.bot.core=self.jobs.core
+        await self.bot.receive(r46_gateway.update(41,request['text']))
+        work=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])[0]
+        self.jobs.claim(self.jobs.get(work));await self.jobs.worker;await self.bot.flush()
+        room=self.bot.channel()['room']
+        key=dict(id=room,revision=self.sessions.get(room)['revision'],context=False)
+        self.assertIsNone(await self.call('local',text='А 32?',session=key))
+        await self.bot.receive(r46_gateway.update(42,'А 32?'))
+        self.assertEqual(self.post.await_args.args[1]['q'],'цена DDR4 32 ГБ')
+        self.assertEqual(self.batches,1)
+        with patch('search_context.time.time',return_value=20000000000),patch('telegram.cloud_chat.enqueue'):
+            await self.bot.receive(r46_gateway.update(43,'А 64?'))
+        self.assertEqual(self.post.await_count,2)
+
     async def test_granted_telegram_weather_then_dated_price_and_replay(self):
         self.search_endpoint()
         self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))

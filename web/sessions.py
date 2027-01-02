@@ -9,6 +9,7 @@ import time
 
 import interests
 import prepared_context
+import search_context
 from extensions import require
 
 
@@ -108,6 +109,7 @@ class Sessions:
         if 'watch_id' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
             self.db.execute('ALTER TABLE watch_notices ADD COLUMN watch_id TEXT')
 
+        search_context.init(self.db)
         self.prepared = prepared_context.Prepared(self)
 
     async def close(self, app):
@@ -303,6 +305,7 @@ def deliver(db, job):
     first = json.loads(rows[0]['progress'])
     if rows[0]['status']=='done' and first.get('owner_only'):
         event = first['events'][-1] if first['events'] else None
+        search_context.agent(db,work['chat'],work['seq'],event,first.get('search_channel',0))
         reply = event['result'] if event and event['name']=='web_search' and event['auto'] else first['answer']
         db.execute("UPDATE turns SET model='JARVIS / web_search' WHERE chat=? AND seq=?",
                    (work['chat'],work['seq']))

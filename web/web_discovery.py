@@ -16,6 +16,7 @@ SEARCH = re.compile(r'(?:(?:ну|так) )?(?:найди|поищи|посмот
 SOURCE = re.compile(r'(?<!\S)(?:через|на|с сайта) (яндекс(?:е)?|yandex|wttr\.in|[a-z0-9.-]+\.[a-z]{2,})(?= |$)',re.I)
 WEATHER = re.compile(r'^(?:(?:так|ну|а|пожалуйста|глянь|узнай|посмотри|проверь|покажи|скажи|мне|какая|какую|сейчас|сегодня|в интернете|в сети) )*погод[ау](?: |$)',re.I)
 CITY = re.compile(r'[а-яёa-z]{2,30}(?:[ -][а-яёa-z]{1,25}){0,3}',re.I)
+FORECAST = re.compile(r'\b(?:послезавтра|завтра)\b',re.I)
 WHEN = re.compile(r'\b(?:завтра|недел\w*|послезавтра|выходн\w*|вчера|ночью|вечером|утром)\b',re.I)
 CONTROL = re.compile(r'[\u00ad\u200b\u200c\u200d\u2060\ufeff]')
 
@@ -69,6 +70,8 @@ def question(text):
     rest=re.sub(r'^(?:привет|здравствуй(?:те)?|доброе утро|добрый (?:день|вечер))[,!. ]+','',rest,flags=re.I)
     rest=re.sub(r'^как (?:там )?(?=погод[ау])','',rest,flags=re.I)
     if WEATHER.match(rest) or re.fullmatch(r'(?:глянь|посмотри|узнай|проверь) в .+ погоду',rest,re.I):
+        day=FORECAST.search(rest)
+        if day:rest=re.sub(r'\b(?:на )?'+day[0]+r'\b',' ',rest,flags=re.I)
         if WHEN.search(rest):return rest,None,host
         city=re.sub(r'\b(?:ну|так|а|пожалуйста|погод[ау]|какая|какую|в интернете|в сети|сейчас|сегодня|посмотри|глянь|узнай|проверь|покажи|скажи|мне|в|во)\b',' ',rest,flags=re.I)
         city=' '.join(city.split())
@@ -82,28 +85,28 @@ def question(text):
             query=SOURCE.sub('',query).strip()
         return query,None,host
     else:return None
-    return weather_query(city,host)
+    return weather_query(city,host,day[0].lower() if day else 'сейчас')
 
 
-def city_reply(text,host):
+def city_reply(text,host,period='сейчас'):
     # Free text is not evidence of a location. Keep a bare candidate local until reviewed.
     city=re.sub(r'^(?:в|во|город) ', '', ' '.join(text.split()),flags=re.I)
     if not CITY.fullmatch(city) or (' ' in city and not all(w[0].isupper() for w in city.split())):
         return None
-    query=weather_query(city,host)
+    query=weather_query(city,host,period)
     return query if query[1] else None
 
 
-def weather_query(city,host):
+def weather_query(city,host,period='сейчас'):
     if not CITY.fullmatch(city) or not public(city) or re.search(r'\b(?:здесь|улице|у меня|через|на|и)\b',city,re.I):
-        return '','',host
+        return 'погода '+period,'',host
     if city.casefold() in {'москву','москве','москва','москвы'}:city='Москва'
-    return 'погода сейчас '+city,city,host
+    return 'погода '+period+' '+city,city,host
 
 
 def preview(db,request):
     query,city,host=request
-    if city=='':return 'Укажи город для текущей погоды'+(f' на {host}' if host else '')+'.',None
+    if city=='':return 'Укажи город для прогноза погоды'+(f' на {host}' if host else '')+'.',None
     if not public(query) or re.search(r'(^|\s)(?:!|:|site:)',query,re.I):return 'Укажите короткий публичный запрос без личных данных.',None
     if host:
         try:research.address('https://'+host+'/')
@@ -204,13 +207,13 @@ def station_card(article,location):
     return ''
 
 
-def passage(raw,mime,terms,city,needed=None):
+def passage(raw,mime,terms,city,needed=None,*,day=None):
     location=place(city) if city else None
     if mime=='text/html':
         article=research.Article()
         try:article.feed(raw);article.close()
         except AssertionError:return ''
-        if location and (card:=station_card(article,location)):return card
+        if location and not day and (card:=station_card(article,location)):return card
         raw=''.join(article.parts)
     best='';score=0;heading=''
     for part in raw.splitlines():
@@ -221,6 +224,12 @@ def passage(raw,mime,terms,city,needed=None):
         if '://' in line or 'www.' in line or re.search(r'капч|captcha|проверка браузера|access denied',line,re.I):continue
         present=words(line)
         if city:
+            if day:
+                # A current reading or tomorrow in a different town is not a forecast for this request.
+                prefix=line.split('°',1)[0].casefold().replace('ё','е')
+                if (TEMP.search(line) and location.search(prefix) and not NOW.search(prefix)
+                        and WHEN.findall(prefix)==[day] and 'сегодня' not in prefix):return line
+                continue
             # Join only a compact city heading and a current reading, never an arbitrary next paragraph.
             if previous and re.fullmatch(r'(?:сейчас\s*:?\s*)?[+−-]?\d{1,2}\s*°[CС]?(?:, [а-яё ]{2,32})?',line,re.I):
                 line=previous+' '+line
@@ -303,9 +312,10 @@ async def answer(core,db,request,prefs):
         # Agent proposals retain their reviewed query; infer only the local reading criteria.
         inferred=question(topic)
         if inferred:city=inferred[1] or None
+    future=FORECAST.search(topic) if city else None
     prices=not city and price_evidence.requested(topic)
     offers=[]
-    for hit in ranked(hits,terms,host,city,prices=prices):
+    for hit in ranked(hits,terms,host,None if future else city,prices=prices):
         url=hit['url']
         await active()
         await research.charge(guarded)
@@ -324,7 +334,7 @@ async def answer(core,db,request,prefs):
                 if any(focus.publisher(link)==focus.publisher(url) for _,link in offers):continue
                 if price:=price_evidence.offer(topic,raw,mime):offers.append((price,url))
                 continue
-            quote=passage(raw,mime,terms,city,needed)
+            quote=passage(raw,mime,terms,city,needed,day=future[0].lower() if future else None)
         except (ValueError,OSError):continue
         if quote:return f'«{quote}»\nИсточник: {url}'
     await active()

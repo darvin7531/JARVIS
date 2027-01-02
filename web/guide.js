@@ -8,9 +8,8 @@ export async function guide(ui,thread,draft,saved){
   const moduleRequest=text.match(/^(\/модуль [а-яёa-z][а-яёa-z0-9_-]{1,30}:\s*.+)$/i);
   const ask=moduleRequest||text.match(/^\/(?:настрой|settings)\s+(.+)$/i)||
     text.match(/^((?:перенеси|настрой|измени|поставь|отключи|выключи|поменяй) .*(?:сводк|уведомлени|настройки JARVIS|настройки панели).*)$/i);
-  if(!clarify&&!ask&&!/^(?:\/(?:модул|запусти|удали модуль)|посчитай|вычисли|сколько будет|переведи|конвертируй|отсортируй строки|убери дубли|статистика текста|форматируй json|покажи очередь|мои задания|что в очереди|мои задачи|покажи задачи|покажи лимиты|сколько осталось токенов|остаток токенов|(?:(?:ну|так) )?(?:найди|поищи|посмотри|глянь|узнай|проверь|покажи) |(?:какой )?курс |сколько стоит |часы работы |расписание рейсов )|погод[ау]|(?:^|\s)(?:цен[аы]|стоимость|стоит|стоят) |новост|источник|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
+  if(!(saved.key().id&&/^(?:а\s|(?:на )?(?:послезавтра|завтра|сейчас)[?!. ]*$)/i.test(text))&&!clarify&&!ask&&!/^(?:\/(?:модул|запусти|удали модуль)|посчитай|вычисли|сколько будет|переведи|конвертируй|отсортируй строки|убери дубли|статистика текста|форматируй json|покажи очередь|мои задания|что в очереди|мои задачи|покажи задачи|покажи лимиты|сколько осталось токенов|остаток токенов|(?:(?:ну|так) )?(?:найди|поищи|посмотри|глянь|узнай|проверь|покажи) |(?:какой )?курс |сколько стоит |часы работы |расписание рейсов )|погод[ау]|(?:^|\s)(?:цен[аы]|стоимость|стоит|стоят) |новост|источник|следи за|отслежива|наблюдай за|мониторь|умеешь|что ты можешь|какие у тебя возможности|^(?:track|follow) /i.test(text))return false;
   const area=div('reply guide-answer');area.setAttribute('role','status');
-  for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
   const show=(...nodes)=>{
     area.replaceChildren(...nodes);
     if(!area.isConnected||thread.lastElementChild!==area)return;
@@ -29,6 +28,7 @@ export async function guide(ui,thread,draft,saved){
     if(local?.session)saved.commit(local.session);
   }
   if(!thread.isConnected)return true;
+  for(const old of thread.querySelectorAll('.guide-answer button[id]'))old.removeAttribute('id');
   if(draft.value.trim()===text)draft.value='';
   thread.querySelector('.empty')?.remove();
   thread.append(div('bubble mine',text),area);
@@ -40,6 +40,7 @@ export async function guide(ui,thread,draft,saved){
       show(muted('Выполняю…'));
       try{
         const result=await api(local.lookup?'guide.lookup':'guide.remove',{ticket:local.lookup||local.ticket});
+        if(result.session&&thread.isConnected)saved.commit(result.session);
         show(div('bubble',result.reply));
       }catch(e){show(muted(explain(e)))}
     },'primary');

@@ -1,5 +1,6 @@
 """Explicit public cloud turns. Only jobs.cloud may outlive the session."""
 import focus
+import search_context
 import initiative_context
 import web_discovery
 from autonomy import MEMORY
@@ -80,7 +81,11 @@ async def start(agent, conversations, core, session, data, *, review=False, admi
     # Snapshot consent at submission, not after a permission change in a second tab.
     commit = conversations.begin(data,selection,owner_length=owner_length,admission=admission)
     def save(answer,tokens):
-        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not agent.state['events'],
+        events=agent.state['events']
+        def remember(chat,seq):
+            search_context.agent(conversations.db,chat,seq,events[-1])
+        return commit(answer,tokens,input_tokens=agent.input_tokens,plain=not events,
+                      on_turn=remember if events and agent.state.get('owner_only') else None,
                       owner_only=agent.state.get('owner_only',False),
                       estimated=agent.state.get('estimated',False))
 
@@ -136,6 +141,7 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None, 
         meta.update(autonomy=policy['revision'],cloud=True)
         if meta['id']=='assistant':
             brief['auto_reads'] = policy['limit']
+            if grant and on_turn:brief['search_channel']=1
             if grant:
                 brief['search_grant'] = grant
     session = jobs.enqueue(entries,chat=lambda:commit('',0,ids,on_turn=on_turn))
