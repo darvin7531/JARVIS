@@ -37,7 +37,7 @@ def page(url,items):
         elif len(re.findall(r'[A-Za-z]{2,}',title))>=6 and not re.search('[а-яё]{3}',title,re.I):
             topics=subjects([title])
             hint='Темы заголовка: '+topics+'.' if topics else 'Новость на английском языке.'
-            parts.append(hint+' Без перевода: '+item['text'])
+            parts.append(hint+' Перевод недоступен. Оригинал — в панели и по ссылке.'+separator+detail)
         else:
             parts.append(item['text'])
     if commits:

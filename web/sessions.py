@@ -278,9 +278,11 @@ def notice(db,topic,updates,now,*,watch_id=None):
                          AND id NOT IN (SELECT chat FROM chat_work) ORDER BY updated DESC LIMIT 1""").fetchone()
     for index,item in enumerate(updates[:5]):
         reply = item['text']
-        if index==4 and len(updates)>5:
-            reply += f'\nЕщё изменений: {len(updates)-5}.'
         display=item.get('display')
+        if index==4 and len(updates)>5:
+            suffix=f'\nЕщё изменений: {len(updates)-5}.'
+            reply += suffix
+            if display:display+=suffix
         length = len(topic.encode())+len(reply.encode())+len(item['url'].encode())+len((display or '').encode())
         total += length
         require(total<=MAX_TOTAL,'sessions_full')

@@ -58,6 +58,7 @@ class Content(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved[0]['original'],'\n\n'.join(raw))
         self.assertEqual(content.notice(self.db,marker,True),(marker,None))
         self.assertNotIn('сжат',content.notice(self.db,0,False)[1])
+        print('Russian digest: grouped commits, originals, one link per page, unchanged marker on replay')
 
     def test_digest_cursor_and_preview_do_not_consume(self):
         old = self.add('Old','previous')

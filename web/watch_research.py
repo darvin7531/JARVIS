@@ -115,7 +115,8 @@ async def verify(core,url,goal,updates,lines):
 
 def translation(value,title):
     if (type(value) is not str or not 8<=len(value)<=280 or not value.isprintable()
-            or public_text(value)!=value or re.search(r'[<>`#@:/\\]|\b(?:парол|секрет|введи|скачай|перейди|перейти|запусти|отправь|установи|игнорируй)',value,re.I)
+            or public_text(value)!=value or re.search(r'[^а-яёa-z0-9 ,.…!?()«»“”–—+%-]',value,re.I)
+            or re.search(r'\b(?:парол|секрет|введи|скачай|перейди|перейти|запусти|отправь|установи|игнорируй)',value,re.I)
             or re.search('[а-яё]{3}',title,re.I) or len(re.findall('[а-яё]{2,}',value,re.I))<2):
         return None
     # Untrusted prose is for display only. Do not invent identifiers, dates or quantities.

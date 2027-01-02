@@ -150,6 +150,8 @@ class Research(unittest.IsolatedAsyncioTestCase):
     async def test_russian_translation_in_existing_assessment_is_bound_to_the_quote(self):
         import telegram_content as content,initiative,focus,tempfile
         from sessions import Sessions
+        from jobs import Jobs
+        from extensions import Extensions
         title='Atlas 3.2 reduces memory use when opening large projects'
         translated='В Atlas 3.2 снизили расход памяти при открытии больших проектов.'
         item=dict(text=title,url='https://news.example/atlas')
@@ -172,7 +174,7 @@ class Research(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(calls[0]['text'].split('\n',1)[1]),dict(goal='Atlas',updates=[title]))
             with tempfile.TemporaryDirectory() as state:
                 sessions=Sessions(Path(state));db=sessions.db
-                watch.Watches(db,None,None,None)
+                Jobs(db,Extensions(Path(state),'https://panel.example'),None,lambda:False)
                 content.delivery.init(db)
                 rule=dict(topic='Atlas',initiative=focus.plan(focus.DEFAULT,'Atlas'))
                 with db:
