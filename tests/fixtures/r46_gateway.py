@@ -354,6 +354,41 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Наблюдение',self.send.await_args.args[2])
         self.assertFalse(self.jobs.watches.handle('watch.focus',{})['history'])
 
+    async def test_plain_cloud_turn_finishes_once_in_web_and_telegram(self):
+        import cloud_chat
+        calls=[]
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            call,=data['calls'];calls.append(call)
+            return [dict(text='Ответ '+str(len(calls)),tokens=17,estimated=True)]
+        for n,prompt in enumerate(('Привет','Explain why the sky is blue'),1):
+            with self.subTest(channel=n):
+                if n==1:
+                    data={'class':'public','text':prompt,'tier':'t2','selected':cloud_chat.PUBLIC_TOOLS,
+                          'destination':self.status['current'],'session':dict(id=None,revision=0,context=False),
+                          'background':True,'revision':self.jobs.autonomy.saved['revision']}
+                    await cloud_chat.enqueue(self.jobs,self.sessions,core,data)
+                else:
+                    event=update(41,prompt)
+                    await self.bot.receive(event)
+                work=self.db.execute('SELECT chat,jobs FROM chat_work ORDER BY rowid DESC LIMIT 1').fetchone()
+                ids=json.loads(work['jobs'])
+                self.db.close();self.open();self.jobs.core=core
+                self.jobs.claim(self.jobs.get(ids[0]));await self.jobs.worker
+                self.assertEqual(len(calls),n)
+                self.assertNotIn('history',calls[-1]);self.assertNotIn('observations',calls[-1])
+                self.assertIn(prompt,calls[-1]['text']);self.assertIn('tools',calls[-1])
+                self.assertEqual(self.jobs.get(ids[0])['status'],'done')
+                self.assertEqual(len(ids),1)
+                self.db.close();self.open()
+                if n==2:await self.bot.receive(event)
+                await self.bot.flush();await self.bot.flush()
+                turn,=self.sessions.handle('session.open',dict(id=work['chat']))['turns']
+                self.assertEqual((turn['reply'],turn['tokens'],turn['estimated']),('Ответ '+str(n),17,True))
+                self.assertNotIn('jobs',turn)
+                self.assertEqual(self.send.await_count,n-1)
+        self.send.assert_awaited_once_with(TOKEN,USER,'Ответ 2')
+
     async def test_mixed_usage_survives_queue_and_restart_in_both_history_views(self):
         import history_pages
         for uid,estimated in enumerate((0,1,2,None),41):
