@@ -1237,7 +1237,10 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         row=self.jobs.get(key);self.assertEqual(row['status'],'share');await self.bot.flush()
         self.assertNotIn(self.url,self.send.await_args.args[2]);self.assertEqual(len(seen),1)
         self.db.close();self.open();self.jobs.core=core
-        decision=dict(id=key,revision=row['revision'],text='В пятницу',**{'class':'public'})
+        decision=dict(id=key,revision=row['revision'],text='в пятницу',**{'class':'public'})
+        with self.assertRaisesRegex(ValueError,'invalid_request'):
+            await self.jobs.handle('jobs.share',dict(decision,text='В пятницу'),core)
+        self.assertEqual(len(seen),1)
         await self.jobs.handle('jobs.share',decision,core);await self.jobs.worker
         self.assertEqual(self.jobs.get(key)['error'],'repeated_call')
         with self.assertRaisesRegex(ValueError,'stale_review'):await self.jobs.handle('jobs.share',decision,core)

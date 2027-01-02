@@ -17,7 +17,7 @@ from jobs import Jobs
 async def exercise(state):
     binary = 'target/debug/jarvis'
     root = state / 'core'
-    subprocess.run([binary, 'setup', root], check=True)
+    subprocess.run([binary, 'setup', root, '--panel-public'], check=True)
 
     async def core(op, data):
         proc = await asyncio.create_subprocess_exec(binary, 'panel-api', root, state/'secrets',
@@ -296,7 +296,7 @@ async def exercise(state):
         assert choice['status']=='review',choice
         event,=choice['events']
         query=json.loads(event['arguments'])['query']
-        assert event['name']=='web_search' and 'моск' in query.casefold() and not event['auto'],event
+        assert event['name']=='web_search' and 'моск' in query.casefold() and not event['auto'] and not event.get('check'),event
         assert (await core('ctl.summary',{}))['usage']['tool']==paid['tool']
         print('R51 hosted model: selected web_search from memory, tasks and web_search; no dispatch:',query)
         probe.forget()
@@ -340,5 +340,5 @@ async def exercise(state):
 
 assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted'
 with tempfile.TemporaryDirectory() as directory:
-    # Includes the R51 choice probe on shared CPU runners; leave room for setup in the 20-minute job.
-    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 840))
+    # Includes native research and synthesis on shared CPU runners within the 20-minute job.
+    asyncio.run(asyncio.wait_for(exercise(Path(directory)), 960))
