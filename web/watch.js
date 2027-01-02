@@ -81,6 +81,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
   notice.hidden=true;
   const list=el('fieldset',{className:'watch-list stack',hidden:true});
   const status=el('div',{role:'alert',className:'failure'});
+  const health=el('div',{id:'watch-health',className:'muted'});
   const focusTitle=el('summary',{},'Автоматическое наблюдение');
   const focusForm=el('fieldset',{className:'stack watch-options',disabled:true});
   const focus=el('details',{id:'watch-focus'},focusTitle,focusForm);
@@ -92,7 +93,7 @@ export function renderWatch(view,{el,div,button,api,explain}){
   const profileTitle=el('summary',{},'Интересы из чатов');
   const interests=el('details',{id:'watch-interests'},profileTitle,profile);
   view.append(div('muted','Первую проверку JARVIS проведёт без уведомления. Об изменениях напишет в чат «Наблюдение».'),
-    focus,interests,profileStatus,notice,editor,status,list,
+    health,focus,interests,profileStatus,notice,editor,status,list,
     div('muted rule','При изменении настроек автономности ручные наблюдения встанут на паузу. Для автоматического поиска понадобится новое разрешение.'));
 
   let hourlyPrefs,policy,review=true,busy=false,automatic=false,timer,version=0,previous,command,proposal;
@@ -347,13 +348,18 @@ export function renderWatch(view,{el,div,button,api,explain}){
         if(n!==version)return;
       }
       const rows=await api('watch.list');
+      const check=await api('watch.health');
       if(n!==version)return;
+      health.className=check.healthy?'muted':'warn';
+      health.textContent=(check.healthy?'Планировщик работает.':check.retrying?
+        'Сбой планировщика. Повторяю проверку.':'Планировщик не отвечает. Сводка может задержаться.')+
+        (check.last_pass?' Последняя проверка очереди: '+new Date(check.last_pass*1000).toLocaleString('ru-RU'):'');
       const state=JSON.stringify([rows,rows.map(row=>row.until<=Date.now()/1000)]);
       if(previous!==state){
         previous=state;list.replaceChildren(...rows.map(item));list.hidden=!rows.length;
         if(!rows.length&&!automatic&&!focus.open)editor.open=true;
       }
-      if(automatic||rows.some(row=>row.enabled||row.until>Date.now()/1000))timer=setTimeout(()=>{
+      if(!check.healthy||automatic||rows.some(row=>row.enabled||row.until>Date.now()/1000))timer=setTimeout(()=>{
         if(view.closest('dialog[open]'))load();
       },4000);
     }catch(e){

@@ -78,9 +78,10 @@ async def respond(request,jobs,core,config,*,claim=None):
     if not prefs['history'] or not prefs['endpoint'] or not ready or not enabled():
         return 'Поиск не запущен. Проверьте разделы «Наблюдение» и «Автономность» в настройках JARVIS.'
     if kind=='track':
-        return (f'Запрос на наблюдение: «{topic}». Учитываю его при выборе до трёх активных тем. '
-                'Первые результаты служат для сравнения, в сводку попадут новые находки. '
-                'Остановленные и исключённые темы проверьте в разделе «Наблюдение».')
+        if collection(db,topic,prefs['endpoint']):
+            return f'Запрос записан: «{topic}». Автоматическое наблюдение по этой теме уже включено.'
+        return (f'Запрос записан: «{topic}». JARVIS выбирает до трёх тем. '
+                'Проверить, началось ли наблюдение, можно в разделе «Наблюдение».')
     watch=None
     if kind in ('saved','refresh','filtered'):
         watch=collection(db,topic,prefs['endpoint'])

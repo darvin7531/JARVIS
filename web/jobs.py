@@ -4,6 +4,7 @@ import copy
 import json
 import re
 import secrets
+import sqlite3
 import time
 
 import job_results
@@ -21,7 +22,7 @@ from plan_tools import tool_stage, verify_terminal
 from experience import evidence, reflect, suggest
 from specialists import REFERENCE, Specialists, current
 
-READ_ONLY = ('watch.focus','watch.interests','watch.list','watch.badge',
+READ_ONLY = ('watch.health','watch.focus','watch.interests','watch.list','watch.badge',
              'jobs.badge', 'jobs.list', 'jobs.archive', 'jobs.open', 'jobs.result', 'jobs.profiles', 'jobs.evidence')
 SUMMARY = 'id,revision,goal,status,at,parents,unread,tokens,error,updated'
 
@@ -50,6 +51,8 @@ class Jobs:
         self.prepared = self.preparing = None
         self.prepare_after = 0
         self.owner_waiting = False
+        self.delivery_turn = False
+        self.last_pass = self.heartbeat = self.failures = 0
         self.current = self.worker = self.scheduler = self.runner = None
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS owner_modules(name TEXT PRIMARY KEY, steps TEXT NOT NULL UNIQUE);
@@ -205,6 +208,7 @@ class Jobs:
         self.worker.add_done_callback(self.release)  # Also runs if cancelled before its first await.
 
     def release(self, worker):
+        self.delivery_turn = True
         self.wave.clear()
         self.worker = self.current = self.runner = None
         self.wake.set()
@@ -215,7 +219,24 @@ class Jobs:
         finally:
             self.preparing = None
 
+    def health(self):
+        now=time.monotonic()
+        alive=self.scheduler is not None and not self.scheduler.done()
+        # Idle passes sleep at most 60s. A worker can take longer than one pass.
+        stalled=self.watches.busy() and now-self.watches.started>900
+        healthy=bool(alive and self.last_pass and not self.failures and not stalled and now-self.heartbeat<120)
+        return dict(healthy=healthy,last_pass=self.last_pass,retrying=bool(self.failures and alive))
+
     async def schedule(self):
+        while True:
+            try:
+                await self.schedule_loop()
+            except sqlite3.Error:
+                # Retry the scheduling decision, never the claimed job or paid request.
+                self.failures+=1
+                await asyncio.sleep(min(60,2**min(self.failures-1,6)))
+
+    async def schedule_loop(self):
         while True:
             self.wake.clear()
             now = int(time.time())
@@ -246,7 +267,10 @@ class Jobs:
                                 self.finish(row,'checkpoint',progress=progress)
                                 continue
                         ready.setdefault(row['specialist'],row)
-                if ready and self.idle():
+                if ready and self.idle() and self.delivery_turn:
+                    self.watches.tick(now,True,delivery_only=True)
+                    self.delivery_turn=False
+                if ready and self.idle() and not self.watches.busy():
                     self.lanes = [key for key in self.lanes if key in ready]
                     for key in ready:
                         if key not in self.lanes and key != self.last_lane:
@@ -277,6 +301,9 @@ class Jobs:
                     self.preparing = self.watches.worker
                 else:
                     delay = min(delay,max(1,self.prepare_after-now))
+            self.heartbeat=time.monotonic()
+            self.last_pass=int(time.time())
+            self.failures=0
             try:
                 await asyncio.wait_for(self.wake.wait(), delay)
             except TimeoutError:
@@ -489,6 +516,9 @@ class Jobs:
             self.extensions.pending.clear()
 
     async def handle(self, op, data, owner_core, session=None):
+        if op=='watch.health':
+            require(not data,'invalid_request')
+            return self.health()
         if op=='watch.badge':
             require(not data or (set(data)=={'chat'} and type(data['chat']) is str and len(data['chat'])<=64),
                     'invalid_request')

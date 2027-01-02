@@ -96,6 +96,21 @@ class Queue(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.db.execute('SELECT reply FROM turns').fetchall()[0][0],'One finding')
         finally:await self.jobs.close(None)
 
+    async def test_failed_watch_settlement_keeps_evidence_not_a_second_claim(self):
+        import sqlite3
+        watches=self.jobs.watches;now=int(time.time())
+        with self.db:
+            self.db.execute("INSERT INTO watches(id,revision,rule,due,running) VALUES('a',1,'{}',?,1)",(now+3600,))
+            self.db.execute("INSERT INTO initiatives(id,until,investigation,claimed) VALUES('a',?,?,1)",
+                            (now+7200,'[{"text":"evidence"}]'))
+        async def fail():raise sqlite3.OperationalError('cannot commit after charge')
+        watches.start(fail());await asyncio.sleep(0)
+        watches.tick(now,True)
+        self.assertEqual(tuple(self.db.execute('SELECT claimed,investigation,notes FROM initiatives').fetchone()),
+                         (0,None,'["evidence"]'))
+        self.assertEqual(tuple(self.db.execute('SELECT running,error FROM watches').fetchone()),(0,'interrupted'))
+        self.assertFalse(watches.busy())
+
     async def test_saved_turns(self):
         config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
                       base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)

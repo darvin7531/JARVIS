@@ -13,7 +13,6 @@ DAY = 86400
 
 
 def setup(db):
-    interests.setup(db)
     db.executescript("""
         CREATE TABLE IF NOT EXISTS initiatives(
             id TEXT PRIMARY KEY REFERENCES watches(id) ON DELETE CASCADE,
@@ -34,6 +33,10 @@ def setup(db):
             if 'last_alert' in {r[1] for r in db.execute('PRAGMA table_info(focus_saved)')}:
                 db.execute('''UPDATE attention SET last_alert=max(last_alert,
                               coalesce((SELECT max(last_alert) FROM focus_saved),0))''')
+    recover_claims(db)
+
+
+def recover_claims(db):
     # The paid call may have succeeded. Recover only the source evidence, never its execution.
     with db:
         interrupted = db.execute('SELECT id,investigation,notes FROM initiatives WHERE claimed=1').fetchall()

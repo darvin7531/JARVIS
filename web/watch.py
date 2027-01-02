@@ -93,6 +93,7 @@ class Watches:
         self.retry_at = self.paused_until = 0
         self.db,self.wake,self.core = db,wake,core
         self.worker = None
+        self.started = 0
         db.executescript("""
             CREATE TABLE IF NOT EXISTS watches(
                 id TEXT PRIMARY KEY, revision INTEGER NOT NULL, rule TEXT NOT NULL UNIQUE,
@@ -275,11 +276,18 @@ class Watches:
     def busy(self):
         return self.worker and not self.worker.done()
 
-    def tick(self,now,idle):
+    def tick(self,now,idle,*,delivery_only=False):
         if self.busy():
             return 60
         db = self.db
+        if self.worker and not self.worker.cancelled() and self.worker.exception() is not None:
+            # A failed settlement may have followed a charge. Keep evidence, not the action.
+            initiative.recover_claims(db)
+            with db:db.execute("UPDATE watches SET running=0,error='interrupted' WHERE running=1")
+            self.worker=None
+            self.retry_at=now+60
         with db:
+            if interests.drain(db):return .1
             prefs = focus.get(db)
             if prefs['history'] and not idle:
                 return 1
@@ -306,6 +314,7 @@ class Watches:
                 if not idle:
                     return 1
                 return self.start(self.deliver())
+        if delivery_only:return delay
         row = db.execute("""SELECT w.*,i.investigation,i.until FROM watches w LEFT JOIN initiatives i USING(id)
                             WHERE due IS NOT NULL ORDER BY i.investigation IS NULL,due,w.rowid LIMIT 1""").fetchone()
         if not row:
@@ -326,6 +335,7 @@ class Watches:
         return self.start(self.check(row,rule))
 
     def start(self,work):
+        self.started=time.monotonic()
         self.worker = asyncio.create_task(work)
         self.worker.add_done_callback(lambda _:self.wake.set())
         return 60
@@ -337,6 +347,7 @@ class Watches:
                 now = int(time.time())
                 with self.db:
                     prefs = focus.get(self.db)
+                    if interests.pending(self.db):return
                     if prefs['endpoint']:
                         focus.reconcile(self.db,prefs,now)
                     initiative.deliver(self.db,now)

@@ -173,6 +173,7 @@ def eligible(db,now):
 
 
 def current(db,key,topic,now):
+    if interests.pending(db):return False
     row = db.execute('SELECT interest FROM focus_topics WHERE watch=?',(key,)).fetchone()
     return bool(row and eligible(db,now).get(row[0],{}).get('topic')==topic)
 

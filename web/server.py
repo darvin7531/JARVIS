@@ -456,6 +456,10 @@ async def headers(request, response):
     response.headers.update(HEADERS)
 
 
+async def health(request):
+    return web.Response(status=200 if jobs.health()['healthy'] else 503)
+
+
 async def session(request):
     return web.json_response(owner.info(request))
 
@@ -478,6 +482,7 @@ def run():
     app.on_cleanup.append(conversations.close)
     app.router.add_post('/api', api)
     app.router.add_get('/session', session)
+    app.router.add_get('/health', health)
     app.router.add_get('/', static('index.html'))
     app.router.add_get('/oauth/callback', static('oauth.html'))
     for name in ['app.js', 'guide.js', 'prepared.js', 'telegram.js', 'controls.js', 'voice.js', 'extensions.js', 'oauth.js', 'style.css',

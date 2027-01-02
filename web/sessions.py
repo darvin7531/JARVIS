@@ -133,6 +133,7 @@ class Sessions:
                 DROP TABLE old_chat_work;
                 COMMIT;
             """)
+        interests.setup(self.db)
         search_context.init(self.db)
         self.prepared = prepared_context.Prepared(self)
 
@@ -269,6 +270,7 @@ class Sessions:
             grant = None
 
         def commit(reply, tokens, jobs=None, *, on_turn=None, input_tokens=None, plain=True, estimated=False, owner_only=False):
+            learnable = not data.get('attachments') and not data.get('files')
             length = space if jobs else len(prompt.encode()) + len(reply.encode())
             with self.db:
                 if identity is None:
@@ -281,10 +283,10 @@ class Sessions:
                     (chat['id'],chat['count']+1,'JARVIS / web_search' if owner_only else dest['model'],tokens,prompt,reply))
                 if estimated:
                     self.db.execute('INSERT INTO estimated_turns VALUES(?,?)',(chat['id'],chat['count']+1))
-                if owner_length is not None:
-                    # Preserve the reviewed message, but never learn its quoted material as a new decision.
-                    self.db.execute('UPDATE interest_turns SET owner_length=? WHERE chat=? AND seq=?',
-                                    (owner_length,chat['id'],chat['count']+1))
+                # Keep the owner boundary even if indexing fails or history is enabled later.
+                self.db.execute("""UPDATE interest_turns SET owner_length=?,
+                    pending=? AND EXISTS(SELECT 1 FROM interest_profile WHERE enabled) WHERE chat=? AND seq=?""",
+                    (owner_length if learnable else 0,learnable,chat['id'],chat['count']+1))
                 if jobs:
                     self.db.execute('INSERT INTO chat_work VALUES(?,?,?)',
                                     (chat['id'],chat['count']+1,json.dumps(jobs)))
@@ -297,8 +299,8 @@ class Sessions:
                 elif grant is not None and not on_turn:
                     self.db.execute('INSERT INTO prepared_jobs VALUES(?,?,?)',(chat['id'],chat['count']+1,grant))
                 meta = dict(self.get(chat['id']), used=len(pairs), compacted=compacted)
-            if not data.get('attachments') and not data.get('files'):
-                interests.observe(self.db,chat['id'],chat['count']+1,owner_text)
+            if learnable:
+                interests.observe(self.db)
                 if self.changed:
                     self.changed()
             return meta

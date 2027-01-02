@@ -81,6 +81,7 @@ def enabled(db):
 def ready(db):
     return enabled(db) and db.execute("""SELECT 1 FROM context_scan c JOIN interest_profile p USING(id)
         WHERE c.revision=p.revision AND NOT EXISTS(SELECT 1 FROM interest_scan)
+        AND NOT EXISTS(SELECT 1 FROM interest_turns WHERE pending=1)
         AND NOT EXISTS(SELECT 1 FROM turns WHERE rowid>c.cursor)""").fetchone()
 
 

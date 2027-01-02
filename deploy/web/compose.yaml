@@ -87,7 +87,7 @@ services:
     command: [serve, --origin, "${JARVIS_ORIGIN:-http://127.0.0.1:8787}"]
     ports: ["127.0.0.1:8787:8787"]
     healthcheck:
-      test: [CMD, curl, --silent, --fail, -H, "Host: ${JARVIS_HOST:-127.0.0.1:8787}", http://127.0.0.1:8787/session]
+      test: [CMD, curl, --silent, --fail, -H, "Host: ${JARVIS_HOST:-127.0.0.1:8787}", http://127.0.0.1:8787/health]
       interval: 5s
       timeout: 3s
       retries: 5
