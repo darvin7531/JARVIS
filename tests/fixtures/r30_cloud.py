@@ -430,6 +430,10 @@ def exercise(page, state):
     expect(page.locator('#guide-lookup')).to_have_count(0)
     assert len(Peer.seen)==count
     print('Local turns: cancellation and limits interrupt a pending city without lookup or inference')
+    command('Сколько   будет 9-2?')
+    expect(page.locator('.guide-answer').last).to_have_text('7',timeout=4000)
+    assert len(Peer.seen)==count
+    print('Shared router: spaced arithmetic reached the server without an inference')
     command('так глянь на яндексе погоду')
     expect(page.locator('.guide-answer').last).to_contain_text('город')
     command('МОСКВУ')

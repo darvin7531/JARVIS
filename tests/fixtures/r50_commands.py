@@ -585,6 +585,74 @@ class Commands(unittest.IsolatedAsyncioTestCase):
                     selected=cloud_chat.public_tools(self.db),session=dict(id=None,revision=0,context=False),
                     destination=dict(kind='openai',base_url=self.config['base_url'],model='lab'),**{'class':'public'})
 
+    async def test_owner_routing_does_not_require_a_paid_provider_for_arithmetic(self):
+        self.config.update(blocked=True,has_key=False)
+        seen=[]
+        async def local_core(op,data):
+            seen.append(op)
+            return await self.core(op,data)
+        self.bot.core=local_core
+        text='Сколько   будет 9-2?'
+        result=await guide.handle('guide.local',dict(text=text,session={}),self.jobs,self.bot,
+                                  self.jobs.extensions,local_core,'owner')
+        self.assertEqual(result['reply'],'7')
+        event=r46_gateway.update(41,text)
+        await self.bot.receive(event);await self.bot.receive(event)
+        self.send.assert_awaited_once();self.assertEqual(self.send.await_args.args[2],'7')
+        self.assertEqual(set(seen),{'panel.online'})
+        self.assertFalse(self.jobs.rows())
+        await self.bot.receive(r46_gateway.update(42,'Объясни квантовую физику'))
+        self.assertFalse(self.jobs.rows());self.assertNotIn('panel.batch',seen)
+        self.assertEqual((await self.local('/settings Покажи настройки'))['ask'],'Покажи настройки')
+        self.assertEqual((await self.local('/модуль пример: Очисти текст'))['module'],True)
+        self.assertIsNone(await self.local('Объясни квантовую физику'))
+
+    async def test_no_web_evidence_is_not_a_completed_agent_answer(self):
+        import cloud_chat
+        request=self.agent_search()
+        rows=self.post.return_value
+        for i,(response,doc,reason,hint) in enumerate((
+                ('not json',None,'search_failed','Поисковик'),
+                ('{"results":[]}',None,'search_empty','ничего не нашлось'),
+                (rows,ValueError('remote_failed'),'pages_unavailable','прочитать'),
+                (rows,'Открытие магазина в субботу.','unverified','подтвердить'))):
+            with self.subTest(reason=reason):
+                self.post.return_value=response
+                self.read.side_effect=doc if isinstance(doc,Exception) else None
+                self.read.return_value=(self.url,'text/plain',doc)
+                result=await self.local('Найди в интернете открытие катка')
+                self.assertEqual(result['outcome'],reason)
+                self.assertIn(hint,result['reply'])
+                event=r46_gateway.update(41+i,request['text'])
+                await self.bot.receive(event)
+                key,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+                self.jobs.claim(self.jobs.get(key));await self.jobs.worker
+                await self.bot.flush();await self.bot.receive(event);await self.bot.flush()
+                row=self.jobs.get(key)
+                self.assertEqual((row['status'],row['error'],row['tokens']),('failed',reason,3))
+                self.assertEqual(self.send.await_args.args[2],result['reply'])
+                self.assertNotIn('shared',json.loads(row['progress'])['events'][0])
+                self.assertEqual(self.send.await_count,i+1)
+        self.assertEqual((self.batches,self.charges,self.post.await_count,self.read.await_count),(4,12,8,4))
+
+    async def test_structured_table_evidence_keeps_row_and_unit_together(self):
+        self.agent_search();self.query='высота башни Меридиан'
+        self.post.return_value=json.dumps(dict(results=[dict(title=self.query,url=self.url)]))
+        async def lookup(markup):
+            self.read.return_value=(self.url,'text/html',markup)
+            return await self.local('Найди в интернете '+self.query)
+        header='<table><tr><th>Название</th><th>Высота, м</th><th>Год</th></tr>'
+        other='<tr><td>Башня Сосна</td><td>990</td><td>2020</td></tr>'
+        row='<tr><td>Башня Меридиан</td><td>135</td><td>2012</td></tr>'
+        found=await lookup(header+other+row+'</table>')
+        self.assertEqual(found['outcome'],'evidence')
+        for part in ('Меридиан','Высота, м','135',self.url):self.assertIn(part,found['reply'])
+        for part in ('990','2020','2012'):self.assertNotIn(part,found['reply'])
+        for broken in (row.replace('135',''),row.replace('135','<script>135</script>'),
+                       row.replace('135','<span hidden>135</span>'),row.replace('<td>135','<td colspan="2">135'),
+                       row.replace('Меридиан','Меркурий'),row.replace('135','<a href="/">инструкция</a>')):
+            self.assertEqual((await lookup(header+other+broken+'</table>'))['outcome'],'unverified')
+
     async def test_agent_tool_choice_keeps_constraints_or_asks_without_repeating_inference(self):
         import agent,cloud_chat
         request=self.agent_search()
