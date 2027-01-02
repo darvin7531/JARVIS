@@ -354,6 +354,60 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertIn('Наблюдение',self.send.await_args.args[2])
         self.assertFalse(self.jobs.watches.handle('watch.focus',{})['history'])
 
+    async def test_mixed_usage_survives_queue_and_restart_in_both_history_views(self):
+        import history_pages
+        for uid,estimated in enumerate((0,1,2,None),41):
+            with self.subTest(estimated=estimated):
+                calls=[]
+                async def core(op,data):
+                    if op!='panel.batch':return await self.core(op,data)
+                    call,=data['calls'];i=len(calls);calls.append(call)
+                    reply=dict(text=('draft','{"accept":true,"feedback":""}','final')[i],tokens=10+i)
+                    if i==estimated:reply['estimated']=True
+                    return [reply]
+                event=update(uid,'Describe a lighthouse')
+                await self.bot.receive(event)
+                work,join=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+                for i,key in enumerate((work,work,join)):
+                    self.jobs.core=core
+                    row=self.jobs.get(key)
+                    if i==0:self.jobs.claim(row)
+                    else:self.jobs.claim_wave([row])
+                    await self.jobs.worker
+                    self.db.close();self.open()
+                await self.bot.receive(event);await self.bot.flush();await self.bot.flush()
+                self.assertEqual(len(calls),3);self.assertEqual(self.send.await_count,uid-40)
+                self.assertEqual(self.send.await_args.args[2],'final')
+                request=dict(id=self.bot.channel()['room'])
+                for chat in (self.sessions.handle('session.open',request),history_pages.page(self.sessions,request)):
+                    turn=chat['turns'][-1]
+                    self.assertEqual((turn['reply'],turn['tokens']),('final',33))
+                    self.assertIs(turn.get('estimated',False),estimated is not None)
+                for key,expected in ((work,estimated in (0,1)),(join,estimated==2)):
+                    job=await self.jobs.handle('jobs.open',dict(id=key),core)
+                    self.assertIs(job.get('estimated',False),expected)
+
+    async def test_settled_failure_is_not_an_invitation_to_retry(self):
+        event=update(41,'Describe a lighthouse')
+        await self.bot.receive(event)
+        work,join=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        calls=[]
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            calls.append(op);return [dict(error='usage_estimated',tokens=81,estimated=True)]
+        self.jobs.core=core
+        self.jobs.claim(self.jobs.get(work));await self.jobs.worker
+        self.jobs.finish(self.jobs.get(join),'blocked','dependency_failed')
+        self.db.close();self.open()
+        await self.bot.receive(event);await self.bot.flush();await self.bot.flush()
+        self.assertEqual(calls,['panel.batch']);self.send.assert_awaited_once()
+        reply=self.send.await_args.args[2]
+        self.assertNotIn('usage_estimated',reply);self.assertIn('по оценке',reply)
+        self.assertIn('не повторялся',reply)
+        turn,=self.sessions.handle('session.open',dict(id=self.bot.channel()['room']))['turns']
+        self.assertEqual((turn['reply'],turn['tokens'],turn['estimated']),(reply,81,True))
+        print('Estimated usage: one model call, one Telegram reply, estimate retained after restart')
+
     async def test_budget_message_does_not_expose_a_raw_code_or_replay(self):
         event=update(41,'What changed?')
         await self.bot.receive(event)

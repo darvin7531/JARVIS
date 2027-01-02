@@ -23,6 +23,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         model = request['model']
         self.seen.append(model)
+        if model=='broken':return
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -90,6 +91,14 @@ def exercise(page, state, peer):
     assert post('provider')['ok']['limit']==120000
     assert post('ctl.system')['ok']['usage']['inference']==dict(used=24,limit=120000)
     print('Provider follows the changed Core limit; existing charges preserved')
+    gentle=dict(provider,models=dict(provider['models'],t2='broken'))
+    assert 'ok' in post('save_provider', **gentle, limit=120000, max_output=64, allow_public=True,gentle=True)
+    failure=post('guide.ask',text='Как изменить язык?',destination=dict(dest,model='broken'),public=True)
+    health=post('ctl.system')['ok']
+    assert health['pending']==0 and health['estimated']['calls']==1 and Model.seen.count('broken')==1
+    assert health['usage']['inference']['used']==24+health['estimated']['tokens']
+    assert failure=={'error':'usage_estimated'},failure
+    print('Gentle gateway: interrupted guide request is estimated exactly once, no retry')
     provider['models']['t2'] = 'overflow'
     assert 'ok' in post('save_provider', **provider, limit=100000, max_output=64, allow_public=True)
     profiles = []
@@ -138,7 +147,7 @@ def exercise(page, state, peer):
     expect(page.locator('#content')).to_contain_text('--charge CHARGE --evidence REFERENCE --workers-stopped')
     page.screenshot(path='target/r43-budget.png')
     assert post('ctl.system')['ok']['usage'] == before['usage']
-    assert sorted(Model.seen) == ['cut', 'lost', 'ok', 'ok', 'ok', 'overflow']
+    assert sorted(Model.seen) == ['broken', 'cut', 'lost', 'ok', 'ok', 'ok', 'overflow']
 
 
 assert os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
