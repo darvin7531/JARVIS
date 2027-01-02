@@ -69,6 +69,12 @@ class Peer(http.server.BaseHTTPRequestHandler):
             ids=['lab/atlas:2','atlas-t1','atlas-t1','<bad>',self.key,'atlas-t3']
             self.wfile.write(json.dumps({'data':[{'id':i} for i in ids]}).encode())
             return
+        if self.path=='/hours':
+            host=self.headers['Host']
+            assert not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
+            hours={'cloud.example':'10:00–18:00','museum.example':'11:00–19:00'}[host]
+            self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8');self.end_headers()
+            self.wfile.write(('Часы работы Эрмитажа: '+hours).encode());return
         if self.path in ('/current','/kazan','/ram16','/ram32'):
             assert self.headers['Host']=='cloud.example' and not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
             self.send_response(200)
@@ -259,8 +265,8 @@ def exercise(page, state):
     assert not post('provider_models',**dict(query,base_url='https://cloud.example/other')).ok
     assert Peer.catalog==2 and not Peer.seen
     print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
-    # Keep R47's baseline and two revisions after the three additional search + page pairs.
-    ok('ctl.budget', kind='tool', expected=0, limit=65+3*2, offline=True)
+    # Keep R47's baseline and two revisions after three search/page pairs and a two-page cross-check.
+    ok('ctl.budget', kind='tool', expected=0, limit=65+3*2+3, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,

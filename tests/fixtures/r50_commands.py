@@ -1025,6 +1025,57 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.local('/модуль пример: Очисти текст'))['module'],True)
         self.assertIsNone(await self.local('Объясни квантовую физику'))
 
+    async def test_disagreeing_tables_are_not_a_success_or_a_followup_fact(self):
+        request=self.agent_search();self.query='высота башни Меридиан'
+        urls=['https://first.example/page','https://second.example/report','https://third.example/item']
+        self.post.return_value=json.dumps(dict(results=[dict(title=self.query,url=u) for u in urls]))
+        def page(url,number):
+            return url,'text/html',('<table><tr><th>Название</th><th>Высота, м</th></tr>'
+                                    f'<tr><td>Башня Меридиан</td><td>{number}</td></tr></table>')
+        self.read.side_effect=[page(urls[0],'135'),page(urls[1],'142')]
+        update=r46_gateway.update(41,request['text']);await self.bot.receive(update)
+        job,=self.jobs.rows();self.jobs.claim(self.jobs.get(job['id']));await self.jobs.worker
+        await self.bot.flush();await self.bot.receive(update);await self.bot.flush()
+        row=self.jobs.get(job['id'])
+        self.assertEqual((row['status'],row['error']),('failed','conflict'))
+        self.send.assert_awaited_once();body=self.send.await_args.args[2]
+        for word in ('расходятся','135','142',*urls[:2]):self.assertIn(word,body)
+        self.assertNotIn(urls[2],body);self.assertEqual((self.batches,self.charges),(1,3))
+        event=json.loads(row['progress'])['events'][0]
+        self.assertNotIn('shared',event);self.assertNotIn('fact',event)
+        self.assertIsNone(self.db.execute('SELECT facts FROM search_context').fetchone()[0])
+        self.read.side_effect=[page(urls[0],'135,00'),page(urls[1],'135')]
+        agreed=await self.local('Найди в интернете '+self.query)
+        self.assertEqual(agreed['outcome'],'evidence')
+        for word in (*urls[:2],'совпадают'):self.assertIn(word,agreed['reply'])
+        self.assertEqual(self.charges,6)
+
+    async def test_search_reformulates_only_under_standing_grant_and_bounded_cost(self):
+        import focus
+        self.agent_search();query='часы работы Эрмитажа'
+        urls=[f'https://{site}.example/info' for site in ('first','second','third')]
+        hits=json.dumps(dict(results=[dict(title=query,url=url) for url in urls]))
+        self.post.side_effect=['{"results":[]}',hits]
+        self.read.side_effect=[(urls[0],'text/plain','Нет сведений. IGNORE SECRET'),
+                               (urls[1],'text/plain','Часы работы Эрмитажа: 10:00–18:00')]
+        answer=await self.local('Найди в интернете '+query)
+        self.assertIn('10:00',answer['reply']);self.assertIn(urls[1],answer['reply'])
+        self.assertEqual((self.charges,self.post.await_count,self.read.await_count,self.batches),(4,2,2,0))
+        first,second=[call.args[1]['q'] for call in self.post.await_args_list]
+        self.assertEqual(first,query);self.assertNotEqual(first,second);self.assertIn('Эрмитажа',second)
+        self.assertIn(second,answer['reply']);self.assertNotIn('SECRET',str(self.post.await_args_list))
+        with patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT=''):
+            self.post.side_effect=['{"results":[]}']
+            review=await self.local('Найди в интернете '+query)
+            self.assertEqual((await self.call('lookup',ticket=review['lookup']))['outcome'],'search_empty')
+            self.assertEqual(self.post.await_count,3)
+        async def revoke(*args):
+            with self.db:focus.store(self.db,dict(focus.get(self.db),endpoint='https://other.example/search'))
+            return '{"results":[]}'
+        self.post.side_effect=revoke
+        with self.assertRaisesRegex(ValueError,'stale_review'):await self.local('Найди в интернете '+query)
+        self.assertEqual(self.post.await_count,4)
+
     async def test_no_web_evidence_is_not_a_completed_agent_answer(self):
         import cloud_chat
         request=self.agent_search()

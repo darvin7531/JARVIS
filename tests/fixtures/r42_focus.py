@@ -24,10 +24,13 @@ def serve(peer):
     query,=data['q']
     if data.get('categories'):
         assert data==dict(q=[query],format=['json'],categories=['general'])
-        title,path={'погода сейчас Москва':('Погода в Москве сейчас','current'),
-                    'погода сейчас Казани':('Погода в Казани сейчас','kazan'),
-                    'цена DDR4 16 ГБ':('DDR4 16 ГБ','ram16'),'цена DDR4 32 ГБ':('DDR4 32 ГБ','ram32')}[query]
-        results=[dict(title=title,url='https://cloud.example/'+path)]
+        if query=='часы работы Эрмитажа':
+            results=[dict(title=query,url='https://'+host+'/hours') for host in ('cloud.example','museum.example')]
+        else:
+            title,path={'погода сейчас Москва':('Погода в Москве сейчас','current'),
+                        'погода сейчас Казани':('Погода в Казани сейчас','kazan'),
+                        'цена DDR4 16 ГБ':('DDR4 16 ГБ','ram16'),'цена DDR4 32 ГБ':('DDR4 32 ГБ','ram32')}[query]
+            results=[dict(title=title,url='https://cloud.example/'+path)]
         peer.send_response(200)
         peer.send_header('Content-Type','application/json')
         peer.end_headers()
@@ -279,6 +282,15 @@ def exercise(page,ok,post,state,restart,login,origin):
     assert ok('ctl.summary')['usage']==before_compare
     ok('watch.delete',id=rule['id'],revision=rule['revision'])
     print('Price watch TLS: second variant, scoped approval, hourly, no immediate charge')
+    draft.fill('Найди в интернете часы работы Эрмитажа');draft.press('Enter');page.click('#guide-lookup')
+    report=page.locator('.guide-answer').last
+    for word in ('расходятся','10:00–18:00','11:00–19:00','cloud.example/hours','museum.example/hours'):
+        expect(report).to_contain_text(word,timeout=10000)
+    bill=ok('ctl.summary')['usage']
+    assert bill['inference']==before_compare['inference'] and bill['tool']['used']==before_compare['tool']['used']+3
+    assert 'расходятся' in ok('session.open',id=chat['id'])['turns'][-1]['reply']
+    page.screenshot(path='target/r51-conflict.png')
+    print('Cross-check TLS: conflicting hours and both sources, three tools, no inference')
     draft.fill('Сохранить черновик')
     requests=[]
     def record(request):
