@@ -292,6 +292,71 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.assertIn('+2°',result['reply']);self.assertIn(rows[2]['url'],result['reply'])
             self.assertNotIn(rows[0]['url'],[c.args[0] for c in read.await_args_list]);self.assertLessEqual(read.await_count,3)
 
+    async def test_speech_checks_core_again_after_status_before_any_download(self):
+        import asyncio,server,subprocess
+        from unittest.mock import AsyncMock,Mock
+        root=self.path/'core'
+        binary=Path('target/debug/jarvis').resolve()
+        subprocess.run([binary,'setup',root,'--panel-public'],check=True,stdout=subprocess.DEVNULL)
+        (root/'bin').mkdir(exist_ok=True)
+        for name in ('jarvis-listen','jarvis-speak'):(root/'bin'/name).touch()
+        origin='https://panel.example'
+        request=Mock(headers={'Origin':origin,'X-Panel':'1'},content_type='application/json')
+        async def call(op,**data):
+            request.json=AsyncMock(return_value=dict(op='speech.'+op,data=data))
+            return json.loads((await server.api(request)).body)
+        owner=Mock();owner.authorized.return_value=True
+        with patch.multiple(server,create=True,origin=origin,state=self.path,root=root,vault=self.path/'secrets',
+                            owner=owner,binary=binary,downloads=asyncio.Lock()),patch('speech.install') as install:
+            consent=dict(accept='parakeet-silero-supertonic3')
+            marker=root/'panel-public'
+            self.assertTrue((await call('status'))['ok']['available'])
+            marker.chmod(0o644)
+            self.assertFalse(await server.background_core('panel.online',{}))
+            with self.subTest(case='revoked'):
+                self.assertEqual(await call('install',**consent),dict(error='local_only'))
+            with self.subTest(case='unavailable'):
+                self.assertFalse((await call('status'))['ok']['available'])
+            marker.chmod(0o600)
+            with patch.object(server,'background_core',side_effect=ValueError('core_unavailable')):
+                self.assertEqual(await call('install',**consent),dict(error='core_unavailable'))
+            install.assert_not_called()
+            self.assertEqual(await call('install',**consent),dict(ok=True))
+            install.assert_called_once_with(root)
+
+    async def test_search_rejects_other_subjects_versions_and_dates(self):
+        self.search_endpoint()
+        urls=['https://first.example/page','https://other.example/page']
+        for query,wrong,right in (
+                ('часы работы Эрмитажа','Часы работы Русского музея: 09:00–15:00','Часы работы Эрмитажа: 10:00–18:00'),
+                ('Python 3.14 release date','Python 3.13 release date: 2024-10-07','Python 3.14 was released on October 7, 2025.'),
+                ('курс доллара ЦБ РФ','Курс евро ЦБ РФ: 98 рублей','Курс доллара ЦБ РФ: 87 рублей'),
+                ('выставки Москва 1 января 2027','Выставки Москва 11 января 2027: живопись','Выставки Москва 1 января 2027: графика')):
+            with self.subTest(query=query):
+                rows=[dict(title=query,url=url) for url in urls]
+                pages=[(urls[0],'text/html',f'<h1>{query}</h1><p>{wrong}</p>'),(urls[1],'text/plain',right)]
+                with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=pages):
+                    review=await self.local('Найди в интернете '+query)
+                    result=await self.call('lookup',ticket=review['lookup'])
+                    self.assertIn(right,result['reply']);self.assertIn(urls[1],result['reply'])
+        self.assertEqual((self.charges,self.batches),(12,0))
+
+    async def test_dated_mean_requires_the_date_on_each_matching_offer(self):
+        self.search_endpoint()
+        self.enterContext(patch.dict('os.environ',JARVIS_AUTO_SEARCH_ENDPOINT='https://index.example/search'))
+        urls=[f'https://shop{i}.example/ram' for i in range(3)]
+        rows=[dict(title='DDR4 16 ГБ',url=url) for url in urls]
+        wrong='<p>На 1 января 2027</p><p>DDR4 16 ГБ — 900 ₽</p><p>На 11 января 2027 DDR4 16 ГБ — 800 ₽</p>'
+        pages=[wrong,'<p>На 1 января 2027 года DDR4 16 ГБ — 10 000 ₽</p>',
+               '<h2>DDR4 16 ГБ на 1 января 2027</h2><p>14 000 ₽</p>']
+        with patch('research.post',return_value=json.dumps(dict(results=rows))),patch('research.document',side_effect=[
+                (url,'text/html',body) for url,body in zip(urls,pages)]):
+            reply=(await self.local('Средняя цена DDR4 16 ГБ на 1 января 2027'))['reply']
+            self.assertIn('12000',reply.replace(' ',''));self.assertIn('1 января 2027',reply)
+            self.assertNotIn('не подтверждены',reply);self.assertNotIn(urls[0],reply)
+            for url in urls[1:]:self.assertIn(url,reply)
+            self.assertEqual((self.charges,self.batches),(4,0))
+
     async def test_search_skips_headings_and_requires_the_requested_fact(self):
         self.search_endpoint()
         for query,empty,fact in (
@@ -485,6 +550,7 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(read.await_count,3)
             self.assertEqual(self.charges,4)
             self.assertIn('подтвердить',result['reply'])
+            self.assertIn('прочитать',result['reply'])
             read.side_effect=revoke
             second=await self.local('Найди в интернете расписание музея')
             with self.assertRaisesRegex(ValueError,'stale_review'):await self.call('lookup',ticket=second['lookup'])
