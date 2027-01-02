@@ -216,15 +216,21 @@ class Routing(fixture.Gateway):
                     session=dict(id=None,revision=0,context=False))
         data['class']='public'
         work = await cloud_chat.enqueue(self.jobs,self.sessions,self.core,data)
-        for key in work['ids'][:-1]:
-            self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='intermediate',tokens=1))
-            await self.bot.flush()
-            self.send.assert_not_awaited()
-        self.jobs.finish(self.jobs.get(work['ids'][-1]),'done',progress=dict(answer='Final answer',tokens=1))
+        key,=work['ids']
+        await self.bot.flush()
+        self.send.assert_not_awaited()
+        self.jobs.finish(self.jobs.get(key),'done',progress=dict(stage='work',answer='Final answer',events=[],tokens=1))
         await self.bot.flush()
         self.send.assert_awaited_once()
         self.assertIn('Final answer',self.send.await_args.args[2])
-        self.assertNotIn('intermediate',self.send.await_args.args[2])
+        for hidden in (dict(owner_only=True),dict(events=[dict(result='private')])):
+            work = await cloud_chat.enqueue(self.jobs,self.sessions,self.core,data.copy())
+            key,=work['ids']
+            progress=dict(stage='work',answer='private',tokens=1,events=[])
+            self.jobs.finish(self.jobs.get(key),'done',progress={**progress,**hidden})
+            await self.bot.flush()
+            self.assertNotIn('private',self.send.await_args.args[2])
+        self.assertEqual(self.send.await_count,3)
 
 
 if __name__=='__main__':

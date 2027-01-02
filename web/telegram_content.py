@@ -70,11 +70,16 @@ def _plain(progress):
 
 
 def _answer(db,task,progress,meta,parents):
-    if (task.get('class')!='public' or task.get('selected')!=[] or task.get('grants',[])!=[]
-            or task.get('steps',0)!=0 or 'research' in task or not _plain(progress)):
+    if (task.get('class')!='public' or task.get('grants',[])!=[] or 'research' in task
+            or not _plain(progress) or progress.get('owner_only')):
         return TASK
     parents = json.loads(parents)
-    if meta is not None:
+    direct = (meta is not None and meta.get('cloud') is True and meta.get('plan') is True
+              and meta.get('id')=='assistant' and meta['total']==1 and 'autonomy' in meta
+              and progress.get('stage')=='work' and progress.get('events')==[] and parents==[])
+    if not direct and (task.get('selected')!=[] or task.get('steps',0)!=0):
+        return TASK
+    if meta is not None and not direct:
         if (meta.get('cloud') is not True or meta.get('plan') is not True or meta.get('id')!='coordinator'
                 or 'autonomy' not in meta or progress.get('stage','join')!='join'
                 or type(parents) is not list or not 1<=len(parents)<=2 or len(parents)+1!=meta['total']):
@@ -88,7 +93,7 @@ def _answer(db,task,progress,meta,parents):
                 (parent,)).fetchone()
             if not row or _object(row[1]).get('chain')!=meta.get('chain') or not _plain(_object(row[0])):
                 return TASK
-    elif parents!=[] or 'stage' in progress or 'role' in task:
+    elif meta is None and (parents!=[] or 'stage' in progress or 'role' in task):
         return TASK
     answer = progress.get('answer')
     if not isinstance(answer,str) or not answer.strip() or '\x00' in answer:

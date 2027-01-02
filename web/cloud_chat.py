@@ -134,7 +134,8 @@ async def enqueue(jobs, conversations, core, data, *, on_turn=None, quote=None, 
         access.append(dict(selected=[],grants=[],steps=0))
     plan = dict(goal=text(data['text'],4096),coordinator=lead,nodes=nodes,profiles=workers,
                 targets=[lead]*len(nodes),access=access)
-    entries = jobs.plans.entries(plan,config,checkpoint=dict(before=0,replan=policy['replan']))
+    entries = jobs.plans.entries(plan,config,combine=len(nodes)>1,
+                                 checkpoint=dict(before=0,replan=policy['replan']))
     ids = []
     for key,_,_,_,(meta,brief) in entries:
         ids.append(key)

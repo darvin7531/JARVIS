@@ -333,6 +333,8 @@ def deliver(db, job):
                  'и лимит ответа в разделе «Модели».')
     elif any(r['error']=='stale_review' for r in rows):
         reply = 'Не удалось подтвердить разрешение на действие. Задание остановлено без автоматического повтора.'
+    elif any(r['error']=='missing_evidence' for r in rows):
+        reply = 'Не удалось подтвердить ссылки в ответе. Непроверенный ответ не показан.'
     elif any(r['error']=='memory_denied' for r in rows):
         reply = 'Не удалось прочитать заметки. Проверьте раздел «Память» и выбранный хост. Это не поиск в интернете.'
     elif any(r['error']=='uncertain_result' for r in rows):

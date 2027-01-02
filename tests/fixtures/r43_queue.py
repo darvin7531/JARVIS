@@ -57,7 +57,7 @@ class Queue(unittest.IsolatedAsyncioTestCase):
                 queued = await cloud_chat.enqueue(self.jobs,self.sessions,provider,data)
                 chat = queued['session']['id']
                 chain = queued['ids']
-                self.assertEqual(len(chain),3 if reviewer else 2)
+                self.assertEqual(len(chain),3 if reviewer else 1)
                 ids.extend(chain)
                 answers.append('answer '+goal)
                 for key in chain:
@@ -69,7 +69,7 @@ class Queue(unittest.IsolatedAsyncioTestCase):
         self.open()
         turns = self.sessions.handle('session.open',dict(id=chat))['turns']
         self.assertEqual([turn['reply'] for turn in turns],answers)
-        self.assertEqual([turn['tokens'] for turn in turns],[21]*35+[14]*35)
+        self.assertEqual([turn['tokens'] for turn in turns],[21]*35+[7]*35)
         self.assertNotIn('private audit',str(turns))
         self.assertIn('jobs.archive',READ_ONLY)
         archived = []
@@ -124,11 +124,10 @@ class Queue(unittest.IsolatedAsyncioTestCase):
 
         with self.subTest(stage='work'):
             queued = await cloud_chat.enqueue(self.jobs,self.sessions,core,data.copy())
-            work, join = queued['ids']
+            work, = queued['ids']
             self.jobs.claim(self.jobs.get(work))
             await self.jobs.worker
             self.assertEqual(self.jobs.get(work)['error'],'usage_pending')
-            self.jobs.finish(self.jobs.get(join),'blocked','dependency_failed')
             turn, = self.sessions.handle('session.open',dict(id=queued['session']['id']))['turns']
             self.assertNotIn('jobs',turn)
             self.assertIn('Система',turn['reply'])
@@ -136,9 +135,13 @@ class Queue(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('usage_pending',turn['reply'])
 
         with self.subTest(stage='join'):
+            enabled=policy.save(dict(revision=saved['revision'],mode='independent',limit=2,
+                reads=[],specialists=True,replan=False,current=policy.describe(config)['current']),config,self.jobs)
+            data['revision']=enabled['revision']
             queued = await cloud_chat.enqueue(self.jobs,self.sessions,core,data.copy())
-            work, join = queued['ids']
-            self.jobs.finish(self.jobs.get(work),'done',progress=dict(answer='part',tokens=3))
+            work, review, join = queued['ids']
+            for key in (work,review):
+                self.jobs.finish(self.jobs.get(key),'done',progress=dict(answer='part',tokens=3))
             self.jobs.claim_wave([self.jobs.get(join)])
             await self.jobs.worker
             paused = await self.api('open',id=join)

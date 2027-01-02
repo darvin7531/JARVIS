@@ -155,5 +155,5 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     assert not stopped['enabled'] and not post('watch.resume',**key(stopped)).ok
     ok('watch.delete',**key(stopped))
     ok('autonomy.save',**dict(settings,revision=ok('autonomy.get')['revision']))
-    usage(13,10)
+    usage(11,10)
     print('R34: idle check after logout, durable chat, live draft, filtered page, search, revoke and no inference OK')

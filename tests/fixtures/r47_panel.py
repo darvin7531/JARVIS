@@ -28,7 +28,7 @@ def exercise(ok,post,peer,goal,answer,destination,selected,usage):
     assert not ok('panel.received',tab=tab,ticket=item['ticket'])
     assert pulse() is None and pulse(False) is None
     assert ok('session.open',id=result['session']['id'])['turns'][-1]['reply']==answer
-    usage(calls+3,tools)
+    usage(calls+1,tools)
     print('R47: authenticated web turn, focused tab, single receipt and metered answer OK')
 
 

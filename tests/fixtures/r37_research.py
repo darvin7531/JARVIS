@@ -59,7 +59,7 @@ def exercise(page,ok,post,usage):
     for diff in (dict(tier='t3'),dict(public=False),dict(current=None),dict(revision=policy['revision']-1)):
         assert not post('watch.add',**r34_watch.RULE,initiative=dict(plan,analysis=analysis|diff)).ok
     assert not ok('watch.list')
-    usage(24,12)
+    usage(16,12)
     def key(row):
         return dict(id=row['id'],revision=row['revision'])
     def settled(rev,error=None):
@@ -81,20 +81,20 @@ def exercise(page,ok,post,usage):
     row=settled(2)
     row=check(row,changed=False)
     assert not reads and not row['notes'] and not row['pending']
-    usage(24,14)
+    usage(16,14)
     scenario='note'
     row=check(row)
     note,=row['notes']
     assert excerpt() in note and 'Проверьте совместимость' in note and VERIFY in note,note
     assert not row['pending'] and ok('session.list')==before
-    usage(25,16)
+    usage(17,16)
     for scenario in ('fabricated','command','level','unrelated'):
         row=check(row,'verify_failed' if scenario=='unrelated' else 'analysis_failed')
         assert row['notes'][0]==f'Atlas {r34_watch.revision}.0 опубликован',row
         assert note in row['notes'] and 'unapproved' not in str(row)
     row=check(row,changed=False)
     assert reads==['note','fabricated','command','level','unrelated']
-    usage(28,25)
+    usage(20,25)
     ok('watch.delete',**key(row))
 
     scenario='verify_only'
@@ -103,7 +103,7 @@ def exercise(page,ok,post,usage):
     row=check(row)
     assert excerpt() in row['notes'][0] and reads[-1]=='verify_only'
     ok('watch.delete',**key(row))
-    usage(28,28)
+    usage(20,28)
 
     scenario='skip'
     settings={k:policy[k] for k in ('mode','current','limit','specialists','reads','replan')}
@@ -118,7 +118,7 @@ def exercise(page,ok,post,usage):
     ok('watch.delete',**key(row))
     ok('autonomy.save',**settings,revision=policy['revision'],background_t1=True)
     assert not ok('watch.list')
-    usage(29,30)
+    usage(21,30)
     print('R39: public-only T1/T2, one exact extra read, grounded note and failure without retries OK')
 
 
@@ -141,7 +141,7 @@ def unattended(page,ok,state,restart,login,origin,usage):
             time.sleep(.1)
         raise AssertionError(row)
     row=settled(1)
-    usage(29,31)
+    usage(21,31)
     ok('logout')
     r34_watch.revision+=1
     with sqlite3.connect(path) as db:
@@ -155,7 +155,7 @@ def unattended(page,ok,state,restart,login,origin,usage):
     login()
     row=settled(row['revision'])
     assert row['notes'] and not row['pending'] and not row['error'],row
-    usage(30,33)
+    usage(22,33)
     chat=ok('session.list')[0]
     last=ok('session.open',id=chat['id'])['turns'][-1]
     assert last['source']==r34_watch.URL and last['text']==r34_watch.RULE['topic']
@@ -174,7 +174,7 @@ def unattended(page,ok,state,restart,login,origin,usage):
     ok('watch.check',id=row['id'],revision=row['revision'])
     row=settled(row['revision'])
     assert row['pending']==1 and not row['error'],row
-    usage(31,36)  # One baseline, then the changed page and its corroborating read.
+    usage(23,36)  # One baseline, then the changed page and its corroborating read.
     with sqlite3.connect(path) as db:
         due,=db.execute('SELECT deliver_at FROM initiatives').fetchone()
         assert (due+offset*3600)%86400==7*3600
@@ -184,7 +184,7 @@ def unattended(page,ok,state,restart,login,origin,usage):
     ok('watch.check',id=row['id'],revision=row['revision'])
     row=settled(row['revision'])
     assert row['error']=='analysis_limit' and row['pending']==2,row
-    usage(31,38)
+    usage(23,38)
     ok('watch.pause',id=row['id'],revision=row['revision'])
     row,=ok('watch.list')
     assert not row['pending'] and not row['enabled']

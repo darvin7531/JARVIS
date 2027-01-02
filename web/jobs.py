@@ -15,7 +15,7 @@ from checkpoints import pause, recover, resume
 from extensions import require
 from team import add_usage, code
 from sessions import deliver
-from plans import Plans, advance, join_checked, prepare_turn
+from plans import CITATION, Plans, advance, join_checked, prepare_turn
 from job_archive import TERMINAL, archive, reserve
 from plan_tools import tool_stage, verify_terminal
 from experience import evidence, reflect, suggest
@@ -455,7 +455,13 @@ class Jobs:
                 progress['owner_only'] = True
                 if details['brief'].get('search_channel'):progress['search_channel']=1
             elif planned and status=='done':
-                status = advance(progress,dict(text=progress.pop('answer')))
+                # Only a self-contained answer from a single cloud worker is already final.
+                if agent.cloud_work and details['specialist']['total']==1 and not progress['events']:
+                    if CITATION.search(progress['answer']):
+                        progress.pop('answer')
+                        return self.finish(row,'failed','missing_evidence',progress)
+                else:
+                    status = advance(progress,dict(text=progress.pop('answer')))
             self.finish(row,status,state.get('error'),progress)
         except asyncio.CancelledError:
             self.finish(row,'cancelled')

@@ -126,16 +126,16 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     wait(lambda: sent and 103 in polls, 'missing private reply or offset')
     reply, = sent
     assert reply['chat']['id'] == OWNER and reply['text'] == ANSWER
-    assert [body['model'] for body in peer.seen[calls:]] == [destination['model']] * 3
+    assert [body['model'] for body in peer.seen[calls:]] == [destination['model']]
     assert TOKEN not in str(peer.seen[calls:])
     login()
-    usage(calls + 3, tools)
+    usage(calls + 1, tools)
     jobs = [j for j in ok('jobs.list') if j['id'] not in previous]
-    assert len(jobs) == 2
+    assert len(jobs) == 1
     assert all(j['goal'] == GOAL and j['specialist']['cloud'] and j['status'] == 'done' for j in jobs)
     saved, = ok('session.list', query=GOAL)
     turn, = ok('session.open', id=saved['id'])['turns']
-    assert turn['text'] == GOAL and turn['reply'] == ANSWER and turn['tokens'] == 3 * 23
+    assert turn['text'] == GOAL and turn['reply'] == ANSWER and turn['tokens'] == 23
 
     # A stale delivery must not cause another job, charge or answer.
     with changed:
@@ -143,7 +143,7 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
         replay.set()
     wait(lambda: len(polls) >= first + 2, 'no poll after replay')
     assert not replay.is_set() and polls[first:first + 2] == [103, 103]
-    assert sent == [reply] and len(peer.seen) == calls + 3
+    assert sent == [reply] and len(peer.seen) == calls + 1
     first = len(polls)
     restart()
     resumed = len(polls)
@@ -165,7 +165,7 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     r46_ui.expect(page.locator('.thread .reply').last).to_be_focused()
     r46_ui.expect(page.locator('.thread .reply .bubble').last).to_have_text(ANSWER)
     page.goto('about:blank')
-    assert sent==[reply] and len(peer.seen)==calls+3
+    assert sent==[reply] and len(peer.seen)==calls+1
     print('Telegram receipt: opened saved turn after restart without inference or a second send')
 
     push(103, QUESTION, reply_to_message=dict(reply, text='Подменённая цитата'))
@@ -174,21 +174,22 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert ok('session.open', id=saved['id'])['turns'] == [turn]
     previous.update(j['id'] for j in jobs)
     assert {j['id'] for j in ok('jobs.list')} == previous
-    usage(calls + 3, tools)
+    usage(calls + 1, tools)
 
     push(104, QUESTION, reply_to_message=reply)
     wait(lambda: len(sent) >= 2 and 105 in polls, 'missing reply to quoted answer or offset')
     follow = sent[1]
     assert sent == [reply, follow] and follow['chat']['id'] == OWNER and follow['text'] == TRANSLATION
-    usage(calls + 6, tools)
-    for body in peer.seen[calls + 3:]:
+    usage(calls + 2, tools)
+    print('Plain Telegram: two turns including verified quote, one inference per turn')
+    for body in peer.seen[calls + 1:]:
         assert body['model'] == destination['model'] and TOKEN not in str(body) and GOAL not in str(body)
         message, = body['messages']
         prompt = message['content']
         assert message['role'] == 'user' and prompt.count(ANSWER) == 1
         assert json.loads(prompt.rsplit('\n', 1)[-1])['goal'] == FOLLOW_UP
     jobs = [j for j in ok('jobs.list') if j['id'] not in previous]
-    assert len(jobs) == 2
+    assert len(jobs) == 1
     assert all(j['goal'] == FOLLOW_UP and j['specialist']['cloud'] and j['status'] == 'done' for j in jobs)
     updated, = ok('session.list', query=GOAL)
     assert updated['id'] == saved['id']
@@ -206,7 +207,7 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     wait(lambda: len(sent)>=4 and 107 in polls, 'missing local feedback receipt')
     confirmation = sent[3]
     assert confirmation['chat']['id']==OWNER and 'приостановлено' in confirmation['text'].lower()
-    assert 'Atlas' not in confirmation['text'] and len(peer.seen)==calls+6
+    assert 'Atlas' not in confirmation['text'] and len(peer.seen)==calls+2
     login()
     paused=next(item for item in ok('watch.list') if item['id']==watch['id'])
     assert not paused['enabled'] and paused['revision']==watch['revision']+1
@@ -225,7 +226,7 @@ def exercise(page, ok, restart, usage, peer, destination, login, exercise_panel)
     assert ok('session.open', id=saved['id'])['turns'] == turns
     assert not ok('session.list', query='Бывший владелец')
     assert {j['id'] for j in ok('jobs.list')} == previous | {j['id'] for j in jobs}
-    usage(calls + 6, tools)
+    usage(calls + 2, tools)
     page.goto(panel_url)
     page.wait_for_selector('#session-new:enabled', state='attached')
     page.wait_for_selector('#content:not([aria-busy])')

@@ -109,6 +109,9 @@ def exercise(page,ok,post,draft,usage,first,restart):
     draft(PLAIN)
     page.click('#chat-public')
     expect(page.locator('.thread .reply .bubble').last).to_have_text(TITLE,timeout=30000)
-    usage(13,2)
+    usage(11,2)
+    plain=ok('session.open',id=current['id'])['turns'][-1]
+    assert plain['tokens']==23 and plain['reply']==TITLE and 'jobs' not in plain
+    print('Plain web: one metered model request, no extra check or join')
     page.screenshot(path='target/r33-result.png')
     print('R33: one cloud model, background review, restart at disclosure, exact cost and no history or duplicate read OK')

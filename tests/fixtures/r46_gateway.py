@@ -389,21 +389,38 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.send.await_count,n-1)
         self.send.assert_awaited_once_with(TOKEN,USER,'Ответ 2')
 
+    async def test_plain_answer_cannot_invent_a_tool_citation(self):
+        async def core(op,data):
+            if op!='panel.batch':return await self.core(op,data)
+            return [dict(text='Unverified claim [1]',tokens=11)]
+        await self.bot.receive(update(41,'Describe a lighthouse'))
+        job,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        self.jobs.core=core
+        self.jobs.claim(self.jobs.get(job));await self.jobs.worker
+        self.assertEqual(self.jobs.get(job)['error'],'missing_evidence')
+        await self.bot.flush();self.send.assert_awaited_once()
+        self.assertNotIn('Unverified',self.send.await_args.args[2])
+        self.assertEqual(self.jobs.get(job)['tokens'],11)
+
     async def test_mixed_usage_survives_queue_and_restart_in_both_history_views(self):
         import history_pages
-        for uid,estimated in enumerate((0,1,2,None),41):
+        policy=self.jobs.autonomy
+        policy.save(dict(revision=policy.saved['revision'],mode='independent',limit=2,reads=[],specialists=True,
+                         replan=False,current=policy.describe(self.config)['current']),self.config,self.jobs)
+        check='{"accept":true,"feedback":""}'
+        for uid,estimated in enumerate((0,1,2,3,4,None),41):
             with self.subTest(estimated=estimated):
                 calls=[]
                 async def core(op,data):
                     if op!='panel.batch':return await self.core(op,data)
                     call,=data['calls'];i=len(calls);calls.append(call)
-                    reply=dict(text=('draft','{"accept":true,"feedback":""}','final')[i],tokens=10+i)
+                    reply=dict(text=('draft',check,'review',check,'final')[i],tokens=10+i)
                     if i==estimated:reply['estimated']=True
                     return [reply]
                 event=update(uid,'Describe a lighthouse')
                 await self.bot.receive(event)
-                work,join=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
-                for i,key in enumerate((work,work,join)):
+                work,review,join=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+                for i,key in enumerate((work,work,review,review,join)):
                     self.jobs.core=core
                     row=self.jobs.get(key)
                     if i==0:self.jobs.claim(row)
@@ -411,28 +428,27 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
                     await self.jobs.worker
                     self.db.close();self.open()
                 await self.bot.receive(event);await self.bot.flush();await self.bot.flush()
-                self.assertEqual(len(calls),3);self.assertEqual(self.send.await_count,uid-40)
+                self.assertEqual(len(calls),5);self.assertEqual(self.send.await_count,uid-40)
                 self.assertEqual(self.send.await_args.args[2],'final')
                 request=dict(id=self.bot.channel()['room'])
                 for chat in (self.sessions.handle('session.open',request),history_pages.page(self.sessions,request)):
                     turn=chat['turns'][-1]
-                    self.assertEqual((turn['reply'],turn['tokens']),('final',33))
+                    self.assertEqual((turn['reply'],turn['tokens']),('final',60))
                     self.assertIs(turn.get('estimated',False),estimated is not None)
-                for key,expected in ((work,estimated in (0,1)),(join,estimated==2)):
+                for key,expected in ((work,estimated in (0,1)),(review,estimated in (2,3)),(join,estimated==4)):
                     job=await self.jobs.handle('jobs.open',dict(id=key),core)
                     self.assertIs(job.get('estimated',False),expected)
 
     async def test_settled_failure_is_not_an_invitation_to_retry(self):
         event=update(41,'Describe a lighthouse')
         await self.bot.receive(event)
-        work,join=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
+        work,=json.loads(self.db.execute('SELECT jobs FROM chat_work').fetchone()[0])
         calls=[]
         async def core(op,data):
             if op!='panel.batch':return await self.core(op,data)
             calls.append(op);return [dict(error='usage_estimated',tokens=81,estimated=True)]
         self.jobs.core=core
         self.jobs.claim(self.jobs.get(work));await self.jobs.worker
-        self.jobs.finish(self.jobs.get(join),'blocked','dependency_failed')
         self.db.close();self.open()
         await self.bot.receive(event);await self.bot.flush();await self.bot.flush()
         self.assertEqual(calls,['panel.batch']);self.send.assert_awaited_once()

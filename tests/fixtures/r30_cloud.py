@@ -110,7 +110,7 @@ class Peer(http.server.BaseHTTPRequestHandler):
             return self.respond(*r45_chat.response(body))
         if r43_gateway.active:
             return self.respond(*r43_gateway.response(body))
-        if len(self.seen)>24:
+        if len(self.seen)>16:
             text=body['messages'][0]['content']
             if text in r42_focus.questions or text.startswith(('Atlas','Меня интересует')):
                 assert len(body['messages'])==1 and 'tools' not in body
@@ -118,17 +118,17 @@ class Peer(http.server.BaseHTTPRequestHandler):
             if r42_focus.version:
                 return self.respond(*r42_focus.assess(body))
             return self.respond(*r37_research.respond(body))
-        if len(self.seen)==23:
+        if len(self.seen)==15:
             assert body['messages']==[dict(role='user',content=HELLO)] and 'tools' not in body
             assert body['model']==DEST['model']
             return self.respond(dict(content=GREETING),'stop')
-        if len(self.seen)==24:
+        if len(self.seen)==16:
             assert body['messages']==[dict(role='user',content=GOAL)] and body['model']==DEST['model']
             assert [t['function']['name'] for t in body['tools']]==['memory','tasks']
             call=dict(index=0,id='lookup',type='function',
                       function=dict(name='memory',arguments=json.dumps({'query':'Atlas'})))
             return self.respond(dict(tool_calls=[call]),'tool_calls')
-        if len(self.seen)>13:
+        if len(self.seen)>11:
             assert body['stream'] is True and len(body['messages'])==1
             return self.respond(*r33_cloud.respond(body,EXCERPT,extra={r35_route.SHORT:r35_route.ANSWER,
                                                                      r35_route.HARD:r33_cloud.TITLE}))
@@ -360,7 +360,7 @@ def exercise(page, state):
     r33_cloud.exercise(page,ok,post,draft,usage,first,restart)
     r34_watch.exercise(page,ok,post,state,restart,login,ORIGIN,usage)
     r34_browser.exercise(page,ok,r34_watch.URL)
-    usage(13,11)
+    usage(11,11)
     print('R34: chat shortcut, source consent, silent baseline, mobile pause, resume, delete and search draft OK')
     r35_route.exercise(page,ok,post,draft,usage,Peer,restart,ORIGIN)
     r36_send.exercise(page,ok,post,draft,usage,restart,ORIGIN,HELLO,GREETING,GOAL)
