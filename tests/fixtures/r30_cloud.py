@@ -75,14 +75,15 @@ class Peer(http.server.BaseHTTPRequestHandler):
             hours={'cloud.example':'10:00–18:00','museum.example':'11:00–19:00'}[host]
             self.send_response(200);self.send_header('Content-Type','text/plain; charset=utf-8');self.end_headers()
             self.wfile.write(('Часы работы Эрмитажа: '+hours).encode());return
-        if self.path in ('/current','/kazan','/ram16','/ram32'):
+        if self.path in ('/current','/kazan','/ram16','/ram32','/lyra'):
             assert self.headers['Host']=='cloud.example' and not any(self.headers.get(k) for k in ('Cookie','Authorization','Referer'))
             self.send_response(200)
             self.send_header('Content-Type','text/html; charset=utf-8')
             self.end_headers()
             if self.path=='/current':
                 r42_focus.reading.set();assert r42_focus.release.wait(9)
-            body={'/current':'Москва, погода сейчас: облачно. Температура воздуха +6°.',
+            body={'/lyra':'Лира. Допускаются сельские школы. '+UNSHARED,
+                  '/current':'Москва, погода сейчас: облачно. Температура воздуха +6°.',
                   '/kazan':'В Казани сейчас +9°.',
                   '/ram16':'DDR4 16 ГБ — 3200 ₽','/ram32':'DDR4 32 ГБ — 4800 ₽'}[self.path]
             self.wfile.write(f'<p>{body}</p>'.encode())
@@ -105,6 +106,15 @@ class Peer(http.server.BaseHTTPRequestHandler):
         assert self.path == '/v1/chat/completions' and self.headers['Host'] == 'cloud.example'
         assert self.headers['Authorization'] == 'Bearer ' + self.key
         assert self.key not in str(body) and UNSHARED not in str(body)
+        if 'сельской школе программа Лира' in body['messages'][0]['content']:
+            if 'CHECK:' in body['messages'][0]['content']:
+                return self.respond(dict(content='{"accept":true,"feedback":""}'),'stop')
+            if len(body['messages'])==1:
+                args=dict(query='Лира условия участия',check='Проверить требования к участникам')
+                call=dict(index=0,id='research',type='function',function=dict(name='web_search',arguments=json.dumps(args)))
+                return self.respond(dict(tool_calls=[call]),'tool_calls')
+            assert body['messages'][-1]['content']=='Допускаются сельские школы.' and '/lyra' not in str(body)
+            return self.respond(dict(content='Да, школа подходит [1].'),'stop')
         if 'Уникальные строки по алфавиту' in body['messages'][0]['content']:
             assert len(body['messages'])==1 and 'R49-approved' not in str(body)
             return self.respond(dict(content='{"steps":["dedupe","sort"]}'),'stop')
@@ -265,8 +275,8 @@ def exercise(page, state):
     assert not post('provider_models',**dict(query,base_url='https://cloud.example/other')).ok
     assert Peer.catalog==2 and not Peer.seen
     print('Model picker: draft, three selectors, manual fallback, endpoint-bound saved key, zero inference')
-    # Keep R47's baseline and two revisions after three search/page pairs and a two-page cross-check.
-    ok('ctl.budget', kind='tool', expected=0, limit=65+3*2+3, offline=True)
+    # Keep R47's baseline and two revisions after four search/page pairs and a two-page cross-check.
+    ok('ctl.budget', kind='tool', expected=0, limit=65+4*2+3, offline=True)
     ok('ctl.register', host='web')
     ok('ctl.note.add', host='web', text=EXCERPT+' '+UNSHARED, public=True)
     first = {'class':'public', 'text':HELLO, 'tier':'t2', 'destination':DEST,

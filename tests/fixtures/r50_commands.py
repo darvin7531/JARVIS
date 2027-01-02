@@ -1184,6 +1184,62 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             spec=next(tool for tool in call['tools'] if tool['name']=='web_search')
             self.assertIn('date',spec['description']);self.assertIn('constraints',spec['description'])
 
+    async def test_agent_research_uses_only_reviewed_evidence_and_checks_the_missing_fact(self):
+        import agent,cloud_chat
+        request=self.agent_search();runner=agent.Agent(self.jobs.extensions)
+        questions=['Solaris выездная лаборатория','Solaris заявка школы']
+        plans=['Выяснить, кто может участвовать','Проверить срок подачи заявки']
+        excerpts=['Допускаются сельские школы.','Заявку принимают до пятницы.']
+        urls=['https://one.example/rules','https://two.example/form']
+        self.post.side_effect=[json.dumps(dict(results=[dict(title=q,url=u)])) for q,u in zip(questions,urls)]
+        self.read.side_effect=[(u,'text/html',f'<main>Solaris: {e} SECRET</main>') for u,e in zip(urls,excerpts)]
+        base=self.jobs.core;calls=[]
+        async def core(op,data):
+            if op!='panel.batch':return await base(op,data)
+            call,=data['calls'];i=len(calls);calls.append(call)
+            self.assertNotIn('SECRET',str(data));self.assertNotIn('.example/',str(data))
+            self.assertEqual([x['result'] for x in call.get('observations',[])],excerpts[:i])
+            if i<2:return [dict(tokens=3,proposal=dict(name='web_search',arguments=dict(query=questions[i],check=plans[i])))]
+            return [dict(tokens=4,text='Сельские школы могут участвовать [1]. Заявка до пятницы [2].')]
+        state=await cloud_chat.start(runner,self.sessions,core,'owner',dict(request,autonomous=True,
+            text='Подойдёт ли сельской школе выездная лаборатория Solaris и когда подать заявку?'))
+        await runner.worker
+        async def decide(op,**extra):
+            await runner.handle(core,'owner','agent.'+op,dict(id=state['id'],ticket=state['ticket'],**extra))
+            await runner.worker
+        self.assertEqual(state['status'],'share',state.get('error'))
+        self.assertTrue(state['events'][0]['auto']);self.assertIn(plans[0],state['events'][0]['check'])
+        self.assertEqual((self.charges,len(calls)),(2,1))
+        await decide('share',text=excerpts[0],**{'class':'public'})
+        self.assertEqual(state['status'],'review');self.assertEqual(self.charges,2)
+        self.assertEqual(state['events'][-1]['check'],plans[1])
+        await decide('approve');self.assertEqual(state['status'],'share')
+        await decide('share',text=excerpts[1],**{'class':'public'})
+        self.assertEqual((state['status'],state['tokens'],len(calls),self.charges),('done',10,3,4))
+        self.assertEqual([x.args[1]['q'] for x in self.post.await_args_list],questions)
+        self.assertNotIn('SECRET',str(self.post.await_args_list))
+        turn,=self.sessions.handle('session.open',dict(id=state['saved']['id']))['turns']
+        for n,url in enumerate(urls,1):self.assertIn(f'[{n}] {url}',turn['reply'])
+        self.assertNotIn('SECRET',turn['reply']);self.assertEqual(turn['model'],'JARVIS / web_search')
+
+    async def test_telegram_research_restart_does_not_repeat_a_query_under_a_new_check(self):
+        request=self.agent_search();base=self.jobs.core;seen=[]
+        async def core(op,data):
+            if op!='panel.batch':return await base(op,data)
+            seen.append(data);self.assertNotIn(self.url,str(data))
+            return [dict(tokens=2,proposal=dict(name='web_search',arguments=dict(query=self.query,
+                         check='Проверить дату' if len(seen)==1 else 'Уточнить день')))]
+        self.jobs.core=core;update=r46_gateway.update(41,request['text']);await self.bot.receive(update)
+        job,=self.jobs.rows();key=job['id'];self.jobs.claim(self.jobs.get(key));await self.jobs.worker
+        row=self.jobs.get(key);self.assertEqual(row['status'],'share');await self.bot.flush()
+        self.assertNotIn(self.url,self.send.await_args.args[2]);self.assertEqual(len(seen),1)
+        self.db.close();self.open();self.jobs.core=core
+        decision=dict(id=key,revision=row['revision'],text='В пятницу',**{'class':'public'})
+        await self.jobs.handle('jobs.share',decision,core);await self.jobs.worker
+        self.assertEqual(self.jobs.get(key)['error'],'repeated_call')
+        with self.assertRaisesRegex(ValueError,'stale_review'):await self.jobs.handle('jobs.share',decision,core)
+        await self.bot.receive(update);self.assertEqual((self.charges,len(seen),self.post.await_count),(2,2,1))
+
     async def test_auto_agent_search_finishes_in_saved_chat_without_model_history(self):
         import agent,cloud_chat,prepared_context
         request=self.agent_search()

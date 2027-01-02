@@ -1,5 +1,6 @@
 """Turn saved cross-chat evidence into unattended, scoped work."""
 import json
+import re
 import sqlite3
 import time
 import threading
@@ -27,7 +28,8 @@ def serve(peer):
         if query=='часы работы Эрмитажа':
             results=[dict(title=query,url='https://'+host+'/hours') for host in ('cloud.example','museum.example')]
         else:
-            title,path={'погода сейчас Москва':('Погода в Москве сейчас','current'),
+            title,path={'Лира условия участия':('Лира: условия участия','lyra'),
+                        'погода сейчас Москва':('Погода в Москве сейчас','current'),
                         'погода сейчас Казани':('Погода в Казани сейчас','kazan'),
                         'цена DDR4 16 ГБ':('DDR4 16 ГБ','ram16'),'цена DDR4 32 ГБ':('DDR4 32 ГБ','ram32')}[query]
             results=[dict(title=title,url='https://cloud.example/'+path)]
@@ -291,6 +293,22 @@ def exercise(page,ok,post,state,restart,login,origin):
     assert 'расходятся' in ok('session.open',id=chat['id'])['turns'][-1]['reply']
     page.screenshot(path='target/r51-conflict.png')
     print('Cross-check TLS: conflicting hours and both sources, three tools, no inference')
+    draft.fill('Подойдёт ли сельской школе программа Лира? Обоснуй по правилам участия.')
+    draft.press('Enter');page.click('#chat-public')
+    expect(page.get_by_text('Проверить требования к участникам',exact=True)).to_be_visible(timeout=12000)
+    page.get_by_role('button',name='Выполнить один раз',exact=True).click()
+    box=page.locator('#agent-result');expect(box).to_have_value(re.compile('.*сельские школы',re.S),timeout=12000)
+    expect(page.locator('#agent-public')).not_to_be_checked()
+    pending=ok('ctl.summary')['usage']
+    assert pending['tool']['used']==bill['tool']['used']+2 and pending['inference']['used']==bill['inference']['used']+23
+    box.fill('Допускаются сельские школы.');page.check('#agent-public')
+    page.screenshot(path='target/r51-investigate.png')
+    page.get_by_role('button',name='Передать и продолжить').click()
+    expect(page.locator('.thread .reply .bubble').last).to_contain_text('[1] https://cloud.example/lyra',timeout=20000)
+    answer=ok('session.open',id=chat['id'])['turns'][-1]
+    assert 'Да, школа подходит [1]' in answer['reply'] and 'непереданный-маркер' not in answer['reply']
+    assert ok('ctl.summary')['usage']['tool']==pending['tool']
+    print('Investigation TLS: plan, reviewed excerpt only, cited synthesis and no repeat read')
     draft.fill('Сохранить черновик')
     requests=[]
     def record(request):
