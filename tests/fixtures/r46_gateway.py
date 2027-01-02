@@ -155,6 +155,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.jobs.rows(), 'direct tracking was sent to the model')
         self.send.assert_awaited_once()
         self.assertIn('искусственный интеллект',self.send.await_args.args[2].lower())
+        self.assertIn('Запрос записан',self.send.await_args.args[2])
         self.db.close()
         self.open()
         await self.bot.receive(req)

@@ -35,6 +35,67 @@ class Queue(unittest.IsolatedAsyncioTestCase):
     def entry(self,key,*after):
         return (key,dict(goal=key),int(time.time()),list(after),None)
 
+    async def test_scheduler_recovers_after_claim_without_repeating_the_action(self):
+        import sqlite3
+        from unittest.mock import patch
+        calls=[];restored=asyncio.Event();tick=self.jobs.watches.tick
+        def fail_once(now,idle):
+            if not calls:
+                calls.append('locked')
+                raise sqlite3.OperationalError('database is locked')
+            restored.set()
+            return tick(now,idle)
+        async def run(row,decision):
+            calls.append(row['id'])
+            self.jobs.finish(row,'done',progress=dict(answer='ok',tokens=1))
+        self.jobs.idle=lambda:True
+        self.jobs.run=run;self.jobs.watches.tick=fail_once
+        self.jobs.enqueue([self.entry('once')])
+        await self.jobs.start(None)
+        try:
+            await asyncio.sleep(0)
+            self.assertFalse(self.jobs.scheduler.done(),'a temporary lock killed the scheduler')
+            self.assertFalse(self.jobs.health()['healthy'])
+            await asyncio.wait_for(restored.wait(),4)
+            self.assertEqual(calls,['locked','once'])
+            state=await self.jobs.handle('watch.health',{},None)
+            self.assertTrue(state['healthy']);self.assertGreater(state['last_pass'],0)
+            self.assertEqual(self.jobs.get('once')['status'],'done')
+            with patch('jobs.time.monotonic',return_value=time.monotonic()+180):
+                self.assertFalse(self.jobs.health()['healthy'])
+        finally:
+            await self.jobs.close(None)
+        self.assertFalse(self.jobs.health()['healthy'])
+
+    async def test_overdue_digest_gets_a_turn_between_ready_jobs(self):
+        import json
+        import initiative
+        order=[];finished=asyncio.Event();now=int(time.time())
+        self.jobs.autonomy.saved=dict(self.jobs.autonomy.saved,mode='independent')
+        self.jobs.idle=lambda:True
+        async def core(op,args):
+            self.assertEqual(op,'ctl.inbox');order.append('digest');return dict(paused=False)
+        self.jobs.watches.core=core
+        self.jobs.enqueue([self.entry('first'),self.entry('second')])
+        async def run(row,decision):
+            order.append(row['id'])
+            if row['id']=='first':
+                rule=dict(topic='Atlas',initiative=focus.plan(focus.DEFAULT,'Atlas'))
+                with self.db:
+                    self.db.execute("INSERT INTO watches(id,revision,rule,due) VALUES('a',1,?,?)",(json.dumps(rule),now+3600))
+                    self.db.execute("INSERT INTO initiatives(id,until) VALUES('a',?)",(now+86400,))
+                    item=dict(text='One finding',url='https://news.example/one',due=now-1,urgent=False)
+                    initiative.save_queue(self.db,'a',[item],0)
+            else:finished.set()
+            self.jobs.finish(row,'done',progress=dict(answer='ok',tokens=1))
+        self.jobs.run=run
+        await self.jobs.start(None)
+        try:
+            await asyncio.wait_for(finished.wait(),3)
+            self.assertEqual(order,['first','digest','second'])
+            self.assertEqual(self.db.execute('SELECT reply FROM turns').fetchall()[0][0],'One finding')
+        finally:await self.jobs.close(None)
+
     async def test_saved_turns(self):
         config = dict(configured=True,allow_public=True,blocked=False,has_key=True,kind='openai',
                       base_url='https://cloud.example',models=dict.fromkeys(('t1','t2','t3'),'lab'),max_output=256)

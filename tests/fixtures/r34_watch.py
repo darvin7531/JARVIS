@@ -68,6 +68,10 @@ def exercise(page,ok,post,state,restart,login,origin,usage):
     page.goto('about:blank')
     ok('logout')
     assert post('watch.list').status==401 and post('watch.add',**RULE).status==401
+    assert post('watch.health').status==401
+    probe=page.request.get(origin+'/health')
+    assert probe.status==200 and not probe.body()
+    print('Scheduler TLS: anonymous liveness only; diagnostics require owner login')
     # Advance only the disposable schedule, no production clock bypass or explicit run request.
     revision=2
     with sqlite3.connect(state/'sessions.sqlite3') as db:
