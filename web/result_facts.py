@@ -16,7 +16,11 @@ def temperature(city,period,line,url):
     if air.count('°')!=1 or re.search(r'\b(?:от|до|ночью|днём|днем|утром|вечером)\b|\d\s*[-–—…]\s*[+−-]?\d',air,re.I):return None
     reading=re.search(r'(?<![\d.,+−-])([+−-]?\d{1,2}(?:[.,]\d)?)\s*°(?:[CС]\b|(?!\s*[a-zа-я]))',air,re.I)
     if not reading:return None
-    return dict(name=city,field='Температура',period=period,unit='°C',value=reading[1],url=url,city=city)
+    # Keep the query untouched. Only reuse a preposition when the source confirms that form.
+    locative={'москва':'Москве','санкт-петербург':'Санкт-Петербурге','казань':'Казани','казани':'Казани'}.get(city.casefold())
+    if not locative and re.search(r'\bв '+re.escape(city)+r'\b',air,re.I):locative=city
+    return dict(name='В '+locative if locative else city,field='Температура',period=period,
+                unit='°C',value=reading[1],url=url,city=city)
 
 
 def measurement(name,label,raw,url):
@@ -45,7 +49,9 @@ def add(previous,fact):
 
 
 def describe(fact):
-    label=(fact['field'].lower()+' '+fact['period']).strip()
+    if fact['city']:
+        return f"{fact['name']} {fact['period']}: {fact['value']} {fact['unit']}\n{fact['url']}"
+    label=fact['field'].lower()
     return f"{fact['name']} — {label}: {fact['value']} {fact['unit']}\n{fact['url']}"
 
 
@@ -69,5 +75,7 @@ def resolve(facts,match,host):
         winner=first if (a<b)==lower else second
         delta=format(abs(a-b).normalize(),'f').replace('.',',')
         unit='п. п.' if first['unit']=='%' else first['unit']
-        verdict=f"{metric.capitalize()}: {winner['name']} (на {delta} {unit})."
+        if winner['city'] and winner['name'].startswith('В '):
+            verdict=f"{winner['name']} {metric} на {delta} {unit}."
+        else:verdict=f"{metric.capitalize()}: {winner['name']} (на {delta} {unit})."
     return 'comparison','\n'.join([verdict,describe(first),describe(second)])

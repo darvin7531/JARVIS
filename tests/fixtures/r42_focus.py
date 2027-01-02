@@ -249,7 +249,7 @@ def exercise(page,ok,post,state,restart,login,origin):
     assert after_city['tool']['used']==after_search['tool']['used']+2
     draft.fill('Где теплее?');draft.press('Enter')
     comparison=page.locator('.guide-answer').last
-    for word in ('Теплее:', 'на 3 °C','/current','/kazan'):expect(comparison).to_contain_text(word)
+    for word in ('В Казани теплее на 3 °C','В Казани сейчас: +9 °C','/current','/kazan'):expect(comparison).to_contain_text(word)
     page.screenshot(path='target/r51-facts.png')
     draft.fill('Обнови первый вариант');draft.press('Enter')
     expect(page.locator('.guide-answer').last).to_contain_text('погода сейчас Москва')
