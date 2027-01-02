@@ -6,7 +6,7 @@ import research
 
 
 QUESTION = re.compile(r'\b(?:цен[аыуе]?|стоимост[ьи]|сколько (?:(?:в среднем|сейчас|сегодня) )?сто(?:ит|ят))\b',re.I)
-DATE = re.compile(r'\b(?:\d{1,2} (?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря) \d{4}'
+DATE = re.compile(r'\b(\d{1,2} (?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря) \d{4}'
                   r'|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{4}-\d\d-\d\d)\b(?: г(?:ода)?\b)?',re.I)
 IGNORE = re.compile(r'\b(?:как(?:ая|ую|ие)|средн(?:яя|юю|ей|ие|ем)|рынке|рыночная|на|за|в|по|сейчас|сегодня|рублях|руб|rub)\b')
 UNITS = dict(гб='gb',тб='tb',мб='mb',кг='kg',г='g',мл='ml',л='l',мм='mm',см='cm',вт='w')
@@ -35,7 +35,10 @@ def _product(line):
 
 def offer(topic,raw,mime):
     if not requested(topic) or re.search(r'[$€]|\b(?:usd|eur|доллар\w*|евро)\b',topic,re.I):return None
-    query = IGNORE.sub(' ',QUESTION.sub(' ',DATE.sub(' ',topic.casefold().replace('ё','е'))))
+    topic = topic.casefold().replace('ё','е')
+    dates = DATE.findall(topic)
+    if len(dates)>1:return None
+    query = IGNORE.sub(' ',QUESTION.sub(' ',DATE.sub(' ',topic)))
     wanted,sizes = _product(query)
     if not any(w[0].isalpha() for w in wanted) or AMBIGUOUS.search(query):return None
     if 'ram' in wanted and not any(unit in ('mb','gb','tb') for _,unit in sizes):return None
@@ -56,8 +59,10 @@ def offer(topic,raw,mime):
         name = line[:price.start()].strip() if price else line
         # A standalone price can belong only to the immediately preceding product heading.
         if price and re.fullmatch(r'(?:цена *:?)?',name):name = previous
-        if not name or NOISE.search(name) or DATE.search(name) or AMBIGUOUS.search(name):continue
-        words,found = _product(name)
+        if not name or NOISE.search(name) or DATE.findall(name)!=dates:continue
+        product = DATE.sub(' ',name)
+        if AMBIGUOUS.search(product):continue
+        words,found = _product(product)
         if not wanted<=words or sizes!=found:continue
         if 'ram' in wanted and (words-wanted)&{'ноутбук','моноблок','компьютер','пк','сервер'}:continue
         if any(w.isdecimal() or re.fullmatch(r'ddr\d',w) for w in words-wanted):continue
@@ -81,5 +86,5 @@ def summary(topic,offers):
     else:
         mean = sum(price for price,_ in sample.values())/count
         result = f'Средняя цена по выборке ({count}): ≈ {mean:.0f} ₽. Это не средняя цена по рынку.'
-    if date:=DATE.search(topic):result += f' Цены на {date[0]} не подтверждены.'
+    if date:=DATE.search(topic):result = f'Цены на {date[1]}. '+result
     return '\n'.join([result,*(f'{price} ₽ — {url}' for price,url in sample.values())])

@@ -176,6 +176,7 @@ def evidence(query):
         return re.compile(r'\b(?:\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4}|\d{1,2} [а-яa-z]{3,10} \d{4}|[a-z]{3,9} \d{1,2},? \d{4})\b',re.I)
 
 
+VERSION = re.compile(r'\bv?(\d+(?:\.\d+)+)\b',re.I)
 TEMP = re.compile(r'(?<!\d)[+−-]?\d{1,2}\s*°')
 NOW = re.compile(r'сейчас|текущ|в данный момент',re.I)
 
@@ -207,7 +208,7 @@ def station_card(article,location):
     return ''
 
 
-def passage(raw,mime,terms,city,needed=None,*,day=None):
+def passage(raw,mime,terms,city,needed=None,*,day=None,topic=''):
     location=place(city) if city else None
     if mime=='text/html':
         article=research.Article()
@@ -215,6 +216,10 @@ def passage(raw,mime,terms,city,needed=None,*,day=None):
         except AssertionError:return ''
         if location and not day and (card:=station_card(article,location)):return card
         raw=''.join(article.parts)
+    # Ranking tolerates partial overlap, but a quote must identify the requested subject.
+    subject=terms-words('часы режим работы opening hours курс дата релиза выхода release date на') if needed else terms
+    dates=DATE.findall(topic.casefold())
+    versions=VERSION.findall(price_evidence.DATE.sub('',topic))
     best='';score=0;heading=''
     for part in raw.splitlines():
         line=' '.join(CONTROL.sub('',part).split())
@@ -245,16 +250,18 @@ def passage(raw,mime,terms,city,needed=None,*,day=None):
                 continue
             if NOW.search(prefix) and len(line)<=1200:return line
             continue
+        if needed and not needed.search(line):
+            if len(line)<=140 and terms<=present:heading=line
+            continue
+        # Only a bare value can inherit the subject of the preceding heading.
+        if previous and re.fullmatch(r'(?:с )?[\d:./, –—-]+(?:до [\d:]+|₽|руб\w*\.?|RUB)?|круглосуточно',line,re.I):
+            line=previous+' '+line
+            present=words(line)
+        if not subject or not subject<=present or not 8<=len(line)<=1200:continue
+        if dates and DATE.findall(line.casefold())!=dates:continue
+        if versions and VERSION.findall(price_evidence.DATE.sub('',line))!=versions:continue
         overlap=len(terms & present)
-        if needed:
-            if not needed.search(line):
-                if len(line)<=140 and terms<=present:heading=line
-                continue
-            if previous and overlap<min(2,len(terms)) and (overlap or re.match(r'^(?:с |от |пн|вт|ср|чт|пт|сб|вс|\d)',line,re.I)):
-                line=previous+' '+line
-                overlap=len(terms)
-        if not 8<=len(line)<=1200:continue
-        if overlap>=min(2,len(terms)) and overlap>score and (present-terms or re.search(r'\d',line)):
+        if overlap>score and (needed or present-terms or re.search(r'\d',DATE.sub('',line)) and not re.search(r'\d',topic)):
             best,score=line,overlap
     return best
 
@@ -315,7 +322,10 @@ async def answer(core,db,request,prefs):
     future=FORECAST.search(topic) if city else None
     prices=not city and price_evidence.requested(topic)
     offers=[]
-    for hit in ranked(hits,terms,host,None if future else city,prices=prices):
+    distribution=None
+    candidates=ranked(hits,terms,host,None if future else city,prices=prices)
+    read=False
+    for hit in candidates:
         url=hit['url']
         await active()
         await research.charge(guarded)
@@ -324,20 +334,21 @@ async def answer(core,db,request,prefs):
             async with asyncio.timeout(10):
                 actual,mime,raw=await research.document(url,2*1024*1024)
             require(actual==url)
+            read=True
         except (ValueError,OSError):continue
         await active()
         try:
             if prices:
-                if summary:=dated_range(topic,raw,mime):
-                    return f'{summary} Это порог для половины моделей, не средняя цена.\nИсточник: {url}'
-                if DATE.search(topic):continue
+                if not distribution and (summary:=dated_range(topic,raw,mime)):
+                    distribution=f'{summary} Это порог для половины моделей, не средняя цена.\nИсточник: {url}'
                 if any(focus.publisher(link)==focus.publisher(url) for _,link in offers):continue
                 if price:=price_evidence.offer(topic,raw,mime):offers.append((price,url))
                 continue
-            quote=passage(raw,mime,terms,city,needed,day=future[0].lower() if future else None)
+            quote=passage(raw,mime,terms,city,needed,topic=topic,day=future[0].lower() if future else None)
         except (ValueError,OSError):continue
         if quote:return f'«{quote}»\nИсточник: {url}'
     await active()
+    if candidates and not read:return 'Не удалось прочитать выбранные страницы. Ответ подтвердить не получилось.'
     if prices:
-        return price_evidence.summary(topic,offers) or 'Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.'
+        return price_evidence.summary(topic,offers) or distribution or 'Не нашёл сопоставимых цен на страницах. Среднюю цену подтвердить не удалось.'
     return 'Не удалось подтвердить ответ на страницах'+(f' {host}' if host else '')+'.'

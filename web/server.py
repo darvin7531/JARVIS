@@ -215,11 +215,23 @@ async def api(request):
             allowed = {'telegram_token','telegram_webhook','telegram_unavailable','telegram_rejected',
                        'invalid_request','stale_review','local_only'}
             return fail(str(error) if str(error) in allowed else 'telegram_unavailable',409)
-    if op == 'speech.install':
-        # No client-supplied URLs, executable names or installation paths.
-        if data != {'accept': 'parakeet-silero-supertonic3'} or downloads.locked():
+    if op in ('speech.status','speech.install'):
+        installing = op == 'speech.install'
+        if installing and data != {'accept': 'parakeet-silero-supertonic3'}:
             return fail('installation_unavailable', 409)
-        if not all((root / name).is_file() for name in ['panel-public', 'bin/jarvis-listen', 'bin/jarvis-speak']):
+        ready = not downloads.locked() and not os.path.lexists(root / 'models') and all(
+            (root / 'bin' / name).is_file() for name in ('jarvis-listen','jarvis-speak'))
+        try:
+            allowed = ready and (await background_core('panel.online', {})) is True
+        except (OSError, ValueError, KeyError):
+            return fail('core_unavailable', 503)
+        if not owner.authorized(request):
+            return fail('login_required', 401)
+        if not installing:
+            return web.json_response({'ok': {'installing': downloads.locked(), 'available': allowed}})
+        if not ready or downloads.locked():
+            return fail('installation_unavailable', 409)
+        if not allowed:
             return fail('local_only')
         async with downloads:
             try:
@@ -227,11 +239,6 @@ async def api(request):
             except (OSError, KeyError, ValueError, subprocess.SubprocessError):
                 return fail('installation_failed', 409)
             return web.json_response({'ok': True})
-    if op == 'speech.status':
-        return web.json_response({'ok': {'installing': downloads.locked(),
-            'available': not os.path.lexists(root / 'models') and not os.path.lexists(root / 'local-only')
-                and (root / 'panel-public').is_file() and (root / 'bin/jarvis-listen').is_file()
-                and (root / 'bin/jarvis-speak').is_file()}})
     if op == 'metrics':
         return web.json_response({'ok': await metrics(root)})
     if op in ('watch.pause','watch.delete','watch.decline','watch.context'):

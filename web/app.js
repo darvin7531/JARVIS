@@ -213,7 +213,10 @@ async function go(key,link){
           try{
             await api('speech.install',{accept:'parakeet-silero-supertonic3'});
             toast('Модели установлены');if(view.isConnected)await go('voice');
-          }catch{toast('Проверьте доступ к источникам и свободное место. Существующие модели не заменяются.');install.disabled=false;install.textContent='Установить модели'}
+          }catch(e){
+            toast(messages[e.message]||'Проверьте доступ к источникам и свободное место. Существующие модели не заменяются.');
+            install.disabled=e.message==='local_only';install.textContent='Установить модели';
+          }
         },'primary');
         view.prepend(panel(h('Установка голосовых моделей'),muted('Понадобится 2 ГиБ свободного места. Загрузка с Hugging Face и GitHub. Озвученные ответы — синтетическая речь.'),row(
           link('Parakeet Ultra · CC BY 4.0','https://huggingface.co/handy-computer/parakeet-ultra-gguf'),

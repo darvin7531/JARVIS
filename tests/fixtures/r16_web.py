@@ -150,6 +150,23 @@ print(json.dumps(dict(text='Диктовка',samples=len(pcm)//2,stt_ms=1)))
                 page.get_by_role('button',name='Диктовать',exact=True).wait_for()
                 assert page.input_value('#draft') == 'Текст Диктовка', page.locator('#toast').inner_text()
         assert len(Peer.seen)==1
+        speaker=bin_dir/'jarvis-speak'
+        speaker.touch(mode=0o700)
+        settings(page,'voice')
+        install=page.get_by_role('button',name='Установить модели',exact=True)
+        install.wait_for()
+        marker=state/'core/local-only'
+        marker.touch()
+        try:
+            install.click()
+            page.get_by_text('Сетевой доступ запрещён политикой Core.',exact=True).wait_for()
+            assert install.is_disabled() and not (state/'core/models').exists()
+            page.screenshot(path='target/r16-speech-denied.png')
+            settings(page,'voice')
+            assert not install.count() and not page.locator('#content .failure').count()
+            print('Speech policy: network revoked after rendering; install refused and button removed')
+        finally:
+            marker.unlink();speaker.unlink()
         settings(page,'memory')
         page.get_by_label('Хост или псевдоним').fill('webtest')
         page.get_by_text('Новый хост',exact=True).click()

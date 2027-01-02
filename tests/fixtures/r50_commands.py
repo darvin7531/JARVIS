@@ -320,6 +320,10 @@ class Commands(unittest.IsolatedAsyncioTestCase):
             marker.chmod(0o600)
             with patch.object(server,'background_core',side_effect=ValueError('core_unavailable')):
                 self.assertEqual(await call('install',**consent),dict(error='core_unavailable'))
+            with patch.object(server,'background_core',return_value=True):
+                owner.authorized.side_effect=[True,False]
+                self.assertEqual(await call('install',**consent),dict(error='login_required'))
+                owner.authorized.side_effect=None
             install.assert_not_called()
             self.assertEqual(await call('install',**consent),dict(ok=True))
             install.assert_called_once_with(root)
