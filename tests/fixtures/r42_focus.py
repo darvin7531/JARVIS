@@ -25,6 +25,7 @@ def serve(peer):
     if data.get('categories'):
         assert data==dict(q=[query],format=['json'],categories=['general'])
         title,path={'погода сейчас Москва':('Погода в Москве сейчас','current'),
+                    'погода сейчас Казани':('Погода в Казани сейчас','kazan'),
                     'цена DDR4 16 ГБ':('DDR4 16 ГБ','ram16'),'цена DDR4 32 ГБ':('DDR4 32 ГБ','ram32')}[query]
         results=[dict(title=title,url='https://cloud.example/'+path)]
         peer.send_response(200)
@@ -242,11 +243,24 @@ def exercise(page,ok,post,state,restart,login,origin):
     assert before_search['inference']==after_search['inference']
     assert before_search['tool']['used']+2==after_search['tool']['used']
     print('Discovery TLS: composer, agent schema, exact query, selected page, no inference')
+    draft.fill('А в Казани?');draft.press('Enter');page.click('#guide-lookup')
+    expect(page.locator('.guide-answer').last).to_contain_text('+9°')
+    after_city=ok('ctl.summary')['usage']
+    assert after_city['tool']['used']==after_search['tool']['used']+2
+    draft.fill('Где теплее?');draft.press('Enter')
+    comparison=page.locator('.guide-answer').last
+    for word in ('Теплее:', 'на 3 °C','/current','/kazan'):expect(comparison).to_contain_text(word)
+    page.screenshot(path='target/r51-facts.png')
+    draft.fill('Обнови первый вариант');draft.press('Enter')
+    expect(page.locator('.guide-answer').last).to_contain_text('погода сейчас Москва')
+    page.locator('.guide-answer').last.get_by_text('Отмена',exact=True).click()
+    assert ok('ctl.summary')['usage']==after_city
+    print('Facts TLS: two cities, attributed delta, scoped refresh still requires a grant')
     for text,price in [('Сколько стоит DDR4 16 ГБ?', '3200 ₽'),('А 32?', '4800 ₽')]:
         draft.fill(text);draft.press('Enter');page.click('#guide-lookup')
         expect(page.locator('.guide-answer').last).to_contain_text(price)
     before_compare=ok('ctl.summary')['usage']
-    assert before_compare['tool']['used']==after_search['tool']['used']+4
+    assert before_compare['tool']['used']==after_city['tool']['used']+4
     draft.fill('Что из этого выгоднее?');draft.press('Enter')
     expect(page.locator('.guide-answer').last).to_contain_text('Выгоднее за гигабайт: 32 ГБ',timeout=4000)
     assert ok('ctl.summary')['usage']==before_compare
