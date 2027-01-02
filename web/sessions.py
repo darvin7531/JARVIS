@@ -310,7 +310,8 @@ def deliver(db, job):
                          ORDER BY key""",(work['jobs'],)).fetchall()
     if any(r['status'] not in ('done','cancelled','failed','blocked') for r in rows):
         return
-    first = json.loads(rows[0]['progress'])
+    reports = [json.loads(r['progress']) for r in rows]
+    first = reports[0]
     if rows[0]['status']=='done' and first.get('owner_only'):
         event = first['events'][-1] if first['events'] else None
         search_context.agent(db,work['chat'],work['seq'],event,first.get('search_channel',0))
@@ -318,12 +319,15 @@ def deliver(db, job):
         db.execute("UPDATE turns SET model='JARVIS / web_search' WHERE chat=? AND seq=?",
                    (work['chat'],work['seq']))
     elif rows[-1]['status']=='done':
-        reply = json.loads(rows[-1]['progress'])['answer']
+        reply = reports[-1]['answer']
         if 'findings' in first:
             reply += '\n\nПроверенные цитаты и источники\n'+first['answer']
     elif any(r['error']=='usage_pending' for r in rows):
         reply = ('Задание не завершено. Расход токенов не подтверждён. '
                  'Откройте раздел «Система» и сверьте незакрытые резервы. Не повторяйте запрос.')
+    elif any(r['error']=='usage_estimated' for r in rows):
+        reply = ('Провайдер не вернул полный ответ. В лимите учтён весь резерв по оценке. '
+                 'Запрос не повторялся. Сумма может отличаться от счёта провайдера.')
     elif any(r['error']=='budget_exhausted' for r in rows):
         reply = ('Задание не завершено. Проверьте общий остаток токенов в разделе «Система» '
                  'и лимит ответа в разделе «Модели».')
@@ -333,20 +337,21 @@ def deliver(db, job):
         reply = 'Не удалось прочитать заметки. Проверьте раздел «Память» и выбранный хост. Это не поиск в интернете.'
     elif any(r['error']=='uncertain_result' for r in rows):
         reply = 'Инструмент не подтвердил результат. Проверьте выполнение в очереди перед повтором действия.'
+    elif any(r['status']=='failed' for r in rows):
+        reply = 'Задание не завершено. Проверьте ход работы в очереди JARVIS перед повтором.'
     else:
-        error = next((r['error'] for r in rows if r['status']=='failed'),None)
-        reply = ('Задание не завершено: '+error+'. Проверьте ход работы в очереди.' if error
-                 else 'Задание остановлено. Уже выполненные действия не отменены.')
+        reply = 'Задание остановлено. Уже выполненные действия не отменены.'
     if len(reply.encode())>262144:
         reply = 'Ответ не помещается в чат. Полный текст сохранён в очереди.'
     db.execute('UPDATE turns SET reply=?,tokens=tokens+? WHERE chat=? AND seq=?',
                (reply,sum(r['tokens'] for r in rows),work['chat'],work['seq']))
     db.execute('UPDATE chats SET bytes=bytes-262144+?,revision=revision+1,updated=? WHERE id=?',
                (len(reply.encode()),time.time(),work['chat']))
+    if any(report.get('estimated') for report in reports):
+        db.execute('INSERT OR IGNORE INTO estimated_turns VALUES(?,?)',(work['chat'],work['seq']))
     pending = db.execute('SELECT revision FROM prepared_jobs WHERE chat=?',(work['chat'],)).fetchone()
     grant = None
     if pending and not first.get('owner_only') and all(r['status']=='done' for r in rows):
-        reports = [json.loads(r['progress']) for r in rows]
         if all(not r.get('events') and 'findings' not in r and 'sources' not in r for r in reports):
             grant = pending[0]
     db.execute('DELETE FROM chat_work WHERE chat=?',(work['chat'],))

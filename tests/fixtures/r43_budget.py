@@ -108,6 +108,10 @@ def exercise(page, state, peer):
     agent,=group['agents']
     assert agent['text']=='OK' and agent['tokens']==group['tokens'] and group['tokens']>0
     assert agent.get('estimated') and group.get('estimated'),group['status']
+    settings(page,'team')
+    expect(page.locator('.team-agent')).to_contain_text('· оценка')
+    page.screenshot(path='target/r43-estimated.png')
+    page.click('#settings-close')
     assert 'ok' in post('team.clear',id=group['id'])
     print('Gentle team: estimated member and group agree')
     provider['models']['t2'] = 'overflow'

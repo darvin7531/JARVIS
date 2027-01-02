@@ -132,7 +132,8 @@ class Plans:
         ticket = secrets.token_urlsafe(24)
         self.preview = dict(ticket=ticket,session=session,expires=time.monotonic()+600,goal=goal,
                             coordinator=coordinator,nodes=nodes,profiles=workers,targets=targets,access=rights)
-        return dict(ticket=ticket,nodes=nodes,access=rights,tokens=reply['tokens'],destinations=[t['destination'] for t in targets])
+        return dict(ticket=ticket,nodes=nodes,access=rights,tokens=reply['tokens'],
+                    estimated=bool(reply.get('estimated')),destinations=[t['destination'] for t in targets])
 
     async def launch(self, data, core, session):
         require(set(data)-{'auto','checkpoint'}=={'ticket','background','class'} and data['class']=='public'

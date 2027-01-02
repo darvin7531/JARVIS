@@ -12,7 +12,7 @@ from autonomy import automatic_read
 from extensions import require
 from mcp_remote import ToolReportedError
 from project_tools import READS
-from team import code, member_prompt, turn
+from team import add_usage, code, member_prompt, turn
 
 
 INSTRUCTION = ('Use one selected tool at a time to investigate the following public task. '
@@ -224,9 +224,7 @@ class Agent:
                 if self.repair:
                     call['text'] += '\nINVALID_CITATIONS: correct the answer using only existing references [n].'
                 reply, = await core('panel.batch', {'calls':[call]})
-                state['tokens'] += reply.get('tokens', 0)
-                if reply.get('estimated'):
-                    state['estimated'] = True
+                add_usage(state, reply)
                 self.input_tokens = reply.get('input_tokens')
                 self.check_time()
                 if 'error' in reply:

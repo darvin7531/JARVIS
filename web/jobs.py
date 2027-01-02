@@ -13,7 +13,7 @@ from agent import Agent, encoded
 from autonomy import Autonomy
 from checkpoints import pause, recover, resume
 from extensions import require
-from team import code
+from team import add_usage, code
 from sessions import deliver
 from plans import Plans, advance, join_checked, prepare_turn
 from job_archive import TERMINAL, archive, reserve
@@ -345,7 +345,7 @@ class Jobs:
             replies = [{'error':code(exc)} for row in pending]
         for row, reply in zip(pending,replies,strict=True):
             progress = json.loads(row['progress'])
-            progress['tokens'] += reply.get('tokens',0)
+            add_usage(progress, reply)
             if self.get(row['id'])['phase']=='stopping':
                 self.finish(row,'cancelled',progress=progress)
                 continue
@@ -448,6 +448,8 @@ class Jobs:
             if planned:
                 verify_terminal(state)
             progress.update({k:state[k] for k in ('events','answer','tokens')})
+            if state.get('estimated'):
+                progress['estimated'] = True
             status = state['status']
             if agent.cloud_work and status=='done' and state.get('owner_only'):
                 progress['owner_only'] = True
@@ -460,7 +462,7 @@ class Jobs:
             raise
         except (ValueError, KeyError, TypeError, OSError) as exc:
             reason = str(exc) if str(exc) in ('agent_expired','project_offline') else code(exc)
-            self.finish(row,'failed',reason if reason!='team_failed' else 'agent_failed')
+            self.finish(row,'failed',reason if reason!='team_failed' else 'agent_failed',progress if 'tokens' in progress else None)
         finally:
             self.extensions.pending.clear()
 

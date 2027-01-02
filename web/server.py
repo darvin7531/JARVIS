@@ -425,7 +425,7 @@ async def api(request):
                        'invalid_handoff','profile_limit','queue_full','invalid_schedule','invalid_dependency','job_referenced',
                        'invalid_background','session_stale','sessions_full','invalid_plan','team_exists','busy','team_failed','skill_changed',
                        'invalid_grant','agent_exists','invalid_request','agent_expired',
-                       'public_required','provider_changed','budget_exhausted','usage_pending','invalid_provider',
+                       'public_required','provider_changed','budget_exhausted','usage_pending','usage_estimated','invalid_provider',
                        'provider_failed','invalid_prompt','restore_pending','core_unavailable',
                        'offline_required','tool_budget','local_only','stale_review','invalid_extension',
                        'no_tools','too_large','remote_failed','oauth_exchange_failed','disabled',
