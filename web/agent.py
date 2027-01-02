@@ -7,6 +7,7 @@ import sqlite3
 import time
 
 import web_browser
+import search_context
 from autonomy import automatic_read
 from extensions import require
 from mcp_remote import ToolReportedError
@@ -55,6 +56,7 @@ class Agent:
         self.executing = False
         self.read_policy = None
         self.cloud_work = False
+        self.owner_goal = None
         self.save_turn = None
 
     def active(self):
@@ -102,6 +104,7 @@ class Agent:
         if self.state:
             self.invalidate()
         self.save_turn = None
+        self.owner_goal = None
         self.state = self.session = self.call = self.selected = None
         self.observations = self.grants = self.seen = self.worker = None
 
@@ -247,6 +250,13 @@ class Agent:
                 proposal = reply['proposal']
                 name, args = proposal['name'], proposal['arguments']
                 item = catalog[name][1]
+                if name=='web_search' and not state['events'] and state.get('search_grant'):
+                    args=search_context.constrained(self.owner_goal or state['goal'],args)
+                    if args is None:
+                        state.update(owner_only=True,answer='Предложенный поиск не совпадает с условиями вопроса. '
+                                     'Пожалуйста, уточните дату или объём. Запрос не отправлен.')
+                        self.finish('done')
+                        return
                 identity = encoded([item,args])
                 require(identity not in self.seen, 'repeated_call')
                 self.seen.add(identity)

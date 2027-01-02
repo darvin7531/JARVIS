@@ -108,6 +108,8 @@ class Sessions:
         ''')
         if 'watch_id' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
             self.db.execute('ALTER TABLE watch_notices ADD COLUMN watch_id TEXT')
+        if 'display' not in {r[1] for r in self.db.execute('PRAGMA table_info(watch_notices)')}:
+            self.db.execute('ALTER TABLE watch_notices ADD COLUMN display TEXT')
 
         search_context.init(self.db)
         self.prepared = prepared_context.Prepared(self)
@@ -155,7 +157,10 @@ class Sessions:
             for seq, in self.db.execute('SELECT seq FROM estimated_turns WHERE chat=?',(chat['id'],)):
                 chat['turns'][seq-1]['estimated'] = True
             for alert in self.db.execute('SELECT * FROM watch_notices WHERE chat=?',(chat['id'],)):
-                chat['turns'][alert['seq']-1].update(source=alert['source'],created=alert['created'])
+                turn=chat['turns'][alert['seq']-1]
+                turn.update(source=alert['source'],created=alert['created'])
+                if alert['display']:
+                    turn.update(original=turn['reply'],reply=alert['display'])
                 chat['watch'] = True
             pending = self.db.execute('SELECT seq,jobs FROM chat_work WHERE chat=?',(chat['id'],)).fetchone()
             if pending:
@@ -275,7 +280,8 @@ def notice(db,topic,updates,now,*,watch_id=None):
         reply = item['text']
         if index==4 and len(updates)>5:
             reply += f'\nЕщё изменений: {len(updates)-5}.'
-        length = len(topic.encode())+len(reply.encode())+len(item['url'].encode())
+        display=item.get('display')
+        length = len(topic.encode())+len(reply.encode())+len(item['url'].encode())+len((display or '').encode())
         total += length
         require(total<=MAX_TOTAL,'sessions_full')
         if not chat or chat['count']>=512 or chat['bytes']+length>MAX_THREAD:
@@ -286,8 +292,8 @@ def notice(db,topic,updates,now,*,watch_id=None):
             chat = dict(id=key,count=0,bytes=0)
         key,seq = chat['id'],chat['count']+1
         db.execute('INSERT INTO turns VALUES(?,?,?,?,?,?)',(key,seq,'JARVIS',0,topic,reply))
-        db.execute('INSERT INTO watch_notices(chat,seq,source,created,watch_id) VALUES(?,?,?,?,?)',
-                   (key,seq,item['url'],now,watch_id))
+        db.execute('INSERT INTO watch_notices(chat,seq,source,created,watch_id,display) VALUES(?,?,?,?,?,?)',
+                   (key,seq,item['url'],now,watch_id,display))
         db.execute('UPDATE chats SET updated=?,count=?,revision=revision+1,bytes=bytes+? WHERE id=?',
                    (time.time(),seq,length,key))
         chat = dict(id=key,count=seq,bytes=chat['bytes']+length)

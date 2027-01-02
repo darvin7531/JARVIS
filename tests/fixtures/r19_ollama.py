@@ -279,6 +279,25 @@ async def exercise(state):
         assert paid['tool']['used']==usage['tool']['used']+1
         assert paid['inference']['used']==usage['inference']['used']+turn['tokens']
         print('R32: local worker chose a public query under a one-call limit; saved result:',turn['reply'])
+        # No tool name in the question, no scripted proposal and no external search.
+        import cloud_chat,focus
+        with saved.db:
+            focus.store(saved.db,dict(focus.get(saved.db),endpoint='https://index.example/search'))
+        probe=Agent(agent.extensions)
+        public=dict(task,goal='Какая сейчас погода в Москве? Нужны свежие данные из интернета.',
+                    selected=cloud_chat.public_tools(saved.db),grants=[])
+        await probe.prepare(core,'hosted',public)
+        probe.call['text']=public['goal']
+        probe.save_turn=lambda *_:None
+        choice=probe.launch(core)
+        await probe.worker
+        assert choice['status']=='review',choice
+        event,=choice['events']
+        query=json.loads(event['arguments'])['query']
+        assert event['name']=='web_search' and 'моск' in query.casefold() and not event['auto'],event
+        assert (await core('ctl.summary',{}))['usage']['tool']==paid['tool']
+        print('R51 hosted model: selected web_search from memory, tasks and web_search; no dispatch:',query)
+        probe.forget()
     finally:
         await queue.close(None)
         await saved.close(None)

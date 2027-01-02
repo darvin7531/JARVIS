@@ -37,8 +37,11 @@ def schema(name, description, **properties):
 BUILTINS = {
     'memory': schema('memory','Search public notes on the selected host.',query='string'),
     'tasks': schema('tasks','List Core task IDs, titles and status.'),
-    'web_search': schema('web_search','For current or unfamiliar facts, propose a short public search query instead of guessing. '
-                         'The gateway checks owner permission. Never include private context or site: operators.',query='string'),
+    'web_search': schema('web_search','Use first for current, changing or unfamiliar public facts, even if the user did not say search. '
+                         'Use memory only for saved notes and tasks only for the owner’s task list. Answer stable questions directly. '
+                         'Use one short query in the user’s language. Keep constraints: subject, date, place, model, units and quantity. '
+                         'Ask if essential details are missing. Never include private data, chat history or site: operators. '
+                         'The gateway checks permission and verifies pages.',query='string'),
     'browser': schema('browser','Request one HTTPS page without query or fragment. The owner can supply an excerpt for sign-in pages.',url='string'),
     'start': schema('start','Queue a previously prepared Core plan at the specified version.',id='string',revision='integer'),
 }

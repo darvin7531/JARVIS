@@ -35,6 +35,26 @@ DAY=re.compile(r'(?:а )?(?:на )?(завтра|послезавтра|сейч
 PLACE=re.compile(r'а (?:в|во) (.+)',re.I)
 
 
+def constrained(goal,args):
+    """Never recover constraints from prior turns, attached context or a worker prompt."""
+    import web_discovery as web
+    if not (type(args) is dict and set(args)=={'query'} and web.safe_query(args['query']) and web.safe_query(goal)):
+        return args  # The normal proposal validator must still reject invalid input.
+    query=args['query']
+    for field in (CAPACITY,web.DATE):
+        wanted=field.findall(goal)
+        if not wanted:continue
+        proposed=field.findall(query)
+        if not proposed:
+            if len(wanted)!=1 or (field is CAPACITY and web.price_evidence.AMBIGUOUS.search(goal)):return None
+            query+=' '+wanted[0]
+        else:
+            def key(value):return value.casefold().replace(' ','').replace('гб','gb')
+            if sorted(map(key,wanted))!=sorted(map(key,proposed)):return None
+    if not web.safe_query(query):return None
+    return dict(query=query)
+
+
 def refine(sessions,selection,text,channel=0):
     clean=' '.join(text.rstrip('?!. ').split())
     size,day,place=CHANGE.fullmatch(clean),DAY.fullmatch(clean),PLACE.fullmatch(clean)

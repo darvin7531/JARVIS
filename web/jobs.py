@@ -423,6 +423,7 @@ class Jobs:
             agent.state.update(progress, id=row['id'], status='running')
             if agent.cloud_work:
                 agent.state['search_grant'] = details['brief'].get('search_grant')
+                agent.owner_goal = row['goal']
             agent.deadline = time.monotonic() + min(900, row['expires']-time.time())
             agent.check_time()
             catalog = self.extensions.catalog(agent.selected) if agent.selected else {}

@@ -23,7 +23,7 @@ def notice(db,marker,details,*,included=None):
         latest,found = delivery.new_notices(db,marker)
         return latest,NOTICE if found else None
     latest = delivery.notice_marker(db)
-    rows = db.execute('''SELECT n.id,w.created,w.source,t.text,t.reply
+    rows = db.execute('''SELECT n.id,w.created,w.source,t.text,coalesce(w.display,t.reply)
         FROM telegram_notices n JOIN watch_notices w USING(chat,seq) JOIN turns t USING(chat,seq)
         WHERE n.id>? AND n.id<=? AND w.unread=1 AND t.model='JARVIS' AND t.tokens=0
         ORDER BY n.id''',(marker,latest))

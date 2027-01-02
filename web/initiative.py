@@ -4,6 +4,7 @@ import re
 import time
 
 import interests
+import digest_text
 import research
 from extensions import require
 from sessions import notice
@@ -224,9 +225,9 @@ def deliver(db,now):
                 remaining.append(item)
                 continue
             delivered.add(finding)
-            pages.setdefault(url,[]).append(item['text'])
+            pages.setdefault(url,[]).append(item)
         for prefix,pages in (('',alerts),('Сводка · ',digest)):
-            updates=[dict(text='\n\n'.join(texts),url=url) for url,texts in pages.items()]
+            updates=[digest_text.page(url,items) for url,items in pages.items()]
             for i in range(0,len(updates),5):
                 notice(db,prefix+rule['topic'],updates[i:i+5],now,watch_id=row['id'])
         if alerts:
